@@ -1677,6 +1677,41 @@ if [ -n "$leftover" ]; then
   FAILED=1
 fi
 
+# update_version.sh updates every version, the README's included, on a copy of the files,
+# with BSD or GNU sed, keeps the script executable, and fails when one is left behind
+uv="$TMP/update-version"
+{
+  mkdir -p "$uv/debian" "$uv/docs" "$uv/scripts"
+  cp VERSION README.md fancy-tar.spec "$uv/"
+  cp debian/changelog "$uv/debian/"
+  cp docs/fancy-tar.1 "$uv/docs/"
+  cp scripts/fancy_tar_progress.sh scripts/update_version.sh "$uv/scripts/"
+  echo 9.9.9 > "$uv/VERSION"
+  printf '# Future\n\n## [Unreleased]\n- next\n' > "$uv/docs/FUTURE.md"
+  uv_status=0
+  uv_out=$(cd "$uv" && bash scripts/update_version.sh 2>&1 </dev/null) || uv_status=$?
+  if [ "$uv_status" -ne 0 ] || ! grep -q 'badge/version-9.9.9-' "$uv/README.md" \
+    || ! grep -q 'download/v9.9.9/fancy-tar_9.9.9-1_all.deb' "$uv/README.md" \
+    || grep -oE 'fancy-tar[-_][0-9]+\.[0-9]+\.[0-9]+' "$uv/README.md" | grep -qv '9\.9\.9$' \
+    || grep -oE 'download/v[0-9.]+/' "$uv/README.md" | grep -qv '^download/v9\.9\.9/$' \
+    || ! grep -qx '^VERSION="9.9.9"' "$uv/scripts/fancy_tar_progress.sh" || [ ! -x "$uv/scripts/fancy_tar_progress.sh" ] \
+    || [ "$(sed -n 3p "$uv/docs/FUTURE.md")" != "## [Unreleased]" ] || [ -n "$(sed -n 4p "$uv/docs/FUTURE.md")" ] \
+    || ! sed -n 5p "$uv/docs/FUTURE.md" | grep -qE '^## \[9\.9\.9\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+    echo "❌ update_version.sh test failed (status $uv_status)"
+    echo "$uv_out" | tail -8
+    FAILED=1
+  fi
+  # A version the script cannot update (here the README badge, removed) fails it
+  grep -v 'badge/version-' "$uv/README.md" > "$uv/README.new" && mv "$uv/README.new" "$uv/README.md"
+  uv_status=0
+  uv_out=$(cd "$uv" && bash scripts/update_version.sh 2>&1 </dev/null) || uv_status=$?
+  if [ "$uv_status" -eq 0 ] || ! echo "$uv_out" | grep -q 'README.md: expected 9.9.9, found not found'; then
+    echo "❌ update_version.sh missed-update test failed"
+    FAILED=1
+  fi
+}
+rm -rf "$uv"
+
 # Final cleanup
 cleanup
 echo
