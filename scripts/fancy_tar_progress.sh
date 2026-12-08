@@ -1572,17 +1572,39 @@ prompt_password() {
             echo
             read -s -p "Confirm password: " pass2
             echo
-            if [ "$pass1" = "$pass2" ]; then
+            if [ "$pass1" != "$pass2" ]; then
+                echo "Passwords do not match. Please try again."
+            elif [ -n "$(password_problem "$pass1")" ]; then
+                password_problem "$pass1"
+            else
                 password="$pass1"
                 break
-            else
-                echo "Passwords do not match. Please try again."
             fi
         done
     fi
     if [ "$trace_was_on" = true ]; then
         set -x
     fi
+}
+
+# Print why password $1 cannot be used, or nothing when it can. The tools read it from a
+# pipe one line at a time, so a line break would cut it short, and p7zip on macOS keeps only
+# its first 128 bytes (openssl its first 1023). Call it only while shell tracing is off: the
+# body hides itself from the trace, but the call would show its argument.
+password_problem() {
+    {
+        case "$1" in
+            *$'\n'*|*$'\r'*)
+                echo "Error: Passwords containing a line break are not supported."
+                return
+                ;;
+        esac
+        if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
+            if [ "$(LC_ALL=C; echo "${#1}")" -gt 128 ]; then
+                echo "Error: Passwords longer than 128 bytes are not supported with --7z, --zip or --encrypt=openssl."
+            fi
+        fi
+    } 2>/dev/null
 }
 
 # True when a password is set. The test is hidden from --debug's shell trace, which
@@ -1631,11 +1653,33 @@ if [ -n "$key_file" ]; then
     read_key_file "$key_file"
 fi
 
-# The tools read the password from a pipe one line at a time, so a line break would cut it short
-if [[ "$password" == *$'\n'* ]]; then
-    echo "Error: Passwords containing a line break are not supported."
+if [ -n "$(password_problem "$password")" ]; then
+    password_problem "$password"
     exit 1
 fi
+
+# p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
+# only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
+# in a new session with no controlling terminal. Ctrl-C then no longer reaches it, so
+# cleanup_progress stops its process group (detached_pid, set while it runs).
+if command -v setsid >/dev/null 2>&1; then
+    no_terminal=(setsid)
+elif command -v perl >/dev/null 2>&1; then
+    no_terminal=(perl -MPOSIX -e 'POSIX::setsid() >= 0 or die "setsid: $!\n"; exec @ARGV or die "$ARGV[0]: $!\n"')
+else
+    no_terminal=()
+fi
+detached_pid=""
+password_via_7z=false
+
+# 7z writes an archive with an empty password, and exits 0, when the pipe gives it none.
+# Fail unless the archive refuses an empty password.
+refuse_if_empty_password() {
+    if "${no_terminal[@]}" 7z t -p "$1" </dev/null >/dev/null 2>&1; then
+        echo "Error: 7z did not receive the password, so '$1' is not protected by it."
+        return 1
+    fi
+}
 
 # Replace all interactive password prompts with prompt_password
 # For GPG/OpenSSL/7z interactive password entry, use prompt_password
@@ -1766,6 +1810,10 @@ cleanup_progress() {
     if [ -n "$progress_pid" ]; then
         kill $progress_pid 2>/dev/null
     fi
+    # A 7z run without a terminal misses Ctrl-C: stop its process group
+    if [ -n "$detached_pid" ]; then
+        kill -TERM -"$detached_pid" 2>/dev/null
+    fi
     rm -f "$progress_file"
 }
 trap cleanup_progress EXIT
@@ -1823,10 +1871,11 @@ elif [ "$use_7z" = true ]; then
     debug_log "Launching 7z with parent PID: $$"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=(7z a -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=("${no_terminal[@]}" 7z a -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
+        password_via_7z=true
     else
         cmd_7z=(7z a -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
@@ -1834,6 +1883,7 @@ elif [ "$use_7z" = true ]; then
         "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
     fi
     archive_pid=$!
+    [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
     debug_log "7z started with archive_pid: $archive_pid"
     spinner_with_timer "$archive_pid" "Compressing with 7z..."
     end_time=$(date +%s.%N)
@@ -1842,16 +1892,25 @@ elif [ "$use_zip" = true ]; then
     debug_log "Launching zip with parent PID: $$"
     if have_password && command -v 7z >/dev/null 2>&1; then
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
-        # format and reads the password, then its confirmation, from stdin.
-        cmd_zip=(7z a -tzip -mem=ZipCrypto -p "$output" "${FILTERED_FILES[@]}")
+        # format and reads the password, then its confirmation, from stdin. -spf2 stores
+        # paths as zip does (absolute ones without the leading /), and "./" keeps a name
+        # starting with @ from being read as a list file.
+        zip_files=()
+        for f in "${FILTERED_FILES[@]}"; do
+            [[ "$f" == @* ]] && f="./$f"
+            zip_files+=("$f")
+        done
+        cmd_zip=("${no_terminal[@]}" 7z a -tzip -mem=ZipCrypto -spf2 -p "$output" "${zip_files[@]}")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         feed_password 2 | "${cmd_zip[@]}" > "$zip_log" 2>&1 &
+        password_via_7z=true
     elif have_password; then
         echo "⚠️  7z is not installed, so zip gets the password on its command line, where other"
         echo "   local users can see it while zip runs. Install 7z, or use --7z or --encrypt, to avoid this."
         show_command "Creating ZIP archive" zip -e -P "********" "$output" "${FILTERED_FILES[@]}"
-        zip -e -P "$password" "$output" "${FILTERED_FILES[@]}" > "$zip_log" 2>&1 &
+        # Untraced, so --debug does not print the password
+        ( { set +x; } 2>/dev/null; exec zip -e -P "$password" "$output" "${FILTERED_FILES[@]}" ) > "$zip_log" 2>&1 &
     else
         cmd_zip=(zip "$output" "${FILTERED_FILES[@]}")
         show_command "Creating ZIP archive" "${cmd_zip[@]}"
@@ -1859,6 +1918,7 @@ elif [ "$use_zip" = true ]; then
         "${cmd_zip[@]}" > "$zip_log" 2>&1 &
     fi
     archive_pid=$!
+    [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
     debug_log "zip started with archive_pid: $archive_pid"
     spinner_with_timer "$archive_pid" "Compressing with zip..."
     end_time=$(date +%s.%N)
@@ -1871,6 +1931,11 @@ fi
 if [ -n "$archive_pid" ]; then
     wait $archive_pid
     archive_status=$?
+fi
+detached_pid=""
+if [ "$password_via_7z" = true ] && [ "${archive_status:-1}" -eq 0 ] \
+    && ! refuse_if_empty_password "$output"; then
+    archive_status=1
 fi
 
 # Clean up progress monitoring
@@ -1955,7 +2020,13 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 if ! have_password; then
                     prompt_password
                 fi
-                gpg_sym_args=(--symmetric --cipher-algo AES256 --batch --pinentry-mode loopback --passphrase-fd 0 --output "$gpg_output" "$original_output")
+                gpg_sym_args=(--symmetric --cipher-algo AES256 --batch --passphrase-fd 0)
+                # gpg 2.1+ needs loopback to take the passphrase from --passphrase-fd; older
+                # versions reject the option
+                if gpg --dump-options 2>/dev/null | grep -qx -- '--pinentry-mode'; then
+                    gpg_sym_args+=(--pinentry-mode loopback)
+                fi
+                gpg_sym_args+=(--output "$gpg_output" "$original_output")
                 show_command "Encrypting with GPG symmetric (passphrase on stdin)" gpg "${gpg_sym_args[@]}"
                 if ! feed_password | gpg "${gpg_sym_args[@]}"; then
                     echo "Error: Failed to encrypt with GPG"
@@ -1985,8 +2056,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$verify" = true ] && [ "$use_7z" = true ]; then
         if have_password; then
             # 7z asks for the password when it reaches encrypted data, and reads it from stdin
-            show_command "Verifying 7z archive (password on stdin)" 7z t "$output"
-            feed_password | 7z t "$output"
+            show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
+            feed_password | "${no_terminal[@]}" 7z t "$output"
         else
             show_command "Verifying 7z archive" verify_archive "$output"
             verify_archive "$output"

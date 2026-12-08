@@ -405,6 +405,7 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 - In non-interactive mode, a default password is used for automation
 - Use <kbd>--key-file</kbd> to read passwords from files (useful for automation)
 - fancy-tar passes the password to gpg, openssl and 7z through a pipe, never as a command-line argument
+- Passwords cannot contain line breaks, and are limited to 128 bytes with `--7z`, `--zip` and `--encrypt=openssl` (the longest every supported 7z build accepts from a pipe)
 - A password given with <kbd>--password</kbd> is itself on fancy-tar's command line, where other local users can see it (for example with `ps`) while it runs; prefer the prompt or <kbd>--key-file</kbd>
 
 ### Split Archives

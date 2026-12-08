@@ -8,9 +8,17 @@ TMP=test-tmp
 SCRIPT=./scripts/fancy_tar_progress.sh
 
 # Function to clean up test files
+gnupg_enc=""
+gnupg_dec=""
 cleanup() {
     rm -rf "$TMP"
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
+    local home
+    for home in "$gnupg_enc" "$gnupg_dec"; do
+        [ -n "$home" ] || continue
+        GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+        rm -rf "$home"
+    done
 }
 
 # Ensure cleanup happens even on script exit
@@ -22,15 +30,15 @@ cleanup
 mkdir -p "$TMP"
 echo "Test file" > "$TMP/sample.txt"
 
-# Print a directory to use as PATH that has every command on PATH except the ones named
+# Print a directory to use as PATH that has every command on PATH except the one named
 path_without() {
-  local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name
+  local hidden="$1" dir="$PWD/$TMP/path-without-$1" entry cmd name
   mkdir -p "$dir"
   local IFS=:
   for entry in $PATH; do
     for cmd in "$entry"/*; do
       name=${cmd##*/}
-      case "$hidden" in *" $name "*) continue ;; esac
+      [ "$name" = "$hidden" ] && continue
       [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && ln -s "$cmd" "$dir/$name"
     done
   done
@@ -204,7 +212,7 @@ else
 fi
 
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
-#     or the --debug output, and the archive opens with the password that was given.
+#     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
 secret="pw-$$-Secret"
 printf '%s\n' "$secret" > "$TMP/key.txt"
@@ -220,17 +228,24 @@ exec "$real" "\$@"
 EOF
   chmod +x "$shim_dir/$tool"
 done
+# Separate GnuPG homes, so a passphrase cached while encrypting cannot satisfy the check
 gnupg_enc=$(mktemp -d)
 gnupg_dec=$(mktemp -d)
-# name|fancy-tar options|file written|command that must open it with the key file
-while IFS='|' read -r name opts written check; do
-  # A password zip is made by 7z, and checked with unzip
-  needs="$name"
-  [ "$name" = "zip" ] && needs="zip 7z unzip"
-  missing=""
-  for tool in $needs; do
+# Print the tools missing for a password test: a password zip is made by 7z, checked with unzip
+missing_for() {
+  local tool missing=""
+  for tool in $1 $([ "$1" = zip ] && echo "7z unzip"); do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
   done
+  echo "$missing"
+}
+# Succeed when command $1 opens archive $2 (in $TMP) with password $3
+opens_with() {
+  (cd "$TMP" && GNUPGHOME="$gnupg_dec" PW="$3" ARCHIVE="$2" bash -o pipefail -c "$1") </dev/null >/dev/null 2>&1
+}
+# name|fancy-tar options|file written|command that must open it with $PW, and only with $PW
+while IFS='|' read -r name opts written check; do
+  missing=$(missing_for "$name")
   if [ -n "$missing" ]; then
     echo "ℹ️  Skipped $name password test (not installed:$missing)"
     continue
@@ -239,46 +254,119 @@ while IFS='|' read -r name opts written check; do
   pw_status=0
   pw_out=$(PATH="$shim_dir:$PATH" GNUPGHOME="$gnupg_enc" $SCRIPT "$TMP/sample.txt" $opts \
     --key-file "$TMP/key.txt" --debug -o "$TMP/$written" 2>&1 </dev/null) || pw_status=$?
-  written="$TMP/$written"
-  [ "$name" = "gpg" ] && written="$written.gpg"
+  archive="$written"
+  [ "$name" = "gpg" ] && archive="$archive.gpg"
+  # Check the wrong password first, so nothing it could reuse has been cached yet
   if [ "$pw_status" -ne 0 ] || [ ! -s "$argv_log" ] || grep -qF -- "$secret" "$argv_log" \
-    || echo "$pw_out" | grep -qF -- "$secret" \
-    || ! (cd "$TMP" && GNUPGHOME="$gnupg_dec" KEY=key.txt PW="$secret" ARCHIVE="$(basename "$written")" bash -c "$check") >/dev/null 2>&1; then
+    || echo "$pw_out" | grep -qF -- "$secret" || ! echo "$pw_out" | grep -q '^+ ' \
+    || opens_with "$check" "$archive" "wrong-$secret" || ! opens_with "$check" "$archive" "$secret" \
+    || { [ "$name" = "7z" ] && ! echo "$pw_out" | grep -q "Everything is Ok"; } \
+    || { [ "$name" = "zip" ] && ! grep -q "^7z a -tzip" "$argv_log"; }; then
     echo "❌ Password handling test failed ($name)"
     sed "s/$secret/<secret>/g" "$argv_log"
     FAILED=1
   fi
 done <<'EOF'
-openssl|--encrypt=openssl|pw-ossl.tar.gz|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass "file:$KEY" | tar -tzf -
-gpg|--encrypt=gpg|pw-gpg.tar.gz|gpg --batch --pinentry-mode loopback --passphrase-file "$KEY" -d "$ARCHIVE" | tar -tzf -
+openssl|--encrypt=openssl|pw-ossl.tar.gz|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt
+gpg|--encrypt=gpg|pw-gpg.tar.gz|printf '%s\n' "$PW" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 -d "$ARCHIVE" | tar -tzf - | grep -q sample.txt
 7z|--7z --verify|pw.7z|7z t -p"$PW" "$ARCHIVE"
 zip|--zip|pw.zip|unzip -P "$PW" -t "$ARCHIVE"
 EOF
-for home in "$gnupg_enc" "$gnupg_dec"; do
-  GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
-  rm -rf "$home"
-done
-# Without 7z, a password zip falls back to zip -P with a warning, and still opens with the password
+
+# With a terminal, p7zip reads the password from it instead of the pipe: run under a pty
+# (with a watchdog, since that used to hang) and check the archive takes the key file's password
+if ! command -v perl >/dev/null 2>&1 || ! command -v script >/dev/null 2>&1; then
+  echo "ℹ️  Skipped password-with-terminal test (needs perl and script)"
+else
+  for name in 7z zip; do
+    [ -n "$(missing_for "$name")" ] && continue
+    run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" --key-file "$TMP/key.txt" -o "$TMP/tty.$name") >/dev/null 2>&1; echo \$? > $(printf '%q' "$TMP/tty.$name.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    perl -e 'alarm 60; exec @ARGV' "${pty[@]}" </dev/null >/dev/null 2>&1 || true
+    check="7z t -p\"\$PW\" \"\$ARCHIVE\""
+    [ "$name" = "zip" ] && check="unzip -P \"\$PW\" -t \"\$ARCHIVE\""
+    if [ "$(cat "$TMP/tty.$name.status" 2>/dev/null)" != 0 ] \
+      || opens_with "$check" "tty.$name" "wrong-$secret" || ! opens_with "$check" "tty.$name" "$secret"; then
+      echo "❌ Password with a terminal test failed ($name)"
+      FAILED=1
+    fi
+  done
+fi
+
+# If 7z never gets the password (here a shim cuts off its stdin), p7zip writes an archive with
+# an empty password and exits 0: the run must fail and leave no archive behind
+if [ -z "$(missing_for zip)" ]; then
+  nopw_dir="$PWD/$TMP/shims-nopw"
+  mkdir -p "$nopw_dir"
+  printf '#!/bin/bash\nexec %q "$@" </dev/null\n' "$(command -v 7z)" > "$nopw_dir/7z"
+  chmod +x "$nopw_dir/7z"
+  for name in 7z zip; do
+    nopw_status=0
+    PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" "--$name" --key-file "$TMP/key.txt" \
+      -o "$TMP/nopw.$name" </dev/null >/dev/null 2>&1 || nopw_status=$?
+    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/nopw.$name" ]; then
+      echo "❌ Password not received by 7z test failed ($name)"
+      FAILED=1
+    fi
+  done
+fi
+
+# A password zip made by 7z stores paths as zip does: absolute inputs keep their directories
+# (so equal file names do not collide), and a name starting with @ is a file, not a list
+if [ -z "$(missing_for zip)" ]; then
+  mkdir -p "$TMP/da" "$TMP/db"
+  echo a > "$TMP/da/x.txt"
+  echo b > "$TMP/db/x.txt"
+  echo c > "$TMP/@at.txt"
+  layout_status=0
+  (cd "$TMP" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/da/x.txt" "$OLDPWD/$TMP/db/x.txt" @at.txt --zip \
+    --key-file key.txt -o layout.zip </dev/null >/dev/null 2>&1) || layout_status=$?
+  layout=$(unzip -Z1 "$TMP/layout.zip" 2>/dev/null || true)
+  if [ "$layout_status" -ne 0 ] || ! echo "$layout" | grep -q "$TMP/da/x.txt$" \
+    || ! echo "$layout" | grep -q "$TMP/db/x.txt$" || ! echo "$layout" | grep -qx "@at.txt"; then
+    echo "❌ Password zip layout test failed"
+    echo "$layout"
+    FAILED=1
+  fi
+fi
+
+# Without 7z, a password zip falls back to zip -P with a warning; --debug still hides it
 if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+  nozip_status=0
   nozip_out=$(PATH="$(path_without 7z)" $SCRIPT "$TMP/sample.txt" --zip --key-file "$TMP/key.txt" \
-    -o "$TMP/pw-no7z.zip" 2>&1 </dev/null) || true
-  if ! echo "$nozip_out" | grep -q "7z is not installed" \
-    || ! unzip -P "$secret" -t "$TMP/pw-no7z.zip" >/dev/null 2>&1; then
+    --debug -o "$TMP/pw-no7z.zip" 2>&1 </dev/null) || nozip_status=$?
+  if [ "$nozip_status" -ne 0 ] || ! echo "$nozip_out" | grep -q "7z is not installed" \
+    || echo "$nozip_out" | grep -qF -- "$secret" \
+    || opens_with 'unzip -P "$PW" -t "$ARCHIVE"' pw-no7z.zip "wrong-$secret" \
+    || ! opens_with 'unzip -P "$PW" -t "$ARCHIVE"' pw-no7z.zip "$secret"; then
     echo "❌ Password zip without 7z test failed"
-    echo "$nozip_out"
+    echo "$nozip_out" | sed "s/$secret/<secret>/g"
     FAILED=1
   fi
 else
   echo "ℹ️  Skipped password zip without 7z test (needs zip and unzip)"
 fi
-# The password is piped one line at a time, so a line break in it is refused, not cut short
-nl_status=0
-nl_out=$($SCRIPT "$TMP/sample.txt" --encrypt=openssl --password "$(printf 'a\nb')" -o "$TMP/nl.tar.gz" 2>&1 </dev/null) || nl_status=$?
-if [ "$nl_status" -eq 0 ] || ! echo "$nl_out" | grep -q "line break" || [ -e "$TMP/nl.tar.gz" ]; then
-  echo "❌ Password with a line break test failed"
-  echo "$nl_out"
-  FAILED=1
-fi
+
+# A password the tools would change is refused before anything is written: they read it
+# from a pipe one line at a time, and p7zip on macOS keeps only 128 bytes
+long=$(printf 'x%.0s' $(seq 1 129))
+while IFS='|' read -r opts pw expected; do
+  bad_status=0
+  bad_out=$($SCRIPT "$TMP/sample.txt" $opts --password "$(printf "$pw")" -o "$TMP/bad.out" 2>&1 </dev/null) || bad_status=$?
+  if [ "$bad_status" -eq 0 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/bad.out" ]; then
+    echo "❌ Refused password test failed ($opts, $expected)"
+    echo "$bad_out"
+    FAILED=1
+  fi
+done <<EOF
+--encrypt=openssl|a\nb|line break
+--encrypt=openssl|a\rb|line break
+--7z|$long|longer than 128 bytes
+EOF
 
 # Final cleanup
 cleanup
