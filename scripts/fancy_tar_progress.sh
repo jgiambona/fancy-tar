@@ -242,8 +242,8 @@ create_split_archive() {
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -v"$split_size" "$output" "${input_files[@]}"
-        if 7z a -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive" 7z a -sae -v"$split_size" "$output" "${input_files[@]}"
+        if 7z a -sae -v"$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
     else
@@ -992,11 +992,18 @@ classify_output() {
 refuse_status_output
 classify_output
 
-# zip adds .zip to a name without an extension, so check and report the file it really
-# writes (7z takes precedence when both are given; a stream target keeps its name)
-if [ "$use_zip" = true ] && [ "$use_7z" != true ] && [ "$output_is_stream" != true ] \
-    && [[ "$(basename "$output")" != *.* ]]; then
-    output="${output}.zip"
+# zip adds .zip to a name without an extension, so do the same for zip and 7z, and check and
+# report the file really written (7z takes precedence when both are given; a stream target
+# keeps its name). Every "7z a" gets -sae, so 7z writes exactly the name checked here: its
+# own naming would also drop a trailing dot.
+added_ext=""
+if [ "$use_7z" = true ]; then
+    added_ext=".7z"
+elif [ "$use_zip" = true ]; then
+    added_ext=".zip"
+fi
+if [ -n "$added_ext" ] && [ "$output_is_stream" != true ] && [[ "$(basename "$output")" != *.* ]]; then
+    output="${output}${added_ext}"
     refuse_status_output
     classify_output
 fi
@@ -1935,13 +1942,13 @@ elif [ "$use_7z" = true ]; then
     debug_log "Launching 7z with parent PID: $$"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=("${no_terminal[@]}" 7z a -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
         password_via_7z=true
     else
-        cmd_7z=(7z a -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=(7z a -sae -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
@@ -1964,7 +1971,7 @@ elif [ "$use_zip" = true ]; then
             [[ "$f" == @* ]] && f="./$f"
             zip_files+=("$f")
         done
-        cmd_zip=("${no_terminal[@]}" 7z a -tzip -mem=ZipCrypto -spf2 -p "$output" "${zip_files[@]}")
+        cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -p "$output" "${zip_files[@]}")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         feed_password 2 | "${cmd_zip[@]}" > "$zip_log" 2>&1 &
