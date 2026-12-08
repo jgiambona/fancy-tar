@@ -1698,6 +1698,26 @@ if [ ! -f "$TMP/notpart.tar" ] || [ -e "$TMP/notpart_1.tar" ] || [ "$(cat "$TMP/
   FAILED=1
 fi
 
+# A name that exists is renamed by its file name only: a dot in a directory name is not an
+# extension, and a name with no extension gets the number at its end
+mkdir -p "$TMP/ren/my.dir" "$TMP/ren/a.tar.d"
+while IFS='|' read -r taken expected; do
+  echo old > "$TMP/ren/$taken"
+  ren_out=$(cd "$TMP/ren" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" -o "$taken" 2>&1 </dev/null) || true
+  if [ ! -f "$TMP/ren/$expected" ] || [ "$(cat "$TMP/ren/$taken")" != old ] \
+    || ! echo "$ren_out" | grep -qF "Output file exists, using: $expected"; then
+    echo "❌ Rename test failed ($taken: expected $expected)"
+    echo "$ren_out" | grep -E 'exists|Error' || true
+    FAILED=1
+  fi
+done <<'EOF'
+./backup|./backup_1
+my.dir/backup|my.dir/backup_1
+a.tar.d/backup|a.tar.d/backup_1
+my.dir/x.tar.gz|my.dir/x_1.tar.gz
+.hidden|.hidden_1
+EOF
+
 # No run left a staging directory behind
 leftover=$(find "$TMP" -name '.fancy-tar.*' 2>/dev/null)
 if [ -n "$leftover" ]; then

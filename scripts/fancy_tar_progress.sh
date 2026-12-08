@@ -1212,15 +1212,24 @@ fi
 
 # Function to get next available filename
 get_next_filename() {
-    local base="$1"
-    
-    # Handle special cases for .tar.* files
-    if [[ "$base" == *.tar.* ]]; then
-        local main_name="${base%.tar.*}"
-        local ext=".tar.${base##*.tar.}"
+    local base="$1" dir="" file main_name ext=""
+
+    # Split the file name, not the path: a dot in a directory name is not an extension
+    if [[ "$base" == */* ]]; then
+        dir="${base%/*}/"
+    fi
+    file="${base##*/}"
+
+    # .tar.* counts as one extension; a name with no dot after its first character (backup,
+    # .backup) has none
+    if [[ "$file" == ?*.tar.* ]]; then
+        main_name="${file%.tar.*}"
+        ext=".tar.${file##*.tar.}"
+    elif [[ "$file" == ?*.* ]]; then
+        main_name="${file%.*}"
+        ext=".${file##*.}"
     else
-        local main_name="${base%.*}"
-        local ext=".${base##*.}"
+        main_name="$file"
     fi
     
     local counter=1
@@ -1229,11 +1238,7 @@ get_next_filename() {
     # Skip a name if the archive or any file written beside it exists, even as a dangling
     # symlink, so every file of a renamed archive is new
     while [ -n "$(existing_names "$new_name")" ]; do
-        if [[ "$base" == *.tar.* ]]; then
-            new_name="${main_name}_${counter}.tar.${base##*.tar.}"
-        else
-            new_name="${main_name}_${counter}${ext}"
-        fi
+        new_name="${dir}${main_name}_${counter}${ext}"
         counter=$((counter + 1))
     done
     
