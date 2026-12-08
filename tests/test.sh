@@ -93,18 +93,30 @@ fifo_out=$($SCRIPT "$TMP/sample.txt" -o "$TMP/pipe" --force 2>&1 </dev/null) || 
 sleep 1
 kill "$reader_pid" 2>/dev/null || true
 wait "$reader_pid" 2>/dev/null || true
-if [ "$fifo_status" -ne 0 ] || [ ! -p "$TMP/pipe" ] || ! gzip -t "$TMP/pipe.out" 2>/dev/null; then
+if [ "$fifo_status" -ne 0 ] || [ ! -p "$TMP/pipe" ] || ! tar -tf "$TMP/pipe.out" >/dev/null 2>&1; then
   echo "❌ FIFO output test failed"
   echo "$fifo_out"
   FAILED=1
 fi
 
-# 8. Test a symlink to a device outside /dev is not trusted as a stream: it is renamed around
+# 8. Test a symlink to a device: trusted as a stream when the user owns the link,
+#    renamed around (not written through) when someone else does. The second case needs
+#    root to give the link away, so it only runs as root.
 ln -s /dev/null "$TMP/link.tar.gz"
-$SCRIPT "$TMP/sample.txt" -o "$TMP/link.tar.gz" </dev/null >/dev/null 2>&1 || true
-if [ ! -L "$TMP/link.tar.gz" ] || [ ! -f "$TMP/link_1.tar.gz" ]; then
-  echo "❌ Symlinked device output test failed"
+link_out=$($SCRIPT "$TMP/sample.txt" -o "$TMP/link.tar.gz" 2>&1 </dev/null) || true
+if [ ! -L "$TMP/link.tar.gz" ] || [ -e "$TMP/link_1.tar.gz" ] || ! echo "$link_out" | grep -q "Archive size: n/a"; then
+  echo "❌ Own symlinked device output test failed"
+  echo "$link_out"
   FAILED=1
+fi
+if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
+  ln -s /dev/null "$TMP/planted.tar.gz"
+  chown -h nobody "$TMP/planted.tar.gz"
+  $SCRIPT "$TMP/sample.txt" -o "$TMP/planted.tar.gz" </dev/null >/dev/null 2>&1 || true
+  if [ ! -L "$TMP/planted.tar.gz" ] || [ ! -f "$TMP/planted_1.tar.gz" ] || [ ! -c /dev/null ]; then
+    echo "❌ Planted symlinked device output test failed"
+    FAILED=1
+  fi
 fi
 
 # 9. Test stdout is refused as an output (status messages would corrupt the archive)

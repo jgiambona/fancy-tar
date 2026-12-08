@@ -952,14 +952,23 @@ case "$output" in
         exit 1
         ;;
 esac
+# Catch other spellings of the same thing; /dev/null is fine even when stdout goes there too
+if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ]; } && [ ! "$output" -ef /dev/null ]; then
+    echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
+    exit 1
+fi
 
 # An existing device or FIFO output (e.g. /dev/null, a tape drive) is a stream target:
 # write to it as-is, and never prompt, rename, move or delete it.
-# Anyone can create a FIFO or symlink, so only trust a device node that is not a symlink
-# planted outside /dev, or a FIFO the current user owns. Anything else keeps the
+# Anyone can create a FIFO or symlink, so only trust a FIFO the current user owns, and a
+# symlink only if root or the current user owns the link itself. Anything else keeps the
 # existing-file handling below.
+output_link_trusted=true
+if [ -L "$output" ] && [ -z "$(find "$output" -maxdepth 0 \( -user 0 -o -user "$(id -u)" \) -print 2>/dev/null)" ]; then
+    output_link_trusted=false
+fi
 output_is_stream=false
-if { [ ! -L "$output" ] || [[ "$output" == /dev/* ]]; } \
+if [ "$output_link_trusted" = true ] \
     && { [ -c "$output" ] || [ -b "$output" ] || { [ -p "$output" ] && [ -O "$output" ]; }; }; then
     output_is_stream=true
     # These options rename, move or read back the output, or write files beside it
