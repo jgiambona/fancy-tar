@@ -30,8 +30,8 @@ fancy-tar ($VERSION-1) unstable; urgency=medium
 
 EOF
     
-    # Append existing changelog entries (skip the first entry)
-    tail -n +2 debian/changelog >> debian/changelog.new
+    # Append the existing entries whole (each needs its "fancy-tar (X) ..." header line)
+    cat debian/changelog >> debian/changelog.new
     
     # Replace the original file
     mv debian/changelog.new debian/changelog
