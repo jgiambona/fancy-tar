@@ -294,19 +294,26 @@ else
       pty=(script -q /dev/null bash -c "$run")
     fi
     perl -e 'alarm 60; exec @ARGV' "${pty[@]}" </dev/null >/dev/null 2>&1 || true
-    # Without setsid and perl 7z cannot be run without the terminal: the run must refuse
-    nohelper="PATH=$(printf '%q' "$(path_without setsid perl)") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" --key-file "$TMP/key.txt" -o "$TMP/nohelper.$name") > $(printf '%q' "$TMP/nohelper.$name.out") 2>&1"
-    if script --version 2>/dev/null | grep -q util-linux; then
-      nohelper_pty=(script -qec "$nohelper" /dev/null)
-    else
-      nohelper_pty=(script -q /dev/null bash -c "$nohelper")
-    fi
-    perl -e 'alarm 60; exec @ARGV' "${nohelper_pty[@]}" </dev/null >/dev/null 2>&1 || true
-    if ! grep -q "needs setsid or perl" "$TMP/nohelper.$name.out" 2>/dev/null || [ -e "$TMP/nohelper.$name" ]; then
-      echo "❌ Password with a terminal and no setsid or perl test failed ($name)"
-      cat "$TMP/nohelper.$name.out" 2>/dev/null
-      FAILED=1
-    fi
+    # Without setsid and perl 7z cannot be run without the terminal: the run must refuse,
+    # whether the password is given or is to be prompted for (--7z --encrypt)
+    for how in key prompt; do
+      [ "$how" = prompt ] && [ "$name" = zip ] && continue
+      pw_opts=(--key-file "$TMP/key.txt")
+      [ "$how" = prompt ] && pw_opts=(--encrypt)
+      out="$TMP/nohelper-$how.$name"
+      nohelper="PATH=$(printf '%q' "$(path_without setsid perl)") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" "${pw_opts[@]}" -o "$out") > $(printf '%q' "$out.out") 2>&1"
+      if script --version 2>/dev/null | grep -q util-linux; then
+        nohelper_pty=(script -qec "$nohelper" /dev/null)
+      else
+        nohelper_pty=(script -q /dev/null bash -c "$nohelper")
+      fi
+      perl -e 'alarm 30; exec @ARGV' "${nohelper_pty[@]}" </dev/null >/dev/null 2>&1 || true
+      if ! grep -q "needs setsid or perl" "$out.out" 2>/dev/null || [ -e "$out" ]; then
+        echo "❌ Password with a terminal and no setsid or perl test failed ($name, $how)"
+        cat "$out.out" 2>/dev/null
+        FAILED=1
+      fi
+    done
     check="7z t -p\"\$PW\" \"\$ARCHIVE\""
     [ "$name" = "zip" ] && check="unzip -P \"\$PW\" -t \"\$ARCHIVE\""
     if [ "$(cat "$TMP/tty.$name.status" 2>/dev/null)" != 0 ] \

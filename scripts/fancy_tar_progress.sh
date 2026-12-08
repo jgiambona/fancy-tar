@@ -1690,7 +1690,9 @@ else
     no_terminal=()
 fi
 # Without either, p7zip would ask on the terminal for a password nobody sees: refuse
-if [ ${#no_terminal[@]} -eq 0 ] && have_password && { [ "$use_7z" = true ] || [ "$use_zip" = true ]; } \
+# (a password for --7z may still be prompted for below)
+if [ ${#no_terminal[@]} -eq 0 ] && { have_password || [ "$encrypt_method" = "7z" ]; } \
+    && { [ "$use_7z" = true ] || [ "$use_zip" = true ]; } \
     && command -v 7z >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
     echo "Error: Passing a password to 7z needs setsid or perl, and neither was found."
     exit 1
@@ -1703,9 +1705,15 @@ password_via_7z=false
 # stops the command's process group. Call it in the main shell, not in a pipeline (a
 # subshell's detached_pid is not seen on exit); it takes stdin from the caller.
 wait_untied() {
+    # Without a helper the command keeps the terminal, so it runs in the foreground, where
+    # Ctrl-C reaches it
+    if [ ${#no_terminal[@]} -eq 0 ]; then
+        "$@"
+        return
+    fi
     # An async command's stdin would otherwise be /dev/null
     "${no_terminal[@]}" "$@" <&0 &
-    [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$!
+    detached_pid=$!
     wait $!
     local status=$?
     detached_pid=""
