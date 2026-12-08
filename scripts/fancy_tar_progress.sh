@@ -236,6 +236,24 @@ split_open_command() {
     esac
 }
 
+# Turn the exit statuses of a tar pipeline, tar's first (as PIPESTATUS lists them), into
+# one: 0 when every command succeeded; 3 when GNU tar warned (exit 1, for example a file
+# changed while it was read) and the rest succeeded, so the archive is complete but may
+# not match the files as they are now; otherwise 1. Any other tar's non-zero exit, and a
+# failed compressor, pv or split, is a failure.
+pipeline_status() {
+    local tar_status=$1 s
+    shift
+    for s in "$@"; do
+        [ "$s" -eq 0 ] || return 1
+    done
+    case "$tar_status" in
+        0) return 0 ;;
+        1) tar --version 2>/dev/null | grep -q 'GNU tar' && return 3 ;;
+    esac
+    return 1
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -285,7 +303,7 @@ create_split_archive() {
     }
     trap cleanup_split_parts ERR
 
-    local split_success=false
+    local split_success=false tar_warned=false pipe_status
     if [[ "$output" == *.zip ]]; then
         show_command "Creating split ZIP archive" zip -s "$split_size" "$output" "${input_files[@]}"
         if zip -s "$split_size" "$output" "${input_files[@]}"; then
@@ -307,15 +325,17 @@ create_split_archive() {
         fi
         if [ -n "$compression_cmd" ]; then
             show_command "Creating split tar archive with compression" tar -cf - "${input_files[@]}" "|" $compression_cmd "|" split -b "$split_size" - "$output."
-            if tar -cf - "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."; then
-                split_success=true
-            fi
+            ( tar -cf - "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."
+              pipeline_status "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         else
             show_command "Creating split tar archive without compression" tar -cf - "${input_files[@]}" "|" split -b "$split_size" - "$output."
-            if tar -cf - "${input_files[@]}" | split -b "$split_size" - "$output."; then
-                split_success=true
-            fi
+            ( tar -cf - "${input_files[@]}" | split -b "$split_size" - "$output."
+              pipeline_status "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         fi
+        case "$pipe_status" in
+            0) split_success=true ;;
+            3) split_success=true; tar_warned=true ;;
+        esac
         if [ -f "${output}.aa" ]; then
             mv "${output}.aa" "$output"
         fi
@@ -426,6 +446,8 @@ create_split_archive() {
         fi
     fi
 
+    # 3: tar warned, as pipeline_status describes
+    [ "$tar_warned" = true ] && return 3
     return 0
 }
 
@@ -1512,14 +1534,16 @@ create_archive() {
             if [ -n "$DEBUG" ]; then
                 echo "Debug: executing: tar ${tar_args[*]} | pv -s $total_size | $compression_tool > $output" >&2
             fi
-            tar "${tar_args[@]}" | pv -s "$total_size" | "$compression_tool" > "$output" &
+            ( tar "${tar_args[@]}" | pv -s "$total_size" | "$compression_tool" > "$output"
+              pipeline_status "${PIPESTATUS[@]}" ) &
         else
             # No compression
             show_command "Creating tar archive with progress" "tar" "${tar_args[@]}" "|" pv -s "$total_size" ">" "$output"
             if [ -n "$DEBUG" ]; then
                 echo "Debug: executing: tar ${tar_args[*]} | pv -s $total_size > $output" >&2
             fi
-            tar "${tar_args[@]}" | pv -s "$total_size" > "$output" &
+            ( tar "${tar_args[@]}" | pv -s "$total_size" > "$output"
+              pipeline_status "${PIPESTATUS[@]}" ) &
         fi
         archive_pid=$!
     else
@@ -1545,7 +1569,7 @@ create_archive() {
         if [ -n "$DEBUG" ]; then
             echo "Debug: executing: tar ${tar_args[*]}" >&2
         fi
-        tar "${tar_args[@]}" &
+        ( tar "${tar_args[@]}"; pipeline_status $? ) &
         archive_pid=$!
     fi
     
@@ -1553,10 +1577,9 @@ create_archive() {
     wait $archive_pid
     archive_status=$?
     
-    if [ "${archive_status:-1}" -eq 0 ]; then
-        # Get final archive size
-        local output_size=$(ls -l "$output" 2>/dev/null | awk '{print $5}')
-        return 0
+    # 3: tar warned, as pipeline_status describes
+    if [ "${archive_status:-1}" -eq 0 ] || [ "$archive_status" -eq 3 ]; then
+        return "$archive_status"
     else
         echo "Failed to create archive"
         return 1
@@ -2322,6 +2345,8 @@ if [ -n "$split_size" ]; then
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
     archive_pid=$!
     wait $archive_pid
+    archive_status=$?
+    archive_pid=""
     cat "$split_output_file"
     rm -f "$split_output_file"
 elif [ "$use_7z" = true ]; then
@@ -2394,6 +2419,13 @@ if [ -n "$archive_pid" ]; then
     archive_status=$?
 fi
 detached_pid=""
+# A tar archive (split or not) is complete when tar only warned, but the run fails at the end.
+# zip and 7z have their own exit codes, so this is for tar alone.
+tar_warned=false
+if [ "$use_7z" != true ] && [ "$use_zip" != true ] && [ "${archive_status:-1}" -eq 3 ]; then
+    tar_warned=true
+    archive_status=0
+fi
 if [ "$password_via_7z" = true ] && [ "${archive_status:-1}" -eq 0 ] \
     && ! refuse_if_empty_password "$output"; then
     archive_status=1
@@ -2567,7 +2599,12 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         echo "Debug: Raw elapsed: $elapsed" >&2
     fi
 
-    echo "✅ Archive created successfully: $output"
+    if [ "$tar_warned" = true ]; then
+        echo "⚠️  Archive created, but tar reported a problem with the files (see above): $output"
+        echo "   It holds the files as tar read them, which may not match them as they are now."
+    else
+        echo "✅ Archive created successfully: $output"
+    fi
     echo "📏 Archive size: $archive_size_human"
     printf "⏱️  Total time elapsed: %dm %.1fs\n" "$minutes" "$seconds_fmt"
 
@@ -2604,9 +2641,10 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         else
             echo "$output"
         fi
-        exit 0
     fi
 
+    # tar's warning makes the run fail, though the archive is kept
+    [ "$tar_warned" = true ] && exit 1
     exit 0
 else
     echo "❌ Compression failed."

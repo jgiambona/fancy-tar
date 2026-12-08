@@ -441,6 +441,110 @@ if [ -z "$hint" ] || ! (cd "$TMP/ca" && bash -c "$hint" && tar -xOf combined_arc
 fi
 rm -rf "$TMP/ca"
 
+# 11d. Test a failing stage of the tar pipeline fails the run and leaves no archive, while a
+#      GNU tar warning (exit 1, such as a file changed as it was read) keeps a usable
+#      archive but still fails the run. A tar shim runs the real tar, then exits as told and
+#      names itself GNU tar or not; pv is replaced by cat to force the pv path, or hidden for
+#      the path where tar compresses, and --split-size takes the split path.
+shim_tar_dir="$PWD/$TMP/shims-tar"
+mkdir -p "$shim_tar_dir/pv" "$shim_tar_dir/plain"
+for d in pv plain; do
+  cat > "$shim_tar_dir/$d/tar" <<EOF
+#!/bin/bash
+if [ "\$1" = --version ]; then
+  [ "\$TAR_FLAVOUR" = gnu ] && echo "tar (GNU tar) 1.35" || echo "bsdtar 3.7.2"
+  exit 0
+fi
+$(printf '%q' "$(command -v tar)") "\$@" || exit
+exit "\${TAR_EXIT:-0}"
+EOF
+  chmod +x "$shim_tar_dir/$d/tar"
+  # The script uses pigz for .gz when it is installed
+  for gz in gzip pigz; do
+    command -v "$gz" >/dev/null 2>&1 || continue
+    cat > "$shim_tar_dir/$d/$gz" <<EOF
+#!/bin/bash
+[ -n "\$GZIP_FAIL" ] && { cat >/dev/null; exit 1; }
+exec $(printf '%q' "$(command -v "$gz")") "\$@"
+EOF
+    chmod +x "$shim_tar_dir/$d/$gz"
+  done
+done
+# Without pv, tar is given -f after the file list, which only GNU tar accepts (issue #15)
+tar --version 2>/dev/null | grep -q 'GNU tar' && plain_ok=true || plain_ok=false
+printf '#!/bin/bash\nexec cat\n' > "$shim_tar_dir/pv/pv"
+chmod +x "$shim_tar_dir/pv/pv"
+plain_path="$shim_tar_dir/plain:$(path_without pv)"
+# name|env|mode|expect: keep (status 1, usable archive kept) or fail (status 1, no archive)
+while IFS='|' read -r case_name case_env mode expect; do
+  [ -z "$case_name" ] && continue
+  [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
+  # bsdtar compresses within itself, so a gzip failure cannot reach the plain path
+  case_path="$shim_tar_dir/pv:$PATH"
+  [ "$mode" = plain ] && case_path="$plain_path"
+  out="$TMP/pipe-$case_name.tar.gz"
+  extra=()
+  [ "$mode" = split ] && extra=(--split-size=1K)
+  case_status=0
+  case_out=$(env PATH="$case_path" $case_env $SCRIPT "$TMP/random.bin" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
+  ok=true
+  [ "$case_status" -eq 1 ] || ok=false
+  if [ "$expect" = keep ]; then
+    echo "$case_out" | grep -q "tar reported a problem" || ok=false
+    if [ "$mode" = split ]; then
+      cat "$out" "$out".[a-z][a-z] 2>/dev/null | tar -tzf - 2>/dev/null | grep -q random.bin || ok=false
+    else
+      tar -tzf "$out" 2>/dev/null | grep -q random.bin || ok=false
+    fi
+  else
+    echo "$case_out" | grep -q "Compression failed" || ok=false
+    [ -z "$(ls -A "$TMP" | grep -F "pipe-$case_name")" ] || ok=false
+  fi
+  if [ "$ok" = false ]; then
+    echo "❌ tar pipeline status test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+done <<'EOF'
+gnu-warn-pv|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|keep
+gnu-warn-plain|TAR_FLAVOUR=gnu TAR_EXIT=1|plain|keep
+gnu-warn-split|TAR_FLAVOUR=gnu TAR_EXIT=1|split|keep
+gnu-fatal-pv|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|fail
+gnu-fatal-plain|TAR_FLAVOUR=gnu TAR_EXIT=2|plain|fail
+gnu-fatal-split|TAR_FLAVOUR=gnu TAR_EXIT=2|split|fail
+bsd-error-pv|TAR_FLAVOUR=bsd TAR_EXIT=1|pv|fail
+bsd-error-plain|TAR_FLAVOUR=bsd TAR_EXIT=1|plain|fail
+bsd-error-split|TAR_FLAVOUR=bsd TAR_EXIT=1|split|fail
+gzip-fail-pv|GZIP_FAIL=1|pv|fail
+gzip-fail-split|GZIP_FAIL=1|split|fail
+EOF
+# An unreadable input, with the real tar (root reads it anyway)
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/unreadable"
+  echo secret > "$TMP/unreadable/locked.txt"
+  echo open > "$TMP/unreadable/open.txt"
+  chmod 000 "$TMP/unreadable/locked.txt"
+  for mode in pv plain split; do
+    [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
+    case_path="$shim_tar_dir/pv:$PATH"
+    [ "$mode" = plain ] && case_path="$(path_without pv)"
+    extra=()
+    [ "$mode" = split ] && extra=(--split-size=1K)
+    out="$TMP/pipe-unreadable-$mode.tar.gz"
+    case_status=0
+    case_out=$(PATH="$case_path" $SCRIPT "$TMP/unreadable" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
+    if [ "$case_status" -ne 1 ] || [ -n "$(ls -A "$TMP" | grep -F "pipe-unreadable-$mode")" ]; then
+      echo "❌ Unreadable input test failed ($mode: status $case_status)"
+      echo "$case_out" | tail -5
+      FAILED=1
+    fi
+  done
+  chmod 600 "$TMP/unreadable/locked.txt"
+else
+  echo "ℹ️  Skipped unreadable input test (root reads every file)"
+fi
+[ "$plain_ok" = false ] && echo "ℹ️  Skipped tar status tests without pv (tar is not GNU tar, see issue #15)"
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
