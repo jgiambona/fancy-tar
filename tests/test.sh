@@ -48,6 +48,27 @@ if ! $SCRIPT --self-test; then
   FAILED=1
 fi
 
+# 5. Test writing to a device (/dev/null): no overwrite handling, no size errors
+devnull_status=0
+devnull_out=$($SCRIPT "$TMP/sample.txt" -o /dev/null --force 2>&1) || devnull_status=$?
+if [ "$devnull_status" -ne 0 ] \
+  || echo "$devnull_out" | grep -qE "syntax error|unary operator|Overwriting|already exist" \
+  || ! echo "$devnull_out" | grep -q "Archive size: n/a" \
+  || [ ! -c /dev/null ]; then
+  echo "❌ Device output test failed"
+  echo "$devnull_out"
+  FAILED=1
+fi
+
+# 6. Test a device output with an option that needs a regular file is refused
+devnull_status=0
+devnull_out=$($SCRIPT "$TMP/sample.txt" -o /dev/null --hash 2>&1) || devnull_status=$?
+if [ "$devnull_status" -eq 0 ] || ! echo "$devnull_out" | grep -q "cannot be used with: --hash"; then
+  echo "❌ Device output option conflict test failed"
+  echo "$devnull_out"
+  FAILED=1
+fi
+
 # Final cleanup
 cleanup
 echo

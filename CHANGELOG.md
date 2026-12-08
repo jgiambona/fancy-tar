@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Device outputs** (e.g. `-o /dev/null`, a tape drive or a FIFO): fancy-tar now writes to them as-is. It no longer offers to overwrite, rename or delete them (as root, choosing Overwrite replaced `/dev/null` with a regular file), and the final summary no longer prints `(standard_in) 1: syntax error` and `[: -eq: unary operator expected`. Options that need a regular file (`--zip`, `--7z`, `--split-size`, encryption, `--hash`, `--manifest`, `--verify`) are refused with a clear error for such outputs. ([#1](https://github.com/jgiambona/fancy-tar/issues/1))
+
 ## [1.8.5] - 2025-07-23
 
 ### Fixed
