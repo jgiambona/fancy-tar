@@ -1651,7 +1651,9 @@ create_archive() {
         fi
         archive_pid=$!
     else
-        # Fall back to regular tar with appropriate compression
+        # Fall back to regular tar with appropriate compression. The options go before the
+        # file list: bsdtar reads everything after it as files.
+        tar_args=("-c")
         if [ -n "$compression_tool" ]; then
             case "$compression_tool" in
                 bzip2|pbzip2|lbzip2)
@@ -1665,9 +1667,7 @@ create_archive() {
                     ;;
             esac
         fi
-        
-        # Add output file
-        tar_args+=("-f" "$output")
+        tar_args+=("-f" "$output" "${filtered_files[@]}")
         
         show_command "Creating tar archive" "tar" "${tar_args[@]}"
         if [ -n "$DEBUG" ]; then

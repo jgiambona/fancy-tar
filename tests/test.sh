@@ -629,8 +629,8 @@ fi
 printf '#!/bin/bash\n[ -n "$MV_FAIL_AA" ] && [[ "$1" == *.aa ]] && exit 1\nexec %q "$@"\n' "$(command -v mv)" > "$shim_tar_dir/bin/mv"
 printf '#!/bin/bash\ncat\n[ -n "$PV_FAIL" ] && exit 1\nexit 0\n' > "$shim_tar_dir/pv/pv"
 chmod +x "$shim_tar_dir"/bin/* "$shim_tar_dir/pv/pv"
-# Without pv, tar is given -f after the file list, which only GNU tar accepts (issue #15)
-tar --version 2>/dev/null | grep -q 'GNU tar' && plain_ok=true || plain_ok=false
+# GNU tar runs gzip for -z; bsdtar compresses within itself, so a failing gzip cannot reach it
+tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true || gnu_tar=false
 plain_path="$shim_tar_dir/bin:$(path_without pv)"
 # Print the archive's one file (random.bin) to stdout: the parts joined when split, and
 # decompressed when the name ends in .gz. Run it with pipefail, so a damaged archive fails.
@@ -642,7 +642,7 @@ archive_content() {
 # whole) or fail (status 2, nothing kept)|on failure, the command the message blames
 while IFS='|' read -r case_name case_env mode ext opt expect blame; do
   [ -z "$case_name" ] && continue
-  [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
+  [ "$case_name" = gzip-fail-plain ] && [ "$gnu_tar" = false ] && continue
   case_path="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH"
   [ "$mode" = plain ] && case_path="$plain_path"
   out="$TMP/pipe-$case_name.$ext"
@@ -751,7 +751,6 @@ if [ "$(id -u)" -ne 0 ]; then
   echo open > "$TMP/unreadable/open.txt"
   chmod 000 "$TMP/unreadable/locked.txt"
   for mode in pv plain split; do
-    [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
     case_path="$shim_tar_dir/pv:$PATH"
     [ "$mode" = plain ] && case_path="$(path_without pv)"
     extra=()
@@ -769,7 +768,30 @@ if [ "$(id -u)" -ne 0 ]; then
 else
   echo "ℹ️  Skipped unreadable input test (root reads every file)"
 fi
-[ "$plain_ok" = false ] && echo "ℹ️  Skipped tar status tests without pv (tar is not GNU tar, see issue #15)"
+
+# 11d2. Test archives are made, and nothing goes to the terminal, without pv, where tar
+#       compresses and writes the file itself
+nopv_path="$(path_without pv)"
+# (compression follows the options, not the name: -n for none)
+# The archive is decompressed with the tool its name says, giving a tar ("ustar" at byte 257);
+# bsdtar would list it whatever its compression.
+for ext in tar.gz tar.bz2 tar.xz tar; do
+  case "$ext" in
+    tar.bz2) dec=(bzip2 -dc); comp=(--use=bzip2) ;;
+    tar.xz) dec=(xz -dc); comp=(--use=xz) ;;
+    tar.gz) dec=(gzip -dc); comp=(--use=gzip) ;;
+    *) dec=(cat); comp=(-n) ;;
+  esac
+  nopv_status=0
+  nopv_out=$(PATH="$nopv_path" $SCRIPT "$TMP/sample.txt" "${comp[@]}" -o "$TMP/nopv.$ext" 2>&1 </dev/null) || nopv_status=$?
+  # The console output is text; an archive written to it would not be
+  if [ "$nopv_status" -ne 0 ] || ! "${dec[@]}" < "$TMP/nopv.$ext" 2>/dev/null | tar -tf - 2>/dev/null | grep -q sample.txt \
+    || [ "$("${dec[@]}" < "$TMP/nopv.$ext" 2>/dev/null | dd bs=1 skip=257 count=5 2>/dev/null)" != ustar ] \
+    || [ "$(printf '%s' "$nopv_out" | LC_ALL=C tr -d '[:print:][:space:]\200-\377' | wc -c)" -ne 0 ]; then
+    echo "❌ Archive without pv test failed ($ext: status $nopv_status)"
+    FAILED=1
+  fi
+done
 
 # 11e. Test the desktop notification gets the archive name as an argument, never inside
 #      the AppleScript it runs. An osascript shim records its arguments; notify-send is hidden.
