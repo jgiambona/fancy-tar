@@ -441,6 +441,30 @@ if [ -z "$hint" ] || ! (cd "$TMP/ca" && bash -c "$hint" && tar -xOf combined_arc
 fi
 rm -rf "$TMP/ca"
 
+# 11c2. Test the summary of a split archive gives the size of all its parts, without errors,
+#       and the parts list names every part (zip's .z01, .z02, ... included)
+for opts in "" --zip --7z; do
+  [ -n "$opts" ] && ! command -v "${opts#--}" >/dev/null 2>&1 && continue
+  case "$opts" in --zip) ext=zip ;; --7z) ext=7z ;; *) ext=tar.gz ;; esac
+  name="size ${ext%%.*}.$ext"
+  size_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K -o "$name" 2>&1 </dev/null) || true
+  # Every file of the set, from the name without its last extension (zip's parts drop .zip)
+  on_disk=0
+  count=0
+  for f in "$TMP/${name%.*}".*; do
+    case "$f" in *.parts.txt|*.parts.sha256|*.sha256) continue ;; esac
+    on_disk=$((on_disk + $(wc -c < "$f")))
+    count=$((count + 1))
+  done
+  listed=$(awk '{ total += $NF } END { print total + 0 }' "$TMP/$name.parts.txt" 2>/dev/null)
+  if echo "$size_out" | grep -qE 'syntax error|unary operator' || [ "$count" -lt 2 ] \
+    || [ "$listed" != "$on_disk" ] || ! echo "$size_out" | grep -q "Archive size: .* in $count parts"; then
+    echo "❌ Split archive size test failed (${opts:-tar}: $count parts, $on_disk bytes, $listed listed)"
+    echo "$size_out" | grep -E 'Archive size|error|operator'
+    FAILED=1
+  fi
+done
+
 # 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
 #      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the
 #      archive and exits 1. A tar shim runs the real tar, then exits as told and names itself

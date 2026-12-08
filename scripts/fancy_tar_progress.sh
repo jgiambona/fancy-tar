@@ -372,7 +372,8 @@ create_split_archive() {
             [[ "$f" =~ \.([0-9][0-9][0-9])$ ]] && parts+=("$f")
         done
     elif [[ "$output" == *.zip ]]; then
-        for f in "$output".z??; do
+        # zip names the parts after the archive without .zip: name.z01, name.z02, ...
+        for f in "${output%.zip}".z??; do
             [[ "$f" =~ \.z[0-9][0-9]$ ]] && parts+=("$f")
         done
     else
@@ -1164,7 +1165,12 @@ human_readable_size() {
     local unit=0
     local size
     local formatted
-    
+
+    # A size that could not be read is not a number: say so rather than feed it to bc
+    case "$bytes" in
+        ''|*[!0-9]*) echo "n/a"; return ;;
+    esac
+
     # Use bc for floating point arithmetic
     size=$bytes
     while [ $(echo "$size >= $base" | bc -l) -eq 1 ] && [ $unit -lt $((${#units[@]} - 1)) ]; do
@@ -2489,6 +2495,12 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Get final archive size using ls for more accurate size (a device has no size to report)
     if [ "$output_is_stream" = true ]; then
         archive_size_human="n/a (not a regular file)"
+    elif [ -n "$split_size" ] && [ -f "${output}.parts.txt" ]; then
+        # The parts list gives each part's name, then its size; a name may contain spaces
+        parts_list="${output}.parts.txt"
+        archive_size=$(awk '{ total += $NF } END { print total + 0 }' "$parts_list" 2>/dev/null)
+        parts_count=$(awk 'END { print NR }' "$parts_list" 2>/dev/null)
+        archive_size_human="$(human_readable_size "$archive_size") in ${parts_count:-?} parts"
     else
         archive_size=$(ls -l "$output" 2>/dev/null | awk '{print $5}')
         archive_size_human=$(human_readable_size $archive_size)
