@@ -1572,7 +1572,11 @@ fi
 prompt_password() {
     # Keep the password out of --debug's shell trace
     { local trace_was_on=false; [[ $- == *x* ]] && trace_was_on=true; set +x; } 2>/dev/null
-    local pass1 pass2
+    local pass1 pass2 prompt_limited=false
+    # A prompted password goes to 7z or openssl, or to gpg, which takes any length
+    if [ "$encrypt_method" = "7z" ] || [ "$encrypt_method" = "openssl" ]; then
+        prompt_limited=true
+    fi
     if [ ! -t 0 ]; then
         # Non-interactive: use default password or fail
         password="test"
@@ -1585,8 +1589,8 @@ prompt_password() {
             echo
             if [ "$pass1" != "$pass2" ]; then
                 echo "Passwords do not match. Please try again."
-            elif [ -n "$(password_problem "$pass1")" ]; then
-                password_problem "$pass1"
+            elif [ -n "$(password_problem "$pass1" "$prompt_limited")" ]; then
+                password_problem "$pass1" "$prompt_limited"
             else
                 password="$pass1"
                 break
@@ -1599,9 +1603,10 @@ prompt_password() {
 }
 
 # Print why password $1 cannot be used, or nothing when it can. The tools read it from a
-# pipe one line at a time, so a line break would cut it short, and p7zip on macOS keeps only
-# its first 128 bytes (openssl its first 1023). Call it only while shell tracing is off: the
-# body hides itself from the trace, but the call would show its argument.
+# pipe one line at a time, so a line break would cut it short. When $2 is true the password
+# goes to 7z, zip (made by 7z) or openssl: p7zip on macOS keeps only its first 128 bytes, and
+# openssl its first 1023, so one limit of 128 bytes covers them all. Call it only while shell
+# tracing is off: the body hides itself from the trace, but the call would show its argument.
 password_problem() {
     {
         case "$1" in
@@ -1610,7 +1615,7 @@ password_problem() {
                 return
                 ;;
         esac
-        if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
+        if [ "$2" = true ]; then
             if [ "$(LC_ALL=C; echo "${#1}")" -gt 128 ]; then
                 echo "Error: Passwords longer than 128 bytes are not supported with --7z, --zip or --encrypt=openssl."
             fi
@@ -1664,8 +1669,12 @@ if [ -n "$key_file" ]; then
     read_key_file "$key_file"
 fi
 
-if [ -n "$(password_problem "$password")" ]; then
-    password_problem "$password"
+password_limited=false
+if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
+    password_limited=true
+fi
+if [ -n "$(password_problem "$password" "$password_limited")" ]; then
+    password_problem "$password" "$password_limited"
     exit 1
 fi
 
@@ -1680,13 +1689,40 @@ elif command -v perl >/dev/null 2>&1; then
 else
     no_terminal=()
 fi
+# Without either, p7zip would ask on the terminal for a password nobody sees: refuse
+if [ ${#no_terminal[@]} -eq 0 ] && have_password && { [ "$use_7z" = true ] || [ "$use_zip" = true ]; } \
+    && command -v 7z >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
+    echo "Error: Passing a password to 7z needs setsid or perl, and neither was found."
+    exit 1
+fi
 detached_pid=""
 password_via_7z=false
 
+# Run a command that has no controlling terminal (see no_terminal) and wait for it, so that
+# Ctrl-C still stops the run: the shell exits on SIGINT during wait, and cleanup_progress
+# stops the command's process group. Call it in the main shell, not in a pipeline (a
+# subshell's detached_pid is not seen on exit); it takes stdin from the caller.
+wait_untied() {
+    # An async command's stdin would otherwise be /dev/null
+    "${no_terminal[@]}" "$@" <&0 &
+    [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$!
+    wait $!
+    local status=$?
+    detached_pid=""
+    return $status
+}
+
 # 7z writes an archive with an empty password, and exits 0, when the pipe gives it none.
-# Fail unless the archive refuses an empty password.
+# Fail if the archive opens with an empty password. An archive whose files are all empty
+# has nothing encrypted to test, so it is not checked.
 refuse_if_empty_password() {
-    if "${no_terminal[@]}" 7z t -p "$1" </dev/null >/dev/null 2>&1; then
+    if [ ! -f "$1" ]; then
+        echo "Error: 7z did not write '$1', so it cannot be checked."
+        return 1
+    fi
+    # Listing needs no password (headers are not encrypted), so 7z runs normally here
+    7z l -slt "$1" </dev/null 2>/dev/null | grep -Eq '^Size = [1-9]' || return 0
+    if wait_untied 7z t -p "$1" </dev/null >/dev/null 2>&1; then
         echo "Error: 7z did not receive the password, so '$1' is not protected by it."
         return 1
     fi
@@ -2068,7 +2104,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         if have_password; then
             # 7z asks for the password when it reaches encrypted data, and reads it from stdin
             show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
-            feed_password | "${no_terminal[@]}" 7z t "$output"
+            wait_untied 7z t "$output" < <(feed_password)
         else
             show_command "Verifying 7z archive" verify_archive "$output"
             verify_archive "$output"

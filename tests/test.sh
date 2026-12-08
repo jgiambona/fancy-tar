@@ -30,15 +30,15 @@ cleanup
 mkdir -p "$TMP"
 echo "Test file" > "$TMP/sample.txt"
 
-# Print a directory to use as PATH that has every command on PATH except the one named
+# Print a directory to use as PATH that has every command on PATH except the ones named
 path_without() {
-  local hidden="$1" dir="$PWD/$TMP/path-without-$1" entry cmd name
+  local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name
   mkdir -p "$dir"
   local IFS=:
   for entry in $PATH; do
     for cmd in "$entry"/*; do
       name=${cmd##*/}
-      [ "$name" = "$hidden" ] && continue
+      case "$hidden" in *" $name "*) continue ;; esac
       [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && ln -s "$cmd" "$dir/$name"
     done
   done
@@ -275,7 +275,7 @@ while IFS='|' read -r name opts written check; do
   fi
 done <<'EOF'
 openssl|--encrypt=openssl|pw-ossl.tar.gz|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt
-gpg|--encrypt=gpg|pw-gpg.tar.gz|printf '%s\n' "$PW" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 -d "$ARCHIVE" | tar -tzf - | grep -q sample.txt
+gpg|--encrypt=gpg|pw-gpg.tar.gz|printf '%s\n' "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -d "$ARCHIVE" | tar -tzf - | grep -q sample.txt
 7z|--7z --verify|pw.7z|7z t -p"$PW" "$ARCHIVE"
 zip|--zip|pw.zip|unzip -P "$PW" -t "$ARCHIVE"
 EOF
@@ -294,6 +294,19 @@ else
       pty=(script -q /dev/null bash -c "$run")
     fi
     perl -e 'alarm 60; exec @ARGV' "${pty[@]}" </dev/null >/dev/null 2>&1 || true
+    # Without setsid and perl 7z cannot be run without the terminal: the run must refuse
+    nohelper="PATH=$(printf '%q' "$(path_without setsid perl)") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" --key-file "$TMP/key.txt" -o "$TMP/nohelper.$name") > $(printf '%q' "$TMP/nohelper.$name.out") 2>&1"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      nohelper_pty=(script -qec "$nohelper" /dev/null)
+    else
+      nohelper_pty=(script -q /dev/null bash -c "$nohelper")
+    fi
+    perl -e 'alarm 60; exec @ARGV' "${nohelper_pty[@]}" </dev/null >/dev/null 2>&1 || true
+    if ! grep -q "needs setsid or perl" "$TMP/nohelper.$name.out" 2>/dev/null || [ -e "$TMP/nohelper.$name" ]; then
+      echo "❌ Password with a terminal and no setsid or perl test failed ($name)"
+      cat "$TMP/nohelper.$name.out" 2>/dev/null
+      FAILED=1
+    fi
     check="7z t -p\"\$PW\" \"\$ARCHIVE\""
     [ "$name" = "zip" ] && check="unzip -P \"\$PW\" -t \"\$ARCHIVE\""
     if [ "$(cat "$TMP/tty.$name.status" 2>/dev/null)" != 0 ] \
@@ -311,12 +324,71 @@ if [ -z "$(missing_for zip)" ]; then
   mkdir -p "$nopw_dir"
   printf '#!/bin/bash\nexec %q "$@" </dev/null\n' "$(command -v 7z)" > "$nopw_dir/7z"
   chmod +x "$nopw_dir/7z"
-  for name in 7z zip; do
+  # The last case has no extension, so 7z names the file itself
+  for out in nopw.7z nopw.zip nopw-noext; do
+    opt=--7z
+    [ "$out" = nopw.zip ] && opt=--zip
     nopw_status=0
-    PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" "--$name" --key-file "$TMP/key.txt" \
-      -o "$TMP/nopw.$name" </dev/null >/dev/null 2>&1 || nopw_status=$?
-    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/nopw.$name" ]; then
-      echo "❌ Password not received by 7z test failed ($name)"
+    PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" $opt --key-file "$TMP/key.txt" \
+      -o "$TMP/$out" </dev/null >/dev/null 2>&1 || nopw_status=$?
+    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/$out" ]; then
+      echo "❌ Password not received by 7z test failed ($out)"
+      FAILED=1
+    fi
+  done
+fi
+
+# An archive whose files are all empty has nothing encrypted for that check to test, and
+# must not be refused
+if [ -z "$(missing_for zip)" ]; then
+  : > "$TMP/empty.txt"
+  for name in 7z zip; do
+    empty_status=0
+    $SCRIPT "$TMP/empty.txt" "--$name" --key-file "$TMP/key.txt" -o "$TMP/empty.$name" \
+      </dev/null >/dev/null 2>&1 || empty_status=$?
+    if [ "$empty_status" -ne 0 ] || [ ! -f "$TMP/empty.$name" ]; then
+      echo "❌ Password archive of an empty file test failed ($name)"
+      FAILED=1
+    fi
+  done
+fi
+
+# Ctrl-C while 7z tests the archive (the empty-password check, then --verify) stops the run
+# and that 7z at once, though 7z runs without a terminal. A shim stalls the chosen test and
+# marks when it starts. SIGINT goes to the whole process group, as from a terminal; perl
+# undoes the SIGINT-ignore that background jobs get, and gives the run its own group.
+if [ -z "$(missing_for 7z)" ] && command -v perl >/dev/null 2>&1; then
+  slow_dir="$PWD/$TMP/shims-slow"
+  mkdir -p "$slow_dir"
+  cat > "$slow_dir/7z" <<EOF
+#!/bin/bash
+# The empty-password check runs "7z t -p", --verify runs "7z t"
+if [ "\$1" = t ] && { { [ "\$STALL" = check ] && [ "\$2" = -p ]; } || { [ "\$STALL" = verify ] && [ "\$2" != -p ]; }; }; then
+  touch "\$MARK"
+  sleep 20
+fi
+exec $(printf '%q' "$(command -v 7z)") "\$@"
+EOF
+  chmod +x "$slow_dir/7z"
+  for stall in check verify; do
+    rm -f "$TMP/in-test"
+    PATH="$slow_dir:$PATH" STALL="$stall" MARK="$PWD/$TMP/in-test" perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' \
+      $SCRIPT "$TMP/sample.txt" --7z --verify --key-file "$TMP/key.txt" -o "$TMP/int-$stall.7z" \
+      </dev/null >"$TMP/int.out" 2>&1 &
+    int_pid=$!
+    for i in $(seq 1 100); do [ -e "$TMP/in-test" ] && break; sleep 0.1; done
+    int_start=$SECONDS
+    kill -INT -"$int_pid" 2>/dev/null || true
+    int_status=0
+    wait "$int_pid" || int_status=$?
+    int_took=$((SECONDS - int_start))
+    sleep 1
+    # The shim sleeps 20s: a run that waited for it did not stop at once
+    if [ ! -e "$TMP/in-test" ] || [ "$int_status" -eq 0 ] || [ "$int_took" -ge 10 ] \
+      || grep -q "Archive created successfully" "$TMP/int.out" \
+      || pgrep -f "$TMP/int-$stall.7z" >/dev/null 2>&1; then
+      echo "❌ Ctrl-C during 7z $stall test failed (status $int_status, took ${int_took}s)"
+      pkill -f "$TMP/int-$stall.7z" 2>/dev/null || true
       FAILED=1
     fi
   done
