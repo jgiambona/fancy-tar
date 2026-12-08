@@ -8,7 +8,8 @@ URL:            https://github.com/jgiambona/fancy-tar
 Source0:        https://github.com/jgiambona/fancy-tar/archive/v%{version}.tar.gz
 
 BuildArch:      noarch
-Requires:       bash, pv
+Requires:       bash, pv, tar, gzip, bc, gawk, findutils, coreutils
+Recommends:     gnupg2, openssl, zip, 7zip
 
 %description
 fancy-tar is a Bash script that enhances the tar command by adding a progress bar and estimated time remaining.

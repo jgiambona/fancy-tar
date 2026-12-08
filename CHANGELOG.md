@@ -4,6 +4,7 @@
 
 ### Fixed
 - **Device outputs** (e.g. `-o /dev/null`, a tape drive or a FIFO): fancy-tar now writes to them as-is. It no longer offers to overwrite, rename or delete them (as root, choosing Overwrite replaced `/dev/null` with a regular file), and the final summary no longer prints `(standard_in) 1: syntax error` and `[: -eq: unary operator expected`. Options that need a regular file (`--zip`, `--7z`, `--split-size`, encryption, `--hash`, `--manifest`, `--verify`) are refused with a clear error for such outputs. A FIFO is only written to this way when it belongs to you, and a symlink only when the link belongs to you or root; anything else is still treated as an existing file. An output that is the same file as fancy-tar's stdout or stderr (e.g. `-o /dev/stdout`) is refused, because fancy-tar prints its status there; `/dev/null` is always allowed. ([#1](https://github.com/jgiambona/fancy-tar/issues/1))
+- **Packaging dependencies**: the Debian package depended on `gnu-tar`, which does not exist in Debian, so `apt install` of the .deb failed; it now depends on `tar`. Both the .deb and the RPM now declare `bc` (used for the size and time display) and `gzip` (the RPM also `gawk`, `findutils` and `coreutils`), and recommend rather than require `zip`, 7-Zip, GPG and OpenSSL.
 
 ## [1.8.5] - 2025-07-23
 
