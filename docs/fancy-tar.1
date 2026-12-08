@@ -82,7 +82,7 @@ Encrypt archive. Behavior varies by format:
 Recipient ID for GPG public key encryption (can be specified multiple times for multiple recipients)
 .TP
 .B \-\-password <pass>
-Password for encryption. Behavior varies by format:
+Password for encryption. The value is visible to other local users (for example with ps) while fancy-tar runs; prefer the interactive prompt or \-\-key-file. Behavior varies by format:
   • tar/tar.gz: Used with --encrypt=gpg or --encrypt=openssl
   • 7z: Uses built-in AES-256 encryption
   • zip: Uses native password protection (built into zip file)
@@ -152,6 +152,8 @@ Estimated time remaining
 Final compression ratio
 .SH SECURITY
 GPG and OpenSSL provide strong encryption. ZIP password protection is insecure and should not be used for sensitive files. 7z archives use AES-256 encryption when a password is provided.
+.PP
+fancy-tar passes the password to gpg, openssl and 7z through a pipe, never as a command-line argument. Password-protected zip files are created with 7z when it is installed, because zip only accepts a password on its command line; without 7z, fancy-tar warns and uses zip \-P, which exposes the password to other local users while zip runs. A password given with \-\-password is on fancy-tar's own command line and exposed the same way. Passwords cannot contain line breaks, and are limited to 128 bytes with \-\-7z, \-\-zip and \-\-encrypt=openssl.
 .SH EXAMPLES
 .TP
 Create and verify a split archive:

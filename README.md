@@ -382,6 +382,7 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 - `--password`: Uses zip's native password protection (built into the zip file)
   - Faster and more compatible with standard zip tools
   - Less secure than modern encryption methods
+  - Created with 7z when it is installed, because `zip` only accepts a password on its command line; without 7z, fancy-tar warns and uses `zip -P`
   - Output: `archive.zip`
 - `--encrypt`: Creates unencrypted zip, then encrypts with GPG
   - More secure (GPG AES-256 encryption)
@@ -403,6 +404,9 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 - If no password is provided when encryption is requested, the script will prompt interactively
 - In non-interactive mode, a default password is used for automation
 - Use <kbd>--key-file</kbd> to read passwords from files (useful for automation)
+- fancy-tar passes the password to gpg, openssl and 7z through a pipe, never as a command-line argument
+- Passwords cannot contain line breaks, and are limited to 128 bytes with `--7z`, `--zip` and `--encrypt=openssl` (the longest that p7zip on macOS accepts from a pipe; openssl's own limit is 1023, and one limit keeps the rule simple)
+- A password given with <kbd>--password</kbd> is itself on fancy-tar's command line, where other local users can see it (for example with `ps`) while it runs; prefer the prompt or <kbd>--key-file</kbd>
 
 ### Split Archives
 ```bash

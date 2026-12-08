@@ -8,9 +8,17 @@ TMP=test-tmp
 SCRIPT=./scripts/fancy_tar_progress.sh
 
 # Function to clean up test files
+gnupg_enc=""
+gnupg_dec=""
 cleanup() {
     rm -rf "$TMP"
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
+    local home
+    for home in "$gnupg_enc" "$gnupg_dec"; do
+        [ -n "$home" ] || continue
+        GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+        rm -rf "$home"
+    done
 }
 
 # Ensure cleanup happens even on script exit
@@ -21,6 +29,21 @@ cleanup
 
 mkdir -p "$TMP"
 echo "Test file" > "$TMP/sample.txt"
+
+# Print a directory to use as PATH that has every command on PATH except the ones named
+path_without() {
+  local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name
+  mkdir -p "$dir"
+  local IFS=:
+  for entry in $PATH; do
+    for cmd in "$entry"/*; do
+      name=${cmd##*/}
+      case "$hidden" in *" $name "*) continue ;; esac
+      [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && ln -s "$cmd" "$dir/$name"
+    done
+  done
+  echo "$dir"
+}
 
 # 1. Test --version
 if ! $SCRIPT --version | grep -q "fancy-tar"; then
@@ -187,6 +210,282 @@ if command -v zip >/dev/null 2>&1; then
 else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
 fi
+
+# 12. Test a password never reaches a tool's command line (visible to other users in ps)
+#     or the --debug output, and the archive opens with that password and no other.
+#     Shims on PATH log the arguments each tool is started with.
+secret="pw-$$-Secret"
+printf '%s\n' "$secret" > "$TMP/key.txt"
+shim_dir="$PWD/$TMP/shims"
+argv_log="$PWD/$TMP/argv.log"
+mkdir -p "$shim_dir"
+for tool in 7z zip gpg openssl; do
+  real=$(command -v "$tool") || continue
+  cat > "$shim_dir/$tool" <<EOF
+#!/bin/bash
+echo "$tool \$*" >> "$argv_log"
+exec "$real" "\$@"
+EOF
+  chmod +x "$shim_dir/$tool"
+done
+# Separate GnuPG homes, so a passphrase cached while encrypting cannot satisfy the check
+gnupg_enc=$(mktemp -d)
+gnupg_dec=$(mktemp -d)
+# Print the tools missing for a password test: a password zip is made by 7z, checked with unzip
+missing_for() {
+  local tool missing=""
+  for tool in $1 $([ "$1" = zip ] && echo "7z unzip"); do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  echo "$missing"
+}
+# Succeed when command $1 opens archive $2 (in $TMP) with password $3
+opens_with() {
+  (cd "$TMP" && GNUPGHOME="$gnupg_dec" PW="$3" ARCHIVE="$2" bash -o pipefail -c "$1") </dev/null >/dev/null 2>&1
+}
+# Succeed when --debug wrote its logs into a new directory under $1 and none holds the password
+logs_clean() {
+  local dirs=("$1"/fancy-tar-debug.*)
+  [ -d "${dirs[0]}" ] && ! grep -rqF -- "$secret" "$1"
+}
+# name|fancy-tar options|file written|command that must open it with $PW, and only with $PW
+while IFS='|' read -r name opts written check; do
+  missing=$(missing_for "$name")
+  if [ -n "$missing" ]; then
+    echo "ℹ️  Skipped $name password test (not installed:$missing)"
+    continue
+  fi
+  : > "$argv_log"
+  pw_status=0
+  mkdir -p "$TMP/dbg-$name"
+  pw_out=$(PATH="$shim_dir:$PATH" GNUPGHOME="$gnupg_enc" TMPDIR="$PWD/$TMP/dbg-$name" $SCRIPT "$TMP/sample.txt" $opts \
+    --key-file "$TMP/key.txt" --debug -o "$TMP/$written" 2>&1 </dev/null) || pw_status=$?
+  archive="$written"
+  [ "$name" = "gpg" ] && archive="$archive.gpg"
+  # Check the wrong password first, so nothing it could reuse has been cached yet
+  if [ "$pw_status" -ne 0 ] || [ ! -s "$argv_log" ] || grep -qF -- "$secret" "$argv_log" \
+    || echo "$pw_out" | grep -qF -- "$secret" || ! echo "$pw_out" | grep -q '^+ ' \
+    || ! logs_clean "$TMP/dbg-$name" \
+    || opens_with "$check" "$archive" "wrong-$secret" || ! opens_with "$check" "$archive" "$secret" \
+    || { [ "$name" = "7z" ] && ! echo "$pw_out" | grep -q "Everything is Ok"; } \
+    || { [ "$name" = "zip" ] && ! grep -q "^7z a -tzip" "$argv_log"; }; then
+    echo "❌ Password handling test failed ($name)"
+    sed "s/$secret/<secret>/g" "$argv_log"
+    FAILED=1
+  fi
+done <<'EOF'
+openssl|--encrypt=openssl|pw-ossl.tar.gz|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt
+gpg|--encrypt=gpg|pw-gpg.tar.gz|printf '%s\n' "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -d "$ARCHIVE" | tar -tzf - | grep -q sample.txt
+7z|--7z --verify|pw.7z|7z t -p"$PW" "$ARCHIVE"
+zip|--zip|pw.zip|unzip -P "$PW" -t "$ARCHIVE"
+EOF
+
+# With a terminal, p7zip reads the password from it instead of the pipe: run under a pty
+# (with a watchdog, since that used to hang) and check the archive takes the key file's password
+if ! command -v perl >/dev/null 2>&1 || ! command -v script >/dev/null 2>&1; then
+  echo "ℹ️  Skipped password-with-terminal test (needs perl and script)"
+else
+  for name in 7z zip; do
+    [ -n "$(missing_for "$name")" ] && continue
+    run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" --key-file "$TMP/key.txt" -o "$TMP/tty.$name") >/dev/null 2>&1; echo \$? > $(printf '%q' "$TMP/tty.$name.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    perl -e 'alarm 60; exec @ARGV' "${pty[@]}" </dev/null >/dev/null 2>&1 || true
+    # Without setsid and perl 7z cannot be run without the terminal: the run must refuse,
+    # whether the password is given or is to be prompted for (--7z --encrypt)
+    for how in key prompt; do
+      [ "$how" = prompt ] && [ "$name" = zip ] && continue
+      pw_opts=(--key-file "$TMP/key.txt")
+      [ "$how" = prompt ] && pw_opts=(--encrypt)
+      out="$TMP/nohelper-$how.$name"
+      nohelper="PATH=$(printf '%q' "$(path_without setsid perl)") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" "${pw_opts[@]}" -o "$out") > $(printf '%q' "$out.out") 2>&1"
+      if script --version 2>/dev/null | grep -q util-linux; then
+        nohelper_pty=(script -qec "$nohelper" /dev/null)
+      else
+        nohelper_pty=(script -q /dev/null bash -c "$nohelper")
+      fi
+      perl -e 'alarm 30; exec @ARGV' "${nohelper_pty[@]}" </dev/null >/dev/null 2>&1 || true
+      if ! grep -q "needs setsid or perl" "$out.out" 2>/dev/null || [ -e "$out" ]; then
+        echo "❌ Password with a terminal and no setsid or perl test failed ($name, $how)"
+        cat "$out.out" 2>/dev/null
+        FAILED=1
+      fi
+    done
+    check="7z t -p\"\$PW\" \"\$ARCHIVE\""
+    [ "$name" = "zip" ] && check="unzip -P \"\$PW\" -t \"\$ARCHIVE\""
+    if [ "$(cat "$TMP/tty.$name.status" 2>/dev/null)" != 0 ] \
+      || opens_with "$check" "tty.$name" "wrong-$secret" || ! opens_with "$check" "tty.$name" "$secret"; then
+      echo "❌ Password with a terminal test failed ($name)"
+      FAILED=1
+    fi
+  done
+  # A password typed at the prompt for gpg may be longer than the 128 bytes 7z takes, even
+  # with --zip (the zip itself then has no password)
+  if command -v gpg >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
+    long_pw=$(printf 'p%.0s' $(seq 1 129))
+    run="GNUPGHOME=$(printf '%q' "$gnupg_enc") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" --zip --encrypt=gpg -o "$TMP/longpw.zip") >/dev/null 2>&1; echo \$? > $(printf '%q' "$TMP/longpw.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    # Type the password and its confirmation once the prompt is up
+    { sleep 2; printf '%s\n' "$long_pw"; sleep 1; printf '%s\n' "$long_pw"; sleep 8; } \
+      | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    # Decrypt to a file and test the zip; the first 128 bytes alone must not open it
+    gpg_check='rm -f longpw-dec.zip; printf "%s\n" "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -o longpw-dec.zip -d "$ARCHIVE" && unzip -tq longpw-dec.zip'
+    if [ "$(cat "$TMP/longpw.status" 2>/dev/null)" != 0 ] || ! opens_with "$gpg_check" longpw.zip.gpg "$long_pw" \
+      || opens_with "$gpg_check" longpw.zip.gpg "${long_pw:0:128}"; then
+      echo "❌ Long password typed for gpg test failed"
+      FAILED=1
+    fi
+  fi
+fi
+
+# If 7z never gets the password (here a shim cuts off its stdin), p7zip writes an archive with
+# an empty password and exits 0: the run must fail and leave no archive behind
+if [ -z "$(missing_for zip)" ]; then
+  nopw_dir="$PWD/$TMP/shims-nopw"
+  mkdir -p "$nopw_dir"
+  printf '#!/bin/bash\nexec %q "$@" </dev/null\n' "$(command -v 7z)" > "$nopw_dir/7z"
+  chmod +x "$nopw_dir/7z"
+  # The last case has no extension, so 7z names the file itself
+  for out in nopw.7z nopw.zip nopw-noext; do
+    opt=--7z
+    [ "$out" = nopw.zip ] && opt=--zip
+    nopw_status=0
+    PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" $opt --key-file "$TMP/key.txt" \
+      -o "$TMP/$out" </dev/null >/dev/null 2>&1 || nopw_status=$?
+    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/$out" ]; then
+      echo "❌ Password not received by 7z test failed ($out)"
+      FAILED=1
+    fi
+  done
+  # The same with pipefail inherited (SHELLOPTS) and a long listing, which a check that
+  # stops reading early would cut short
+  mkdir -p "$TMP/many"
+  for i in $(seq 1 1000); do echo "$i" > "$TMP/many/f$i"; done
+  nopw_status=0
+  env SHELLOPTS=braceexpand:hashall:interactive-comments:pipefail PATH="$nopw_dir:$PATH" \
+    $SCRIPT "$TMP/many" --7z --key-file "$TMP/key.txt" -o "$TMP/nopw-many.7z" </dev/null >/dev/null 2>&1 || nopw_status=$?
+  if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/nopw-many.7z" ]; then
+    echo "❌ Password not received by 7z test failed (pipefail, many files)"
+    FAILED=1
+  fi
+fi
+
+# An archive whose files are all empty has nothing encrypted for that check to test, and
+# must not be refused
+if [ -z "$(missing_for zip)" ]; then
+  : > "$TMP/empty.txt"
+  for name in 7z zip; do
+    empty_status=0
+    $SCRIPT "$TMP/empty.txt" "--$name" --key-file "$TMP/key.txt" -o "$TMP/empty.$name" \
+      </dev/null >/dev/null 2>&1 || empty_status=$?
+    if [ "$empty_status" -ne 0 ] || [ ! -f "$TMP/empty.$name" ]; then
+      echo "❌ Password archive of an empty file test failed ($name)"
+      FAILED=1
+    fi
+  done
+fi
+
+# Ctrl-C while 7z tests the archive (the empty-password check, then --verify) stops the run
+# and that 7z at once, though 7z runs without a terminal. A shim stalls the chosen test and
+# marks when it starts. SIGINT goes to the whole process group, as from a terminal; perl
+# undoes the SIGINT-ignore that background jobs get, and gives the run its own group.
+if [ -z "$(missing_for 7z)" ] && command -v perl >/dev/null 2>&1; then
+  slow_dir="$PWD/$TMP/shims-slow"
+  mkdir -p "$slow_dir"
+  cat > "$slow_dir/7z" <<EOF
+#!/bin/bash
+# The empty-password check runs "7z t -p", --verify runs "7z t"
+if [ "\$1" = t ] && { { [ "\$STALL" = check ] && [ "\$2" = -p ]; } || { [ "\$STALL" = verify ] && [ "\$2" != -p ]; }; }; then
+  touch "\$MARK"
+  sleep 20
+fi
+exec $(printf '%q' "$(command -v 7z)") "\$@"
+EOF
+  chmod +x "$slow_dir/7z"
+  for stall in check verify; do
+    rm -f "$TMP/in-test"
+    PATH="$slow_dir:$PATH" STALL="$stall" MARK="$PWD/$TMP/in-test" perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' \
+      $SCRIPT "$TMP/sample.txt" --7z --verify --key-file "$TMP/key.txt" -o "$TMP/int-$stall.7z" \
+      </dev/null >"$TMP/int.out" 2>&1 &
+    int_pid=$!
+    for i in $(seq 1 100); do [ -e "$TMP/in-test" ] && break; sleep 0.1; done
+    int_start=$SECONDS
+    kill -INT -"$int_pid" 2>/dev/null || true
+    int_status=0
+    wait "$int_pid" || int_status=$?
+    int_took=$((SECONDS - int_start))
+    sleep 1
+    # The shim sleeps 20s: a run that waited for it did not stop at once
+    if [ ! -e "$TMP/in-test" ] || [ "$int_status" -eq 0 ] || [ "$int_took" -ge 10 ] \
+      || grep -q "Archive created successfully" "$TMP/int.out" \
+      || pgrep -f "$TMP/int-$stall.7z" >/dev/null 2>&1; then
+      echo "❌ Ctrl-C during 7z $stall test failed (status $int_status, took ${int_took}s)"
+      pkill -f "$TMP/int-$stall.7z" 2>/dev/null || true
+      FAILED=1
+    fi
+  done
+fi
+
+# A password zip made by 7z stores paths as zip does: absolute inputs keep their directories
+# (so equal file names do not collide), and a name starting with @ is a file, not a list
+if [ -z "$(missing_for zip)" ]; then
+  mkdir -p "$TMP/da" "$TMP/db"
+  echo a > "$TMP/da/x.txt"
+  echo b > "$TMP/db/x.txt"
+  echo c > "$TMP/@at.txt"
+  layout_status=0
+  (cd "$TMP" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/da/x.txt" "$OLDPWD/$TMP/db/x.txt" @at.txt --zip \
+    --key-file key.txt -o layout.zip </dev/null >/dev/null 2>&1) || layout_status=$?
+  layout=$(unzip -Z1 "$TMP/layout.zip" 2>/dev/null || true)
+  if [ "$layout_status" -ne 0 ] || ! echo "$layout" | grep -q "$TMP/da/x.txt$" \
+    || ! echo "$layout" | grep -q "$TMP/db/x.txt$" || ! echo "$layout" | grep -qx "@at.txt"; then
+    echo "❌ Password zip layout test failed"
+    echo "$layout"
+    FAILED=1
+  fi
+fi
+
+# Without 7z, a password zip falls back to zip -P with a warning; --debug still hides it
+if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+  nozip_status=0
+  mkdir -p "$TMP/dbg-no7z"
+  nozip_out=$(PATH="$(path_without 7z)" TMPDIR="$PWD/$TMP/dbg-no7z" $SCRIPT "$TMP/sample.txt" --zip \
+    --key-file "$TMP/key.txt" --debug -o "$TMP/pw-no7z.zip" 2>&1 </dev/null) || nozip_status=$?
+  if [ "$nozip_status" -ne 0 ] || ! echo "$nozip_out" | grep -q "7z is not installed" \
+    || echo "$nozip_out" | grep -qF -- "$secret" || ! logs_clean "$TMP/dbg-no7z" \
+    || opens_with 'unzip -P "$PW" -t "$ARCHIVE"' pw-no7z.zip "wrong-$secret" \
+    || ! opens_with 'unzip -P "$PW" -t "$ARCHIVE"' pw-no7z.zip "$secret"; then
+    echo "❌ Password zip without 7z test failed"
+    echo "$nozip_out" | sed "s/$secret/<secret>/g"
+    FAILED=1
+  fi
+else
+  echo "ℹ️  Skipped password zip without 7z test (needs zip and unzip)"
+fi
+
+# A password the tools would change is refused before anything is written: they read it
+# from a pipe one line at a time, and p7zip on macOS keeps only 128 bytes
+long=$(printf 'x%.0s' $(seq 1 129))
+while IFS='|' read -r opts pw expected; do
+  bad_status=0
+  bad_out=$($SCRIPT "$TMP/sample.txt" $opts --password "$(printf "$pw")" -o "$TMP/bad.out" 2>&1 </dev/null) || bad_status=$?
+  if [ "$bad_status" -eq 0 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/bad.out" ]; then
+    echo "❌ Refused password test failed ($opts, $expected)"
+    echo "$bad_out"
+    FAILED=1
+  fi
+done <<EOF
+--encrypt=openssl|a\nb|line break
+--encrypt=openssl|a\rb|line break
+--7z|$long|longer than 128 bytes
+EOF
 
 # Final cleanup
 cleanup
