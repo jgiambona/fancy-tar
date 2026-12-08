@@ -22,6 +22,21 @@ cleanup
 mkdir -p "$TMP"
 echo "Test file" > "$TMP/sample.txt"
 
+# Print a directory to use as PATH that has every command on PATH except the ones named
+path_without() {
+  local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name
+  mkdir -p "$dir"
+  local IFS=:
+  for entry in $PATH; do
+    for cmd in "$entry"/*; do
+      name=${cmd##*/}
+      case "$hidden" in *" $name "*) continue ;; esac
+      [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && ln -s "$cmd" "$dir/$name"
+    done
+  done
+  echo "$dir"
+}
+
 # 1. Test --version
 if ! $SCRIPT --version | grep -q "fancy-tar"; then
   echo "❌ Version test failed"
@@ -186,6 +201,83 @@ if command -v zip >/dev/null 2>&1; then
   fi
 else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
+fi
+
+# 12. Test a password never reaches a tool's command line (visible to other users in ps)
+#     or the --debug output, and the archive opens with the password that was given.
+#     Shims on PATH log the arguments each tool is started with.
+secret="pw-$$-Secret"
+printf '%s\n' "$secret" > "$TMP/key.txt"
+shim_dir="$PWD/$TMP/shims"
+argv_log="$PWD/$TMP/argv.log"
+mkdir -p "$shim_dir"
+for tool in 7z zip gpg openssl; do
+  real=$(command -v "$tool") || continue
+  cat > "$shim_dir/$tool" <<EOF
+#!/bin/bash
+echo "$tool \$*" >> "$argv_log"
+exec "$real" "\$@"
+EOF
+  chmod +x "$shim_dir/$tool"
+done
+gnupg_enc=$(mktemp -d)
+gnupg_dec=$(mktemp -d)
+# name|fancy-tar options|file written|command that must open it with the key file
+while IFS='|' read -r name opts written check; do
+  # A password zip is made by 7z, and checked with unzip
+  needs="$name"
+  [ "$name" = "zip" ] && needs="zip 7z unzip"
+  missing=""
+  for tool in $needs; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  if [ -n "$missing" ]; then
+    echo "ℹ️  Skipped $name password test (not installed:$missing)"
+    continue
+  fi
+  : > "$argv_log"
+  pw_status=0
+  pw_out=$(PATH="$shim_dir:$PATH" GNUPGHOME="$gnupg_enc" $SCRIPT "$TMP/sample.txt" $opts \
+    --key-file "$TMP/key.txt" --debug -o "$TMP/$written" 2>&1 </dev/null) || pw_status=$?
+  written="$TMP/$written"
+  [ "$name" = "gpg" ] && written="$written.gpg"
+  if [ "$pw_status" -ne 0 ] || [ ! -s "$argv_log" ] || grep -qF -- "$secret" "$argv_log" \
+    || echo "$pw_out" | grep -qF -- "$secret" \
+    || ! (cd "$TMP" && GNUPGHOME="$gnupg_dec" KEY=key.txt PW="$secret" ARCHIVE="$(basename "$written")" bash -c "$check") >/dev/null 2>&1; then
+    echo "❌ Password handling test failed ($name)"
+    sed "s/$secret/<secret>/g" "$argv_log"
+    FAILED=1
+  fi
+done <<'EOF'
+openssl|--encrypt=openssl|pw-ossl.tar.gz|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass "file:$KEY" | tar -tzf -
+gpg|--encrypt=gpg|pw-gpg.tar.gz|gpg --batch --pinentry-mode loopback --passphrase-file "$KEY" -d "$ARCHIVE" | tar -tzf -
+7z|--7z --verify|pw.7z|7z t -p"$PW" "$ARCHIVE"
+zip|--zip|pw.zip|unzip -P "$PW" -t "$ARCHIVE"
+EOF
+for home in "$gnupg_enc" "$gnupg_dec"; do
+  GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+  rm -rf "$home"
+done
+# Without 7z, a password zip falls back to zip -P with a warning, and still opens with the password
+if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+  nozip_out=$(PATH="$(path_without 7z)" $SCRIPT "$TMP/sample.txt" --zip --key-file "$TMP/key.txt" \
+    -o "$TMP/pw-no7z.zip" 2>&1 </dev/null) || true
+  if ! echo "$nozip_out" | grep -q "7z is not installed" \
+    || ! unzip -P "$secret" -t "$TMP/pw-no7z.zip" >/dev/null 2>&1; then
+    echo "❌ Password zip without 7z test failed"
+    echo "$nozip_out"
+    FAILED=1
+  fi
+else
+  echo "ℹ️  Skipped password zip without 7z test (needs zip and unzip)"
+fi
+# The password is piped one line at a time, so a line break in it is refused, not cut short
+nl_status=0
+nl_out=$($SCRIPT "$TMP/sample.txt" --encrypt=openssl --password "$(printf 'a\nb')" -o "$TMP/nl.tar.gz" 2>&1 </dev/null) || nl_status=$?
+if [ "$nl_status" -eq 0 ] || ! echo "$nl_out" | grep -q "line break" || [ -e "$TMP/nl.tar.gz" ]; then
+  echo "❌ Password with a line break test failed"
+  echo "$nl_out"
+  FAILED=1
 fi
 
 # Final cleanup
