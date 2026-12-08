@@ -945,6 +945,50 @@ if [ "$use_7z" = true ] && [ -n "$password" -o "$encrypt_method" = "gpg" -o "$en
     fi
 fi
 
+# Status messages go to stdout and pv's progress to stderr, so neither can carry the archive
+case "$output" in
+    /dev/stdout|/dev/stderr|/dev/fd/1|/dev/fd/2|/proc/self/fd/1|/proc/self/fd/2)
+        echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
+        exit 1
+        ;;
+esac
+# Catch other spellings of the same thing; /dev/null is fine even when stdout goes there too
+if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ]; } && [ ! "$output" -ef /dev/null ]; then
+    echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
+    exit 1
+fi
+
+# An existing device or FIFO output (e.g. /dev/null, a tape drive) is a stream target:
+# write to it as-is, and never prompt, rename, move or delete it.
+# Anyone can create a FIFO or symlink, so only trust a FIFO the current user owns, and a
+# symlink only if root or the current user owns the link itself. Anything else keeps the
+# existing-file handling below.
+output_link_trusted=true
+if [ -L "$output" ] && [ -z "$(find "$output" -maxdepth 0 \( -user 0 -o -user "$(id -u)" \) -print 2>/dev/null)" ]; then
+    output_link_trusted=false
+fi
+output_is_stream=false
+if [ "$output_link_trusted" = true ] \
+    && { [ -c "$output" ] || [ -b "$output" ] || { [ -p "$output" ] && [ -O "$output" ]; }; }; then
+    output_is_stream=true
+    # These options rename, move or read back the output, or write files beside it
+    stream_conflicts=()
+    [ "$use_zip" = true ] && stream_conflicts+=("--zip")
+    [ "$use_7z" = true ] && stream_conflicts+=("--7z")
+    [ -n "$split_size" ] && stream_conflicts+=("--split-size")
+    if [ -n "$encrypt_method" ] || [ -n "$password" ] || [ -n "$key_file" ]; then
+        stream_conflicts+=("encryption")
+    fi
+    [ "$hash_output" = true ] && stream_conflicts+=("--hash")
+    [ -n "$manifest_format" ] && stream_conflicts+=("--manifest")
+    [ "$verify" = true ] && stream_conflicts+=("--verify")
+    if [ ${#stream_conflicts[@]} -gt 0 ]; then
+        echo "Error: Output '$output' is a device or pipe, not a regular file."
+        echo "       It cannot be used with: ${stream_conflicts[*]}"
+        exit 1
+    fi
+fi
+
 # Function to get next available filename
 get_next_filename() {
     local base="$1"
@@ -1562,8 +1606,8 @@ echo "🔒 Encryption: $encryption_display"
 echo "📂 Recursion: $([ "$no_recurse" = true ] && echo "disabled" || echo "enabled")"
 echo
 
-# Check if output file exists and handle conflicts
-if [ -e "$output" ]; then
+# Check if output file exists and handle conflicts (a stream target is written as-is)
+if [ -e "$output" ] && [ "$output_is_stream" != true ]; then
     # Gather all associated files: main output, split parts, and metadata
     part_glob="$output*"
     found_parts=( )
@@ -1755,9 +1799,13 @@ cleanup_progress
 
 # Move manifest generation to after archive creation but before encryption
 if [ "${archive_status:-1}" -eq 0 ]; then
-    # Get final archive size using ls for more accurate size
-    archive_size=$(ls -l "$output" 2>/dev/null | awk '{print $5}')
-    archive_size_human=$(human_readable_size $archive_size)
+    # Get final archive size using ls for more accurate size (a device has no size to report)
+    if [ "$output_is_stream" = true ]; then
+        archive_size_human="n/a (not a regular file)"
+    else
+        archive_size=$(ls -l "$output" 2>/dev/null | awk '{print $5}')
+        archive_size_human=$(human_readable_size $archive_size)
+    fi
 
     # Generate manifest if requested (before encryption)
     if [ -n "$manifest_format" ]; then
@@ -1901,8 +1949,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         osascript -e "display notification \"Archive created: $output\" with title \"📦 fancy-tar\""
     fi
 
-    # Open the output folder if requested
-    if [ "$open_after" = true ]; then
+    # Open the output folder if requested (a stream target has no folder worth opening)
+    if [ "$open_after" = true ] && [ "$output_is_stream" != true ]; then
         output_dir="$(dirname "$output")"
         if command -v open >/dev/null 2>&1; then
             open "$output_dir"
@@ -1933,7 +1981,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     exit 0
 else
     echo "❌ Compression failed."
-    rm -f "$output"
+    if [ "$output_is_stream" != true ]; then
+        rm -f "$output"
+    fi
     exit 1
 fi
 
