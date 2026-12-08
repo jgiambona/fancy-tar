@@ -127,6 +127,37 @@ if [ "$stdout_status" -eq 0 ] || ! echo "$stdout_out" | grep -q "Cannot write th
   FAILED=1
 fi
 
+# 10. Test a dangling symlink at the output path: followed when the user owns it,
+#     never written through when someone else does (renamed around, or removed by --force).
+#     The second case needs root to give the link away, so it only runs as root.
+ln -s "$PWD/$TMP/own-target.tar.gz" "$TMP/own-link.tar.gz"
+$SCRIPT "$TMP/sample.txt" -o "$TMP/own-link.tar.gz" </dev/null >/dev/null 2>&1 || true
+if [ ! -L "$TMP/own-link.tar.gz" ] || [ ! -f "$TMP/own-target.tar.gz" ]; then
+  echo "❌ Own dangling symlink output test failed"
+  FAILED=1
+fi
+if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
+  for flag in "" "--force"; do
+    rm -f "$TMP/dangling.tar.gz" "$TMP/dangling_1.tar.gz" "$TMP/dangling-target"
+    ln -s "$PWD/$TMP/dangling-target" "$TMP/dangling.tar.gz"
+    chown -h nobody "$TMP/dangling.tar.gz"
+    # A symlink at the first rename candidate is skipped too
+    ln -s "$PWD/$TMP/dangling-target" "$TMP/dangling_1.tar.gz"
+    chown -h nobody "$TMP/dangling_1.tar.gz"
+    $SCRIPT "$TMP/sample.txt" -o "$TMP/dangling.tar.gz" $flag </dev/null >/dev/null 2>&1 || true
+    if [ -e "$TMP/dangling-target" ]; then
+      echo "❌ Foreign dangling symlink output test failed (${flag:-no flag}): wrote through the link"
+      FAILED=1
+    elif [ -z "$flag" ] && [ ! -f "$TMP/dangling_2.tar.gz" ]; then
+      echo "❌ Foreign dangling symlink output test failed: no renamed archive"
+      FAILED=1
+    elif [ -n "$flag" ] && [ ! -f "$TMP/dangling.tar.gz" ]; then
+      echo "❌ Foreign dangling symlink output test failed (--force): no archive"
+      FAILED=1
+    fi
+  done
+fi
+
 # Final cleanup
 cleanup
 echo

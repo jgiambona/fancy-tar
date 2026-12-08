@@ -1005,7 +1005,8 @@ get_next_filename() {
     local counter=1
     local new_name="$base"
     
-    while [ -e "$new_name" ]; do
+    # Skip symlinks too, even dangling ones, so a renamed archive is always a new file
+    while [ -e "$new_name" ] || [ -L "$new_name" ]; do
         if [[ "$base" == *.tar.* ]]; then
             new_name="${main_name}_${counter}.tar.${base##*.tar.}"
         else
@@ -1606,8 +1607,11 @@ echo "🔒 Encryption: $encryption_display"
 echo "📂 Recursion: $([ "$no_recurse" = true ] && echo "disabled" || echo "enabled")"
 echo
 
-# Check if output file exists and handle conflicts (a stream target is written as-is)
-if [ -e "$output" ] && [ "$output_is_stream" != true ]; then
+# Check if output file exists and handle conflicts (a stream target is written as-is).
+# A symlink someone else owns counts as existing even when it dangles, so the archive is
+# never written through it.
+if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true ]; }; } \
+    && [ "$output_is_stream" != true ]; then
     # Gather all associated files: main output, split parts, and metadata
     part_glob="$output*"
     found_parts=( )
