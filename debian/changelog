@@ -46,7 +46,7 @@ fancy-tar (1.8.3-1) unstable; urgency=medium
   * Fix path handling in archives to use relative paths instead of absolute paths
   * Update documentation and tests
 
- -- $(git config user.name) <$(git config user.email)>  $(date -R)
+ -- jgiambona <jason.giambona@gmail.com>  Mon, 30 Jun 2025 03:04:09 +0800
 
 fancy-tar (1.8.0) unstable; urgency=medium
 
@@ -55,7 +55,7 @@ fancy-tar (1.8.0) unstable; urgency=medium
   * Add new test files and version update script
   * Remove todo.txt
 
- -- $(git config user.name) <$(git config user.email)>  $(date -R)
+ -- jgiambona <jason.giambona@gmail.com>  Thu, 19 Jun 2025 19:50:38 +0800
 
 fancy-tar (1.6.4-1) unstable; urgency=medium
 
