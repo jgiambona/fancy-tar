@@ -322,6 +322,27 @@ else
       FAILED=1
     fi
   done
+  # A password typed at the prompt for gpg may be longer than the 128 bytes 7z takes, even
+  # with --zip (the zip itself then has no password)
+  if command -v gpg >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
+    long_pw=$(printf 'p%.0s' $(seq 1 129))
+    run="GNUPGHOME=$(printf '%q' "$gnupg_enc") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" --zip --encrypt=gpg -o "$TMP/longpw.zip") >/dev/null 2>&1; echo \$? > $(printf '%q' "$TMP/longpw.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    # Type the password and its confirmation once the prompt is up
+    { sleep 2; printf '%s\n' "$long_pw"; sleep 1; printf '%s\n' "$long_pw"; sleep 8; } \
+      | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    # Decrypt to a file and test the zip; the first 128 bytes alone must not open it
+    gpg_check='rm -f longpw-dec.zip; printf "%s\n" "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -o longpw-dec.zip -d "$ARCHIVE" && unzip -tq longpw-dec.zip'
+    if [ "$(cat "$TMP/longpw.status" 2>/dev/null)" != 0 ] || ! opens_with "$gpg_check" longpw.zip.gpg "$long_pw" \
+      || opens_with "$gpg_check" longpw.zip.gpg "${long_pw:0:128}"; then
+      echo "❌ Long password typed for gpg test failed"
+      FAILED=1
+    fi
+  fi
 fi
 
 # If 7z never gets the password (here a shim cuts off its stdin), p7zip writes an archive with
@@ -343,6 +364,17 @@ if [ -z "$(missing_for zip)" ]; then
       FAILED=1
     fi
   done
+  # The same with pipefail inherited (SHELLOPTS) and a long listing, which a check that
+  # stops reading early would cut short
+  mkdir -p "$TMP/many"
+  for i in $(seq 1 1000); do echo "$i" > "$TMP/many/f$i"; done
+  nopw_status=0
+  env SHELLOPTS=braceexpand:hashall:interactive-comments:pipefail PATH="$nopw_dir:$PATH" \
+    $SCRIPT "$TMP/many" --7z --key-file "$TMP/key.txt" -o "$TMP/nopw-many.7z" </dev/null >/dev/null 2>&1 || nopw_status=$?
+  if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/nopw-many.7z" ]; then
+    echo "❌ Password not received by 7z test failed (pipefail, many files)"
+    FAILED=1
+  fi
 fi
 
 # An archive whose files are all empty has nothing encrypted for that check to test, and

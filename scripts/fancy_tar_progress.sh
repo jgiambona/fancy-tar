@@ -1728,8 +1728,17 @@ refuse_if_empty_password() {
         echo "Error: 7z did not write '$1', so it cannot be checked."
         return 1
     fi
-    # Listing needs no password (headers are not encrypted), so 7z runs normally here
-    7z l -slt "$1" </dev/null 2>/dev/null | grep -Eq '^Size = [1-9]' || return 0
+    # Listing needs no password (headers are not encrypted), so 7z runs normally here. It is
+    # read whole, not piped to grep -q, which could stop it early under pipefail.
+    local listing
+    if ! listing=$(7z l -slt "$1" </dev/null 2>/dev/null); then
+        echo "Error: 7z could not list '$1', so it cannot be checked."
+        return 1
+    fi
+    case "$listing" in
+        *$'\n'"Size = "[1-9]*) ;;
+        *) return 0 ;;
+    esac
     if wait_untied 7z t -p "$1" </dev/null >/dev/null 2>&1; then
         echo "Error: 7z did not receive the password, so '$1' is not protected by it."
         return 1
