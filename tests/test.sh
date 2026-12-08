@@ -266,6 +266,48 @@ else
   echo "ℹ️  Skipped extensionless --7z test (7z not installed)"
 fi
 
+# 11c. Test the printed command that opens split parts works as pasted, for a name with a
+#      space and glob characters, and does not take in the .sha256 or part lists: it runs
+#      in a copy of the parts and their sidecar files (gzip -t fails on anything joined after
+#      the parts). The manifest gives the same command.
+#      A second run with the same name is renamed around the existing parts.
+# zip will not split below 64 KB; random data does not compress
+head -c 200000 /dev/urandom > "$TMP/random.bin"
+while IFS='|' read -r opts name hint_start check; do
+  if [ -n "$opts" ] && ! command -v 7z >/dev/null 2>&1; then
+    echo "ℹ️  Skipped split $opts hint test (7z not installed)"
+    continue
+  fi
+  if [ "$opts" = "--zip" ] && ! command -v zip >/dev/null 2>&1; then
+    echo "ℹ️  Skipped split zip hint test (zip not installed)"
+    continue
+  fi
+  split_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K --hash --manifest txt -o "$name" 2>&1 </dev/null) || true
+  hint=$(echo "$split_out" | grep -m1 "^   $hint_start" | sed 's/^   //')
+  # zip parts are .z01, .z02, ..., so copy by the name without its last extension
+  rm -rf "$TMP/open" && mkdir "$TMP/open" && { cp "$TMP/${name%.*}".* "$TMP/open/" 2>/dev/null || true; }
+  if [ -z "$hint" ] || ! (cd "$TMP/open" && bash -c "$hint" && eval "$check") </dev/null >/dev/null 2>&1 \
+    || ! grep -qF -- "$hint" "$TMP/$name.txt" 2>/dev/null; then
+    echo "❌ Split reassembly hint test failed (${opts:-tar}): $hint"
+    FAILED=1
+  fi
+  # 7z names every part, the first .001; the others keep the archive name for one part
+  first="$TMP/$name"
+  [ "$opts" = "--7z" ] && first="$TMP/$name.001"
+  before=$(cksum < "$first" 2>/dev/null) || before=missing
+  again_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K -o "$name" 2>&1 </dev/null) || true
+  if [ "$before" = missing ] || [ "$(cksum < "$first")" != "$before" ] \
+    || ! echo "$again_out" | grep -q "Output file exists, using:"; then
+    echo "❌ Split existing parts test failed (${opts:-tar})"
+    echo "$again_out"
+    FAILED=1
+  fi
+done <<'EOF'
+|split out[1].tar.gz|cat |gzip -t combined_archive && tar -xzOf combined_archive random.bin | cmp - ../random.bin
+--zip|split out[1].zip|7z x |cmp random.bin ../random.bin
+--7z|split out[1].7z|7z x |cmp random.bin ../random.bin
+EOF
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.

@@ -510,7 +510,7 @@ After splitting, the script prints clear instructions for reassembling and extra
 
 - **For tar-based archives:**
   ```bash
-  cat split.tar.gz* > combined.tar.gz
+  cat split.tar.gz split.tar.gz.[a-z][a-z] > combined.tar.gz
   gzip -t combined.tar.gz   # or   tar -tf combined.tar.gz
   # Then extract as usual:
   tar -xzf combined.tar.gz
@@ -522,14 +522,15 @@ After splitting, the script prints clear instructions for reassembling and extra
   ```
 - **For zip archives:**
   ```bash
-  zip -F split.zip --out combined.zip
-  unzip combined.zip
+  7z x split.zip
+  # (Make sure all .z01, .z02, ... parts are present in the same directory)
   ```
+  unzip cannot read a split zip, and joining one with `zip -s 0` or `zip -F` can produce a damaged archive, so use 7z.
 
 #### Verification
 
 - For 7z split archives, if you use the `--verify` flag, fancy-tar will automatically run `7z t` on the first part after creation to verify the whole set.
-- For tar and zip split archives, you should reassemble all parts and then verify the combined archive as shown above.
+- For tar split archives, you should reassemble all parts and then verify the combined archive as shown above. For zip split archives, run `7z t split.zip`.
 
 #### Limitations and Caveats
 
@@ -540,6 +541,7 @@ After splitting, the script prints clear instructions for reassembling and extra
 - For 7z, verification can be performed on the first part (`7z t split.7z.001`).
 - Currently, splitting is performed before encryption. Splitting after encryption is not yet supported for all formats.
 - Every time an archive is split, a `<output>.parts.txt` file is created listing all split parts and their sizes (in bytes). This helps with verification and reassembly.
+- The commands printed and written to the manifest quote the archive name, so they can be pasted as they are.
 - If --hash is used with split archives, a `<output>.parts.sha256` file is created with SHA256 hashes for each part. A warning is printed that these are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file.
 
 ### Manifest Generation

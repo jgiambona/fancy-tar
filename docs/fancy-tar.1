@@ -233,7 +233,7 @@ Every time an archive is split, a <output>.parts.txt file is created listing all
 If --hash is used with split archives, a <output>.parts.sha256 file is created with SHA256 hashes for each part. A warning is printed that these are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file.
 
 For tar-based archives:
-  cat split.tar.gz* > combined.tar.gz
+  cat split.tar.gz split.tar.gz.[a-z][a-z] > combined.tar.gz
   gzip -t combined.tar.gz   # or   tar -tf combined.tar.gz
   tar -xzf combined.tar.gz
 
@@ -242,5 +242,6 @@ For 7z archives:
   (Make sure all .7z.0* parts are present in the same directory)
 
 For zip archives:
-  zip -F split.zip --out combined.zip
-  unzip combined.zip
+  7z x split.zip
+  (Make sure all .z01, .z02, ... parts are present in the same directory;
+  unzip cannot read a split zip)

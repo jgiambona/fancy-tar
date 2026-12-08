@@ -135,6 +135,21 @@ verify_archive() {
   return 0
 }
 
+# Print the shell command, with the names quoted, that opens split archive $1: for zip and
+# 7z the command that extracts it, which reads the other parts itself (unzip cannot read a
+# split zip, and "zip -s 0" joins one wrongly), and for tar the command that joins the parts
+# into file $2. tar parts are the archive name, then .ab, .ac, ... (split's .aa is renamed to
+# the archive name); a glob on the name alone would also take in the .sha256 and part lists.
+split_open_command() {
+    local name
+    name=$(printf '%q' "$(shown "$1")")
+    case "$1" in
+        *.7z)  echo "7z x $(printf '%q' "$(shown "$1").001")" ;;
+        *.zip) echo "7z x $name" ;;
+        *)     echo "cat $name $name.[a-z][a-z] > $2" ;;
+    esac
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -295,10 +310,14 @@ create_split_archive() {
     echo ""
     echo "To reassemble and verify your split archive:"
     if [[ "$output" == *.7z ]]; then
-        echo "   7z x $(shown "$output").001"
+        echo "   $(split_open_command "$output")"
         echo "   (Make sure all .7z.0* parts are present in the same directory)"
+    elif [[ "$output" == *.zip ]]; then
+        echo "   $(split_open_command "$output")"
+        echo "   (Make sure all .z01, .z02, ... parts are present in the same directory;"
+        echo "   unzip cannot read a split zip)"
     else
-        echo "   cat $(shown "$output")* > combined_archive"
+        echo "   $(split_open_command "$output" combined_archive)"
         if [[ "$output" == *.gz ]]; then
             echo "   gzip -t combined_archive   # or   tar -tf combined_archive"
         elif [[ "$output" == *.bz2 ]]; then
@@ -588,7 +607,11 @@ write_manifest() {
         echo "Split archive parts:" >> "$manifest_file"
         cat "$split_parts_file" >> "$manifest_file"
         echo >> "$manifest_file"
-        echo "To reassemble: cat $(shown "$archive")* > combined && [extract as usual]" >> "$manifest_file"
+        if [[ "$archive" == *.7z ]] || [[ "$archive" == *.zip ]]; then
+            echo "To extract: $(split_open_command "$archive")" >> "$manifest_file"
+        else
+            echo "To reassemble: $(split_open_command "$archive" combined_archive) && [extract as usual]" >> "$manifest_file"
+        fi
     fi
     rm -rf "$tempdir"
 }
@@ -2311,8 +2334,12 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$verify" = true ] && [ "$use_7z" != true ]; then
         if [ -n "$split_size" ]; then
             echo "⚠️  Verification skipped: Archive was split into multiple parts."
-            echo "   To verify integrity, first reassemble all parts (e.g., cat $(shown "$output")* > combined.tar.gz) and then run:"
-            echo "   gzip -t combined.tar.gz   or   tar -tf combined.tar.gz"
+            if [ "$use_zip" = true ]; then
+                echo "   To verify integrity, run: $(split_open_command "$output" | sed 's/^7z x /7z t /')"
+            else
+                echo "   To verify integrity, first reassemble all parts (e.g., $(split_open_command "$output" combined.tar.gz)) and then run:"
+                echo "   gzip -t combined.tar.gz   or   tar -tf combined.tar.gz"
+            fi
         else
             show_command "Verifying archive" verify_archive "$output"
             verify_archive "$output"
