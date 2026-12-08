@@ -543,6 +543,87 @@ done <<EOF
 --7z|$long|longer than 128 bytes
 EOF
 
+# 13. Test files written beside the archive never follow a symlink at their name, whether it
+#     was there before the run (renamed around, or replaced with --force) or appeared during it
+target="$PWD/$TMP/link-target"
+while IFS='|' read -r opts suffix; do
+  for flag in "" "--force"; do
+    rm -rf "$TMP/side" && mkdir -p "$TMP/side"
+    rm -f "$target"
+    ln -s "$target" "$TMP/side/out.tar.gz$suffix"
+    side_status=0
+    $SCRIPT "$TMP/sample.txt" $opts $flag -o "$TMP/side/out.tar.gz" </dev/null >/dev/null 2>&1 || side_status=$?
+    if [ "$side_status" -ne 0 ] || [ -e "$target" ]; then
+      echo "❌ Sidecar symlink test failed ($opts ${flag:-no flag}): wrote through the link"
+      FAILED=1
+    elif [ -z "$flag" ] && { [ ! -L "$TMP/side/out.tar.gz$suffix" ] || ! ls "$TMP/side/out_1.tar.gz"* >/dev/null 2>&1; }; then
+      echo "❌ Sidecar symlink test failed ($opts): not renamed around the link"
+      FAILED=1
+    elif [ -n "$flag" ] && { [ -L "$TMP/side/out.tar.gz$suffix" ] || [ ! -f "$TMP/side/out.tar.gz$suffix" ]; }; then
+      echo "❌ Sidecar symlink test failed ($opts --force): link not replaced"
+      FAILED=1
+    fi
+  done
+done <<'EOF'
+--hash|.sha256
+--manifest text|.txt
+--split-size=1K|.parts.txt
+--split-size=1K --hash|.parts.sha256
+--encrypt=gpg --password pw|.gpg
+EOF
+
+# A name swapped for a symlink during the run (here by a gzip shim, while compressing) is not
+# written through or replaced: the run fails and names the file
+race_dir="$PWD/$TMP/shims-race"
+mkdir -p "$race_dir"
+cat > "$race_dir/gzip" <<EOF
+#!/bin/bash
+[ -n "\$PLANT" ] && ln -s "$target" "\$PLANT"
+[ -n "\$GZIP_FAIL" ] && exit 1
+exec $(printf '%q' "$(command -v gzip)") "\$@"
+EOF
+chmod +x "$race_dir/gzip"
+for plant in race.tar.gz.sha256 race.tar.gz; do
+  rm -rf "$TMP/race" && mkdir -p "$TMP/race"
+  rm -f "$target"
+  race_status=0
+  race_out=$(PATH="$race_dir:$PATH" PLANT="$PWD/$TMP/race/$plant" $SCRIPT "$TMP/sample.txt" --use=gzip --hash \
+    -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
+  if [ "$race_status" -eq 0 ] || [ -e "$target" ] || [ ! -L "$TMP/race/$plant" ] \
+    || ! echo "$race_out" | grep -q "$plant' was created while"; then
+    echo "❌ Symlink created during the run test failed ($plant)"
+    echo "$race_out"
+    FAILED=1
+  fi
+done
+
+# A run that fails leaves nothing at the final names, and no staging directory
+rm -rf "$TMP/fail" && mkdir -p "$TMP/fail"
+PATH="$race_dir:$PATH" GZIP_FAIL=1 $SCRIPT "$TMP/sample.txt" --use=gzip --hash -o "$TMP/fail/f.tar.gz" \
+  </dev/null >/dev/null 2>&1 || true
+if [ -n "$(ls -A "$TMP/fail")" ]; then
+  echo "❌ Failed run cleanup test failed"
+  ls -A "$TMP/fail"
+  FAILED=1
+fi
+
+# Files written beside the archive name it by its final path, never the staging directory
+if ! grep -q " $TMP/test2.tar.gz$" "$TMP/test2.tar.gz.sha256" 2>/dev/null; then
+  echo "❌ Hash file contents test failed"
+  cat "$TMP/test2.tar.gz.sha256"
+  FAILED=1
+fi
+
+# A file that only looks like a split part (name.gz beside name) is not taken
+#      for an existing output when the run is not split
+echo old > "$TMP/notpart.tar.gz"
+notpart_out=$($SCRIPT "$TMP/sample.txt" -o "$TMP/notpart.tar" 2>&1 </dev/null) || true
+if [ ! -f "$TMP/notpart.tar" ] || [ -e "$TMP/notpart_1.tar" ] || [ "$(cat "$TMP/notpart.tar.gz")" != old ]; then
+  echo "❌ Not a split part test failed"
+  echo "$notpart_out" | tail -3
+  FAILED=1
+fi
+
 # Final cleanup
 cleanup
 echo

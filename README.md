@@ -233,6 +233,8 @@ ftar [options] <files/directories>
 - `--use=<tool>`          Force specific compression tool (gzip, pigz, bzip2, pbzip2, lbzip2, xz, pxz)
 - `--print-filename`      Output only the final archive filename (for scripting). For split archives, outputs all split part filenames, one per line, to stdout. For non-split archives, outputs the single filename. This makes scripting with split archives easier and more robust.
 - `-f`, `--force`    Automatically overwrite any existing output file or split parts without prompting (useful for scripting or automation)
+
+While it runs, fancy-tar builds the archive and every file it writes beside it (`.sha256`, manifest, split parts and their lists, `.gpg`) in a hidden `.fancy-tar.XXXXXX` directory next to the output, then moves each into place. An existing file at any of those names counts as a conflict (rename, prompt or `--force`, as for the archive), and nothing is ever written through a symlink at one of them.
 - `--manifest <format>`  Generate a manifest file listing the contents of the archive. Formats: tree (tree view), text (flat list), csv (detailed CSV), csvhash (CSV with SHA256 hash per file)
 - `--exclude <pattern>`      Exclude files matching the given pattern (can be used multiple times)
 - `--include <pattern>`      Include only files matching the given pattern (can be used multiple times)

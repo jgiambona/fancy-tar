@@ -162,57 +162,6 @@ create_split_archive() {
         fi
     fi
 
-    # Check for existing split parts and prompt user
-    local part_glob="$output*"
-    local found_parts=( )
-    shopt -s nullglob
-    for f in $part_glob; do
-        if [[ "$f" != "$output" ]]; then
-            found_parts+=("$f")
-        fi
-    done
-    shopt -u nullglob
-    if [ ${#found_parts[@]} -gt 0 ]; then
-        if [ "$force_overwrite" = true ]; then
-            echo "--force specified: Overwriting all existing split parts..."
-            rm -f $part_glob
-        else
-            echo "⚠️  Split parts matching '$output*' already exist:"
-            for f in "${found_parts[@]}"; do
-                echo "   $f"
-            done
-            echo "    Choose an action:"
-            echo "    [O]verwrite all"
-            echo "    [R]ename output (default)"
-            echo "    [C]ancel"
-            read -r -t 30 choice || choice="r"
-            choice=$(echo "$choice" | tr '[:upper:]' '[:lower:]')
-            case "$choice" in
-                o|overwrite)
-                    echo "Overwriting existing split parts..."
-                    rm -f $part_glob
-                    ;;
-                r|rename|"")
-                    local base="$output"
-                    local counter=1
-                    while ls "${base}_$counter"* 1> /dev/null 2>&1; do
-                        counter=$((counter + 1))
-                    done
-                    output="${base}_$counter"
-                    echo "Using new output base: $output"
-                    ;;
-                c|cancel)
-                    echo "Operation cancelled."
-                    return 1
-                    ;;
-                *)
-                    output="${output}_renamed"
-                    echo "Invalid choice. Using new output base: $output"
-                    ;;
-            esac
-        fi
-    fi
-
     # Convert split size to bytes for tar
     local size_bytes
     if [[ "$split_size" =~ ^[0-9]+[KMG]$ ]]; then
@@ -305,9 +254,9 @@ create_split_archive() {
     for f in "${parts[@]}"; do
         size=$(ls -l "$f" 2>/dev/null | awk '{print $5}')
         if [ ! -s "$f" ]; then
-            echo "   ⚠️  $f (empty!)"
+            echo "   ⚠️  $(shown "$f") (empty!)"
         else
-            echo "   $f ($(human_readable_size $size))"
+            echo "   $(shown "$f") ($(human_readable_size $size))"
         fi
     done
     # Write split parts file
@@ -315,18 +264,18 @@ create_split_archive() {
     : > "$parts_file"
     for f in "${parts[@]}"; do
         size=$(ls -l "$f" 2>/dev/null | awk '{print $5}')
-        echo "$f $size" >> "$parts_file"
+        echo "$(shown "$f") $size" >> "$parts_file"
     done
-    echo "ℹ️  Split parts list saved to: $parts_file"
+    echo "ℹ️  Split parts list saved to: $(shown "$parts_file")"
 
     # If --hash is set, generate a SHA256 hash for each part
     if [ "$hash_output" = true ]; then
         parts_hash_file="${output}.parts.sha256"
         : > "$parts_hash_file"
         for f in "${parts[@]}"; do
-            shasum -a 256 "$f" >> "$parts_hash_file"
+            sha256_line "$f" >> "$parts_hash_file"
         done
-        echo "⚠️  SHA256 hashes for split parts saved to: $parts_hash_file"
+        echo "⚠️  SHA256 hashes for split parts saved to: $(shown "$parts_hash_file")"
         echo "⚠️  These hashes are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file."
     fi
 
@@ -334,7 +283,7 @@ create_split_archive() {
     local missing=false
     for f in "${parts[@]}"; do
         if [ ! -s "$f" ]; then
-            echo "   ⚠️  Warning: $f is empty!"
+            echo "   ⚠️  Warning: $(shown "$f") is empty!"
             missing=true
         fi
     done
@@ -346,10 +295,10 @@ create_split_archive() {
     echo ""
     echo "To reassemble and verify your split archive:"
     if [[ "$output" == *.7z ]]; then
-        echo "   7z x ${output}.001"
+        echo "   7z x $(shown "$output").001"
         echo "   (Make sure all .7z.0* parts are present in the same directory)"
     else
-        echo "   cat $output* > combined_archive"
+        echo "   cat $(shown "$output")* > combined_archive"
         if [[ "$output" == *.gz ]]; then
             echo "   gzip -t combined_archive   # or   tar -tf combined_archive"
         elif [[ "$output" == *.bz2 ]]; then
@@ -366,7 +315,7 @@ create_split_archive() {
     if [[ "$output" == *.7z ]] && [ "$verify" = true ]; then
         first_part="${output}.001"
         if [ -f "$first_part" ]; then
-            echo "🔍 Verifying 7z split archive using: 7z t $first_part"
+            echo "🔍 Verifying 7z split archive using: 7z t $(shown "$first_part")"
             if 7z t "$first_part"; then
                 echo "✅ 7z split archive verified successfully."
             else
@@ -639,7 +588,7 @@ write_manifest() {
         echo "Split archive parts:" >> "$manifest_file"
         cat "$split_parts_file" >> "$manifest_file"
         echo >> "$manifest_file"
-        echo "To reassemble: cat ${archive}* > combined && [extract as usual]" >> "$manifest_file"
+        echo "To reassemble: cat $(shown "$archive")* > combined && [extract as usual]" >> "$manifest_file"
     fi
     rm -rf "$tempdir"
 }
@@ -977,9 +926,14 @@ refuse_status_output() {
 # Anyone can create a FIFO or symlink, so only trust a FIFO the current user owns, and a
 # symlink only if root or the current user owns the link itself. Anything else keeps the
 # existing-file handling below.
+# True when symlink $1 is owned by root or the current user
+link_owner_trusted() {
+    [ -n "$(find "$1" -maxdepth 0 \( -user 0 -o -user "$(id -u)" \) -print 2>/dev/null)" ]
+}
+
 classify_output() {
     output_link_trusted=true
-    if [ -L "$output" ] && [ -z "$(find "$output" -maxdepth 0 \( -user 0 -o -user "$(id -u)" \) -print 2>/dev/null)" ]; then
+    if [ -L "$output" ] && ! link_owner_trusted "$output"; then
         output_link_trusted=false
     fi
     output_is_stream=false
@@ -1043,8 +997,9 @@ get_next_filename() {
     local counter=1
     local new_name="$base"
     
-    # Skip symlinks too, even dangling ones, so a renamed archive is always a new file
-    while [ -e "$new_name" ] || [ -L "$new_name" ]; do
+    # Skip a name if the archive or any file written beside it exists, even as a dangling
+    # symlink, so every file of a renamed archive is new
+    while [ -n "$(existing_names "$new_name")" ]; do
         if [[ "$base" == *.tar.* ]]; then
             new_name="${main_name}_${counter}.tar.${base##*.tar.}"
         else
@@ -1771,42 +1726,88 @@ echo "🔒 Encryption: $encryption_display"
 echo "📂 Recursion: $([ "$no_recurse" = true ] && echo "disabled" || echo "enabled")"
 echo
 
-# After removing the existing output, a symlink still there (e.g. one we may not delete in
-# a sticky directory) would be followed by the write: stop instead
-refuse_if_output_link_remains() {
-    if [ -L "$output" ]; then
-        echo "Error: Could not remove the symlink at '$output'; not writing the archive through it."
-        exit 1
-    fi
+# The extension of the --manifest file
+manifest_extension() {
+    case "$manifest_format" in
+        csv|csvhash) echo "csv" ;;
+        *) echo "txt" ;;
+    esac
 }
 
-# Check if output file exists and handle conflicts (a stream target is written as-is).
-# A symlink someone else owns counts as existing even when it dangles, so the archive is
-# never written through it.
-if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true ]; }; } \
-    && [ "$output_is_stream" != true ]; then
-    # Gather all associated files: main output, split parts, and metadata
-    found_parts=( )
-    shopt -s nullglob
-    # Quote the name so spaces and glob characters in it are taken literally
-    for f in "$output"*; do
-        # Only match real split parts and metadata, not unrelated files
-        if [[ "$f" == "$output" || "$f" =~ \.(aa|ab|ac|ad|ae|af|ag|ah|ai|aj|ak|al|am|an|ao|ap|aq|ar|as|at|au|av|aw|ax|ay|az|ba|bb|bc|bd|be|bf|bg|bh|bi|bj|bk|bl|bm|bn|bo|bp|bq|br|bs|bt|bu|bv|bw|bx|by|bz|z[0-9][0-9]|[0-9][0-9][0-9])$ || "$f" == "${output}.parts.txt" || "$f" == "${output}.parts.sha256" || "$f" == "${output}.sha256" ]]; then
-            found_parts+=("$f")
+# Print every name a run writes for archive name $1: the archive, the .gpg that replaces
+# it, the .sha256, the manifest and the split part lists. The .sha256 and part lists are
+# listed even when this run does not write them, so stale ones are not left beside a new
+# archive.
+planned_names() {
+    local name="$1"
+    echo "$name"
+    echo "$name.sha256"
+    if [ "$encrypt_method" = "gpg" ] && [[ "$name" != *.gpg ]]; then
+        echo "$name.gpg"
+        echo "$name.gpg.sha256"
+    fi
+    if [ -n "$manifest_format" ]; then
+        echo "$name.$(manifest_extension)"
+    fi
+    echo "$name.parts.txt"
+    echo "$name.parts.sha256"
+}
+
+# Print the names for archive name $1 that already exist: those from planned_names, and
+# split parts. A symlink counts even when it dangles, except the user's own symlink at the
+# output path itself (see classify_output), which the archive is written through.
+existing_names() {
+    local name="$1" f
+    while IFS= read -r f; do
+        if [ -e "$f" ] || { [ -L "$f" ] && { [ "$f" != "$output" ] || [ "$output_link_trusted" != true ]; }; }; then
+            echo "$f"
         fi
+    done < <(planned_names "$name")
+    # Only a split run writes parts; the tar part pattern would also match name.gz or name.xz
+    [ -n "$split_size" ] || return 0
+    shopt -s nullglob
+    for f in "$name".[a-z][a-z] "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
+        echo "$f"
     done
     shopt -u nullglob
+}
+
+# After removing existing files, anything still there (e.g. a symlink we may not delete in
+# a sticky directory) would be in the way of the new files: stop instead
+refuse_if_not_removed() {
+    local f
+    for f in "$@"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then
+            echo "Error: Could not remove '$f'; not writing the archive or its files over it."
+            exit 1
+        fi
+    done
+}
+
+# Check whether the output, or any file written beside it, already exists, and handle the
+# conflict (a stream target is written as-is). A symlink someone else owns counts as
+# existing even when it dangles, so nothing is ever written through it.
+found_parts=( )
+if [ "$output_is_stream" != true ]; then
+    while IFS= read -r f; do
+        found_parts+=("$f")
+    done < <(existing_names "$output")
+fi
+# Set when the user chose to overwrite: publishing may then replace existing names
+replace_existing=false
+if [ ${#found_parts[@]} -gt 0 ]; then
     if [ "$force_overwrite" = true ]; then
         echo "--force specified: Overwriting existing file(s): ${found_parts[*]}"
         rm -f "${found_parts[@]}"
-        refuse_if_output_link_remains
+        refuse_if_not_removed "${found_parts[@]}"
+        replace_existing=true
     elif [ "$no_prompt" = true ]; then
         # In non-interactive mode, automatically rename
         output=$(get_next_filename "$output")
         echo "⚠️  Output file exists, using: $output"
     else
-        echo "⚠️  Output file '$output' or associated split parts already exist."
-        if [ ${#found_parts[@]} -gt 1 ]; then
+        echo "⚠️  Output file '$output' or files that go with it already exist."
+        if [ ${#found_parts[@]} -gt 1 ] || [ "${found_parts[0]}" != "$output" ]; then
             echo "    The following files will be affected:"
             for f in "${found_parts[@]}"; do
                 echo "    $f"
@@ -1822,7 +1823,8 @@ if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true 
             o|overwrite)
                 echo "Overwriting existing file(s)..."
                 rm -f "${found_parts[@]}"
-                refuse_if_output_link_remains
+                refuse_if_not_removed "${found_parts[@]}"
+                replace_existing=true
                 ;;
             r|rename|"")
                 output=$(get_next_filename "$output")
@@ -1839,6 +1841,103 @@ if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true 
         esac
     fi
 fi
+
+# Build the archive, and every file written beside it, in a new private directory next to
+# the target, then move each one to its final name at the end (publish_staged). A name
+# someone swaps for a symlink meanwhile is never written through, and a run that fails
+# leaves nothing at the final names. A stream target is written directly.
+final_output="$output"
+# The user's own dangling symlink at the output path, which the archive is written through
+own_output_link=""
+if [ -L "$output" ] && [ ! -e "$output" ] && [ "$output_link_trusted" = true ]; then
+    own_output_link="$output"
+fi
+stage=""
+keep_stage=false
+if [ "$output_is_stream" != true ]; then
+    stage_parent=$(dirname "$output")
+    if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
+        echo "Error: Cannot create a working directory in '$stage_parent'."
+        exit 1
+    fi
+    output="$stage/$(basename "$output")"
+fi
+
+# The name staged file $1 gets once published, for messages and file contents
+shown() {
+    if [ -n "$stage" ] && [[ "$1" == "$stage/"* ]]; then
+        local dir=""
+        [[ "$final_output" == */* ]] && dir="${final_output%/*}/"
+        printf '%s\n' "$dir${1#"$stage/"}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+# Print a shasum-style line for file $1, naming it as it will be published
+sha256_line() {
+    local sum
+    sum=$(shasum -a 256 < "$1") || return 1
+    printf '%s  %s\n' "${sum%% *}" "$(shown "$1")"
+}
+
+# Move staged file $1 to $2 without writing through whatever is at $2. ln makes the new
+# name with link(), which never follows or replaces an existing entry, so a name created
+# during the run makes it fail; mv is the fallback where hard links are not supported.
+# An existing name is replaced only when the user chose to overwrite.
+publish_file() {
+    local src="$1" dest="$2"
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+        echo "Error: '$dest' is a directory."
+        return 1
+    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        if [ "$replace_existing" != true ]; then
+            echo "Error: '$dest' was created while the archive was being written; not replacing it."
+            return 1
+        fi
+        rm -f "$dest"
+    fi
+    if ln -n "$src" "$dest" 2>/dev/null; then
+        rm -f "$src"
+    elif [ -e "$dest" ] || [ -L "$dest" ]; then
+        echo "Error: '$dest' was created while the archive was being written; not replacing it."
+        return 1
+    elif ! mv -f "$src" "$dest"; then
+        return 1
+    fi
+    # A directory created at $dest meanwhile would have taken the file inside it
+    if [ -L "$dest" ] || [ ! -f "$dest" ]; then
+        echo "Error: '$dest' changed while it was being written."
+        return 1
+    fi
+}
+
+# Publish every staged file under its final name. The archive goes last, so whoever waits
+# for it finds its .sha256 and manifest already there.
+publish_staged() {
+    local f dest
+    shopt -s nullglob
+    local staged=("$stage"/* "$stage"/.[!.]* "$stage"/..?*)
+    shopt -u nullglob
+    for f in "${staged[@]}"; do
+        if [ "$f" != "$output" ]; then
+            publish_file "$f" "$(shown "$f")" || return 1
+        fi
+    done
+    if [ -e "$output" ]; then
+        dest=$(shown "$output")
+        if [ -n "$own_output_link" ] && [ "$dest" = "$own_output_link" ] && [ -L "$dest" ] \
+            && [ ! -e "$dest" ] && link_owner_trusted "$dest"; then
+            # The user's own dangling symlink at the output path, there from the start, is
+            # followed (see classify_output)
+            cat "$output" > "$dest" && rm -f "$output" || return 1
+        else
+            publish_file "$output" "$dest" || return 1
+        fi
+    fi
+    rmdir "$stage"
+}
 
 # Show tree view if requested
 if [ "$show_tree" = true ]; then
@@ -1887,7 +1986,14 @@ cleanup_progress() {
     fi
     rm -f "$progress_file"
 }
-trap cleanup_progress EXIT
+# On exit, also remove the staging directory and anything left in it
+cleanup_on_exit() {
+    cleanup_progress
+    if [ -n "$stage" ] && [ "$keep_stage" != true ]; then
+        rm -rf "$stage"
+    fi
+}
+trap cleanup_on_exit EXIT
 
 # Spinner function for zip/7z with timer
 spinner_with_timer() {
@@ -2024,24 +2130,16 @@ if [ "${archive_status:-1}" -eq 0 ]; then
 
     # Generate manifest if requested (before encryption)
     if [ -n "$manifest_format" ]; then
-        case "$manifest_format" in
-            tree|text)
-                manifest_ext="txt" ;;
-            csv|csvhash)
-                manifest_ext="csv" ;;
-            *)
-                manifest_ext="txt" ;;
-        esac
-        manifest_file="${output}.${manifest_ext}"
+        manifest_file="${output}.$(manifest_extension)"
         write_manifest "$output" "$manifest_format" "$manifest_file"
-        echo "Manifest written to $manifest_file"
+        echo "Manifest written to $(shown "$manifest_file")"
     fi
 
     # Verify archive if requested (before encryption, except for 7z)
     if [ "$verify" = true ] && [ "$use_7z" != true ]; then
         if [ -n "$split_size" ]; then
             echo "⚠️  Verification skipped: Archive was split into multiple parts."
-            echo "   To verify integrity, first reassemble all parts (e.g., cat $output* > combined.tar.gz) and then run:"
+            echo "   To verify integrity, first reassemble all parts (e.g., cat $(shown "$output")* > combined.tar.gz) and then run:"
             echo "   gzip -t combined.tar.gz   or   tar -tf combined.tar.gz"
         else
             show_command "Verifying archive" verify_archive "$output"
@@ -2138,8 +2236,19 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Generate hash if requested
     if [ "$hash_output" = true ]; then
         show_command "Generating SHA256 hash" shasum -a 256 "$output" ">" "$output.sha256"
-        shasum -a 256 "$output" > "$output.sha256"
-        echo "🔒 SHA256 hash saved to: $output.sha256"
+        sha256_line "$output" > "$output.sha256"
+        echo "🔒 SHA256 hash saved to: $(shown "$output").sha256"
+    fi
+
+    # Move the archive and its files from the staging directory to their final names
+    if [ -n "$stage" ]; then
+        if ! publish_staged; then
+            keep_stage=true
+            echo "❌ Files not yet moved into place were left in '$stage'."
+            exit 1
+        fi
+        output=$(shown "$output")
+        stage=""
     fi
 
     # Calculate elapsed time with decimal precision

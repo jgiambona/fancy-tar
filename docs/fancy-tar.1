@@ -115,7 +115,7 @@ Force specific compression tool (gzip, bzip2, xz, etc.)
 Output only the final archive filename (useful for scripting)
 .TP
 .B -f, --force
-Automatically overwrite any existing output file or split parts without prompting. Useful for scripting or automation.
+Automatically overwrite any existing output file, split parts or other files written beside the archive (.sha256, manifest, .gpg) without prompting. Useful for scripting or automation. The archive and those files are built in a hidden .fancy-tar.XXXXXX directory next to the output and moved into place at the end; nothing is written through a symlink at any of their names.
 .TP
 .B \-\-manifest <format>
 Generate a manifest file listing the contents of the archive in the specified format. Formats:
