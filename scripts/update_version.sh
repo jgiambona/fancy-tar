@@ -30,8 +30,8 @@ fancy-tar ($VERSION-1) unstable; urgency=medium
 
 EOF
     
-    # Append existing changelog entries (skip the first entry)
-    tail -n +2 debian/changelog >> debian/changelog.new
+    # Append the existing entries whole (each needs its "fancy-tar (X) ..." header line)
+    cat debian/changelog >> debian/changelog.new
     
     # Replace the original file
     mv debian/changelog.new debian/changelog
@@ -42,10 +42,10 @@ fi
 
 # Update docs/fancy-tar.1 if it exists
 if [ -f docs/fancy-tar.1 ]; then
-    # Update the .TH line as before
-    sed -i '' "s/\.TH FANCY-TAR 1 \"[^\"]*\" \"[^\"]*\" \"fancy-tar [0-9.]*\"/.TH FANCY-TAR 1 \"$(date +%Y-%m-%d)\" \"$VERSION\" \"fancy-tar $VERSION\"/" docs/fancy-tar.1
+    # Write the format the release workflow's version check reads (6th field = version)
+    sed -i '' "s/^\.TH FANCY-TAR 1 .*/.TH FANCY-TAR 1 \"$(date +%Y-%m-%d)\" \"$VERSION\" \"$VERSION\"/" docs/fancy-tar.1
     # Update all usage examples and the VERSION section to the new version
-    # This will match e.g. 'fancy-tar 1.8.5' and 'fancy-tar 1.8.5folder' and 'fancy-tar 1.8.5--files-from'
+    # This matches only a version right after 'fancy-tar ' (examples must not start with a digit)
     sed -i '' -E "s/(fancy-tar )([0-9]+\.[0-9]+\.[0-9]+)/\\1$VERSION/g" docs/fancy-tar.1
     # Update the VERSION section (e.g. 'fancy-tar 1.8.5' on its own line)
     sed -i '' -E "s/^(fancy-tar )[0-9]+\.[0-9]+\.[0-9]+/\\1$VERSION/" docs/fancy-tar.1
