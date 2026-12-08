@@ -8,8 +8,8 @@ Homepage: https://github.com/jgiambona/fancy-tar
 
 Package: fancy-tar
 Architecture: all
-Depends: ${misc:Depends}, bash, pv, gnu-tar, coreutils, p7zip-full
-Recommends: gpg, openssl
+Depends: ${misc:Depends}, bash, pv, tar, gzip, bc, coreutils
+Recommends: gpg, openssl, zip, p7zip-full | 7zip
 Description: Smart archive tool with progress bars and encryption
  fancy-tar is a smarter, friendlier tar tool with progress bars, tree views,
  encryption, ZIP support, and more. It supports creating .tar, .tar.gz, .zip,

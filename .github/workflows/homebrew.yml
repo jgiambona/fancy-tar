@@ -18,7 +18,7 @@ jobs:
           shasum -a 256 fancy-tar-${VERSION}.tar.gz | awk '{print $1}' > sha256.txt
 
       - name: 🛠 Clone tap repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
         with:
           repository: jgiambona/homebrew-fancy-tar
           token: ${{ secrets.GH_PAT }}
