@@ -65,11 +65,20 @@ if [ ! -f "$TMP/test2.tar.gz.sha256" ]; then
   FAILED=1
 fi
 
-# 4. Test --self-test
-if ! $SCRIPT --self-test; then
+# 4. Test --self-test, with stdin open but never written to (as some CI runners and editors
+#    give), so that a case waiting for input would hang: a watchdog stops it
+mkfifo "$TMP/stdin-fifo"
+exec 9<>"$TMP/stdin-fifo"
+if command -v perl >/dev/null 2>&1; then
+  self_test=(perl -e 'alarm 300; exec @ARGV' $SCRIPT --self-test)
+else
+  self_test=($SCRIPT --self-test)
+fi
+if ! "${self_test[@]}" <&9; then
   echo "❌ Self-test failed"
   FAILED=1
 fi
+exec 9>&-
 
 # 5. Test writing to a device (/dev/null), with and without --force:
 #    no overwrite or rename handling, no size errors
