@@ -945,6 +945,12 @@ if [ "$use_7z" = true ] && [ -n "$password" -o "$encrypt_method" = "gpg" -o "$en
     fi
 fi
 
+# zip adds .zip to a name without an extension; check and report the file it really writes
+if [ "$use_zip" = true ] && [[ "$(basename "$output")" != *.* ]] \
+    && ! { [ -c "$output" ] || [ -b "$output" ] || [ -p "$output" ]; }; then
+    output="${output}.zip"
+fi
+
 # Status messages go to stdout and pv's progress to stderr, so neither can carry the archive
 case "$output" in
     /dev/stdout|/dev/stderr|/dev/fd/1|/dev/fd/2|/proc/self/fd/1|/proc/self/fd/2)
@@ -1607,16 +1613,25 @@ echo "🔒 Encryption: $encryption_display"
 echo "📂 Recursion: $([ "$no_recurse" = true ] && echo "disabled" || echo "enabled")"
 echo
 
+# After removing the existing output, a symlink still there (e.g. one we may not delete in
+# a sticky directory) would be followed by the write: stop instead
+refuse_if_output_link_remains() {
+    if [ -L "$output" ]; then
+        echo "Error: Could not remove the symlink at '$output'; not writing the archive through it."
+        exit 1
+    fi
+}
+
 # Check if output file exists and handle conflicts (a stream target is written as-is).
 # A symlink someone else owns counts as existing even when it dangles, so the archive is
 # never written through it.
 if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true ]; }; } \
     && [ "$output_is_stream" != true ]; then
     # Gather all associated files: main output, split parts, and metadata
-    part_glob="$output*"
     found_parts=( )
     shopt -s nullglob
-    for f in $part_glob; do
+    # Quote the name so spaces and glob characters in it are taken literally
+    for f in "$output"*; do
         # Only match real split parts and metadata, not unrelated files
         if [[ "$f" == "$output" || "$f" =~ \.(aa|ab|ac|ad|ae|af|ag|ah|ai|aj|ak|al|am|an|ao|ap|aq|ar|as|at|au|av|aw|ax|ay|az|ba|bb|bc|bd|be|bf|bg|bh|bi|bj|bk|bl|bm|bn|bo|bp|bq|br|bs|bt|bu|bv|bw|bx|by|bz|z[0-9][0-9]|[0-9][0-9][0-9])$ || "$f" == "${output}.parts.txt" || "$f" == "${output}.parts.sha256" || "$f" == "${output}.sha256" ]]; then
             found_parts+=("$f")
@@ -1626,6 +1641,7 @@ if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true 
     if [ "$force_overwrite" = true ]; then
         echo "--force specified: Overwriting existing file(s): ${found_parts[*]}"
         rm -f "${found_parts[@]}"
+        refuse_if_output_link_remains
     elif [ "$no_prompt" = true ]; then
         # In non-interactive mode, automatically rename
         output=$(get_next_filename "$output")
@@ -1648,6 +1664,7 @@ if { [ -e "$output" ] || { [ -L "$output" ] && [ "$output_link_trusted" != true 
             o|overwrite)
                 echo "Overwriting existing file(s)..."
                 rm -f "${found_parts[@]}"
+                refuse_if_output_link_remains
                 ;;
             r|rename|"")
                 output=$(get_next_filename "$output")

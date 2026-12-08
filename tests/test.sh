@@ -136,6 +136,14 @@ if [ ! -L "$TMP/own-link.tar.gz" ] || [ ! -f "$TMP/own-target.tar.gz" ]; then
   echo "❌ Own dangling symlink output test failed"
   FAILED=1
 fi
+# A rename never lands on a symlink, even the user's own (runs everywhere)
+echo "old" > "$TMP/rc.tar.gz"
+ln -s "$PWD/$TMP/rc-target" "$TMP/rc_1.tar.gz"
+$SCRIPT "$TMP/sample.txt" -o "$TMP/rc.tar.gz" </dev/null >/dev/null 2>&1 || true
+if [ -e "$TMP/rc-target" ] || [ ! -f "$TMP/rc_2.tar.gz" ]; then
+  echo "❌ Rename candidate symlink test failed"
+  FAILED=1
+fi
 if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
   for flag in "" "--force"; do
     rm -f "$TMP/dangling.tar.gz" "$TMP/dangling_1.tar.gz" "$TMP/dangling-target"
@@ -156,6 +164,26 @@ if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
       FAILED=1
     fi
   done
+  # A name with a space and glob characters is matched literally, so --force removes the link
+  ln -s "$PWD/$TMP/space-target" "$TMP/my out[1].tar.gz"
+  chown -h nobody "$TMP/my out[1].tar.gz"
+  $SCRIPT "$TMP/sample.txt" -o "$TMP/my out[1].tar.gz" --force </dev/null >/dev/null 2>&1 || true
+  if [ -e "$TMP/space-target" ] || [ -L "$TMP/my out[1].tar.gz" ] || [ ! -f "$TMP/my out[1].tar.gz" ]; then
+    echo "❌ Foreign dangling symlink with spaces test failed"
+    FAILED=1
+  fi
+else
+  echo "ℹ️  Skipped foreign-owner symlink tests (need root to give a link to 'nobody')"
+fi
+
+# 11. Test --zip with an extensionless name reports and writes the .zip file zip creates
+if command -v zip >/dev/null 2>&1; then
+  zip_out=$($SCRIPT "$TMP/sample.txt" --zip -o "$TMP/zipout" 2>&1 </dev/null) || true
+  if [ ! -f "$TMP/zipout.zip" ] || ! echo "$zip_out" | grep -q "Archive created successfully: $TMP/zipout.zip"; then
+    echo "❌ Extensionless --zip output test failed"
+    echo "$zip_out"
+    FAILED=1
+  fi
 fi
 
 # Final cleanup
