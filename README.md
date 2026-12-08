@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-1.8.3-blue.svg)](https://github.com/jgiambona/fancy-tar/releases)
+[![Version](https://img.shields.io/badge/version-1.8.6-blue.svg)](https://github.com/jgiambona/fancy-tar/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Shell](https://img.shields.io/badge/shell-bash-89E051.svg)](https://www.gnu.org/software/bash/)
 [![Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)](https://www.kernel.org/)
