@@ -243,6 +243,11 @@ missing_for() {
 opens_with() {
   (cd "$TMP" && GNUPGHOME="$gnupg_dec" PW="$3" ARCHIVE="$2" bash -o pipefail -c "$1") </dev/null >/dev/null 2>&1
 }
+# Succeed when --debug wrote its logs into a new directory under $1 and none holds the password
+logs_clean() {
+  local dirs=("$1"/fancy-tar-debug.*)
+  [ -d "${dirs[0]}" ] && ! grep -rqF -- "$secret" "$1"
+}
 # name|fancy-tar options|file written|command that must open it with $PW, and only with $PW
 while IFS='|' read -r name opts written check; do
   missing=$(missing_for "$name")
@@ -252,13 +257,15 @@ while IFS='|' read -r name opts written check; do
   fi
   : > "$argv_log"
   pw_status=0
-  pw_out=$(PATH="$shim_dir:$PATH" GNUPGHOME="$gnupg_enc" $SCRIPT "$TMP/sample.txt" $opts \
+  mkdir -p "$TMP/dbg-$name"
+  pw_out=$(PATH="$shim_dir:$PATH" GNUPGHOME="$gnupg_enc" TMPDIR="$PWD/$TMP/dbg-$name" $SCRIPT "$TMP/sample.txt" $opts \
     --key-file "$TMP/key.txt" --debug -o "$TMP/$written" 2>&1 </dev/null) || pw_status=$?
   archive="$written"
   [ "$name" = "gpg" ] && archive="$archive.gpg"
   # Check the wrong password first, so nothing it could reuse has been cached yet
   if [ "$pw_status" -ne 0 ] || [ ! -s "$argv_log" ] || grep -qF -- "$secret" "$argv_log" \
     || echo "$pw_out" | grep -qF -- "$secret" || ! echo "$pw_out" | grep -q '^+ ' \
+    || ! logs_clean "$TMP/dbg-$name" \
     || opens_with "$check" "$archive" "wrong-$secret" || ! opens_with "$check" "$archive" "$secret" \
     || { [ "$name" = "7z" ] && ! echo "$pw_out" | grep -q "Everything is Ok"; } \
     || { [ "$name" = "zip" ] && ! grep -q "^7z a -tzip" "$argv_log"; }; then
@@ -337,10 +344,11 @@ fi
 # Without 7z, a password zip falls back to zip -P with a warning; --debug still hides it
 if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
   nozip_status=0
-  nozip_out=$(PATH="$(path_without 7z)" $SCRIPT "$TMP/sample.txt" --zip --key-file "$TMP/key.txt" \
-    --debug -o "$TMP/pw-no7z.zip" 2>&1 </dev/null) || nozip_status=$?
+  mkdir -p "$TMP/dbg-no7z"
+  nozip_out=$(PATH="$(path_without 7z)" TMPDIR="$PWD/$TMP/dbg-no7z" $SCRIPT "$TMP/sample.txt" --zip \
+    --key-file "$TMP/key.txt" --debug -o "$TMP/pw-no7z.zip" 2>&1 </dev/null) || nozip_status=$?
   if [ "$nozip_status" -ne 0 ] || ! echo "$nozip_out" | grep -q "7z is not installed" \
-    || echo "$nozip_out" | grep -qF -- "$secret" \
+    || echo "$nozip_out" | grep -qF -- "$secret" || ! logs_clean "$TMP/dbg-no7z" \
     || opens_with 'unzip -P "$PW" -t "$ARCHIVE"' pw-no7z.zip "wrong-$secret" \
     || ! opens_with 'unzip -P "$PW" -t "$ARCHIVE"' pw-no7z.zip "$secret"; then
     echo "❌ Password zip without 7z test failed"

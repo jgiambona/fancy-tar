@@ -76,7 +76,7 @@ show_help() {
 # Usage: debug_log "message"
 debug_log() {
     if [ -n "$DEBUG" ]; then
-        echo "DEBUG: $*" | tee -a /tmp/fancy_tar_debug.log
+        echo "DEBUG: $*" | tee -a "$debug_dir/debug.log"
     fi
 }
 
@@ -833,6 +833,17 @@ while [[ $# -gt 0 ]]; do
             ;;
   esac
 done
+
+# --debug keeps its logs in a new private directory: a fixed name in a shared /tmp could
+# already be another user's file, or a symlink to somewhere else
+if [ -n "$DEBUG" ]; then
+    debug_tmp="${TMPDIR:-/tmp}"
+    if ! debug_dir=$(mktemp -d "${debug_tmp%/}/fancy-tar-debug.XXXXXX"); then
+        echo "Error: Cannot create a directory for the debug logs."
+        exit 1
+    fi
+    echo "Debug logs: $debug_dir"
+fi
 
 # Debug output for input files
 if [ -n "$DEBUG" ]; then
@@ -1792,9 +1803,9 @@ echo "🗜️  Compressing archive..."
 
 # Create a temporary file for progress monitoring
 if [ -n "$DEBUG" ]; then
-    progress_file="/tmp/fancy_tar_progress.log"
-    sevenz_log="/tmp/fancy_tar_7z.log"
-    zip_log="/tmp/fancy_tar_zip.log"
+    progress_file="$debug_dir/progress.log"
+    sevenz_log="$debug_dir/7z.log"
+    zip_log="$debug_dir/zip.log"
 else
     progress_file=$(mktemp)
     sevenz_log=$(mktemp)
