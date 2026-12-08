@@ -945,10 +945,22 @@ if [ "$use_7z" = true ] && [ -n "$password" -o "$encrypt_method" = "gpg" -o "$en
     fi
 fi
 
+# Status messages go to stdout and pv's progress to stderr, so neither can carry the archive
+case "$output" in
+    /dev/stdout|/dev/stderr|/dev/fd/1|/dev/fd/2|/proc/self/fd/1|/proc/self/fd/2)
+        echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
+        exit 1
+        ;;
+esac
+
 # An existing device or FIFO output (e.g. /dev/null, a tape drive) is a stream target:
 # write to it as-is, and never prompt, rename, move or delete it.
+# Anyone can create a FIFO or symlink, so only trust a device node that is not a symlink
+# planted outside /dev, or a FIFO the current user owns. Anything else keeps the
+# existing-file handling below.
 output_is_stream=false
-if [ -c "$output" ] || [ -b "$output" ] || [ -p "$output" ]; then
+if { [ ! -L "$output" ] || [[ "$output" == /dev/* ]]; } \
+    && { [ -c "$output" ] || [ -b "$output" ] || { [ -p "$output" ] && [ -O "$output" ]; }; }; then
     output_is_stream=true
     # These options rename, move or read back the output, or write files beside it
     stream_conflicts=()
@@ -1928,8 +1940,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         osascript -e "display notification \"Archive created: $output\" with title \"📦 fancy-tar\""
     fi
 
-    # Open the output folder if requested
-    if [ "$open_after" = true ]; then
+    # Open the output folder if requested (a stream target has no folder worth opening)
+    if [ "$open_after" = true ] && [ "$output_is_stream" != true ]; then
         output_dir="$(dirname "$output")"
         if command -v open >/dev/null 2>&1; then
             open "$output_dir"
