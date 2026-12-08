@@ -184,6 +184,8 @@ if command -v zip >/dev/null 2>&1; then
     echo "$zip_out"
     FAILED=1
   fi
+else
+  echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
 fi
 
 # Final cleanup
