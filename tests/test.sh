@@ -547,12 +547,17 @@ EOF
 #     was there before the run (renamed around, or replaced with --force) or appeared during it
 target="$PWD/$TMP/link-target"
 while IFS='|' read -r opts suffix; do
+  case "$opts" in
+    *gpg*) command -v gpg >/dev/null 2>&1 || continue ;;
+    *openssl*) command -v openssl >/dev/null 2>&1 || continue ;;
+  esac
   for flag in "" "--force"; do
     rm -rf "$TMP/side" && mkdir -p "$TMP/side"
     rm -f "$target"
     ln -s "$target" "$TMP/side/out.tar.gz$suffix"
     side_status=0
-    $SCRIPT "$TMP/sample.txt" $opts $flag -o "$TMP/side/out.tar.gz" </dev/null >/dev/null 2>&1 || side_status=$?
+    GNUPGHOME="${gnupg_enc:-$GNUPGHOME}" $SCRIPT "$TMP/sample.txt" $opts $flag -o "$TMP/side/out.tar.gz" \
+      </dev/null >/dev/null 2>&1 || side_status=$?
     if [ "$side_status" -ne 0 ] || [ -e "$target" ]; then
       echo "❌ Sidecar symlink test failed ($opts ${flag:-no flag}): wrote through the link"
       FAILED=1
@@ -570,6 +575,8 @@ done <<'EOF'
 --split-size=1K|.parts.txt
 --split-size=1K --hash|.parts.sha256
 --encrypt=gpg --password pw|.gpg
+--encrypt=gpg --password pw --hash|.gpg.sha256
+--encrypt=openssl --password pw --hash|.sha256
 EOF
 
 # A name swapped for a symlink during the run (here by a gzip shim, while compressing) is not
@@ -578,24 +585,52 @@ race_dir="$PWD/$TMP/shims-race"
 mkdir -p "$race_dir"
 cat > "$race_dir/gzip" <<EOF
 #!/bin/bash
-[ -n "\$PLANT" ] && ln -s "$target" "\$PLANT"
+[ -n "\$PLANT" ] && rm -f "\$PLANT" && $(printf '%q' "$(command -v ln)") -s "$target" "\$PLANT"
 [ -n "\$GZIP_FAIL" ] && exit 1
 exec $(printf '%q' "$(command -v gzip)") "\$@"
 EOF
 chmod +x "$race_dir/gzip"
+# Nothing is published unless everything is: the .sha256, published before the archive, is
+# taken back, and the staged files are kept
 for plant in race.tar.gz.sha256 race.tar.gz; do
   rm -rf "$TMP/race" && mkdir -p "$TMP/race"
   rm -f "$target"
   race_status=0
   race_out=$(PATH="$race_dir:$PATH" PLANT="$PWD/$TMP/race/$plant" $SCRIPT "$TMP/sample.txt" --use=gzip --hash \
     -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
+  race_left=$(cd "$TMP/race" && ls -A | grep -v '^\.fancy-tar\.' | tr '\n' ' ')
   if [ "$race_status" -eq 0 ] || [ -e "$target" ] || [ ! -L "$TMP/race/$plant" ] \
-    || ! echo "$race_out" | grep -q "$plant' was created while"; then
-    echo "❌ Symlink created during the run test failed ($plant)"
+    || ! echo "$race_out" | grep -q "$plant' was created while" || [ "$race_left" != "$plant " ] \
+    || ! ls "$TMP/race"/.fancy-tar.*/race.tar.gz >/dev/null 2>&1; then
+    echo "❌ Symlink created during the run test failed ($plant): left $race_left"
     echo "$race_out"
     FAILED=1
   fi
 done
+# With --force, a name found before the run is replaced even if it changed meanwhile, never
+# followed; a name that was not there is not replaced, and the old archive is kept
+for plant in race.tar.gz race.tar.gz.sha256; do
+  rm -rf "$TMP/race" && mkdir -p "$TMP/race"
+  rm -f "$target"
+  echo old > "$TMP/race/race.tar.gz"
+  race_status=0
+  race_out=$(PATH="$race_dir:$PATH" PLANT="$PWD/$TMP/race/$plant" $SCRIPT "$TMP/sample.txt" --use=gzip --hash \
+    --force -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
+  if [ -e "$target" ]; then
+    race_ok=false
+  elif [ "$plant" = race.tar.gz ]; then
+    race_ok=$([ "$race_status" -eq 0 ] && [ ! -L "$TMP/race/race.tar.gz" ] \
+      && tar -tzf "$TMP/race/race.tar.gz" >/dev/null 2>&1 && echo true || echo false)
+  else
+    race_ok=$([ "$race_status" -ne 0 ] && [ "$(cat "$TMP/race/race.tar.gz")" = old ] && echo true || echo false)
+  fi
+  if [ "$race_ok" != true ]; then
+    echo "❌ Symlink created during a --force run test failed ($plant)"
+    echo "$race_out"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/race"
 
 # A run that fails leaves nothing at the final names, and no staging directory
 rm -rf "$TMP/fail" && mkdir -p "$TMP/fail"
@@ -604,6 +639,86 @@ PATH="$race_dir:$PATH" GZIP_FAIL=1 $SCRIPT "$TMP/sample.txt" --use=gzip --hash -
 if [ -n "$(ls -A "$TMP/fail")" ]; then
   echo "❌ Failed run cleanup test failed"
   ls -A "$TMP/fail"
+  FAILED=1
+fi
+# With --force, the files found before a run that fails are left as they were
+echo old > "$TMP/fail/f.tar.gz"
+echo old > "$TMP/fail/f.tar.gz.sha256"
+PATH="$race_dir:$PATH" GZIP_FAIL=1 $SCRIPT "$TMP/sample.txt" --use=gzip --hash --force -o "$TMP/fail/f.tar.gz" \
+  </dev/null >/dev/null 2>&1 || true
+if [ "$(cat "$TMP/fail/f.tar.gz" "$TMP/fail/f.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
+  echo "❌ Failed --force run test failed: existing files not kept"
+  FAILED=1
+fi
+
+# Split parts from an earlier run count as existing files: renamed around, or replaced with
+# --force, including parts beyond the new run's last one
+head -c 5000 /dev/urandom > "$TMP/random.bin"
+rm -rf "$TMP/parts" && mkdir -p "$TMP/parts"
+echo old > "$TMP/parts/a.tar.gz.ab"
+parts_status=0
+$SCRIPT "$TMP/random.bin" --split-size=1K -o "$TMP/parts/a.tar.gz" </dev/null >/dev/null 2>&1 || parts_status=$?
+if [ "$parts_status" -ne 0 ] || [ ! -f "$TMP/parts/a_1.tar.gz.ab" ] || [ "$(cat "$TMP/parts/a.tar.gz.ab")" != old ]; then
+  echo "❌ Existing split parts test failed (renamed around)"
+  FAILED=1
+fi
+rm -rf "$TMP/parts" && mkdir -p "$TMP/parts"
+echo old > "$TMP/parts/a.tar.gz.ab"
+echo old > "$TMP/parts/a.tar.gz.az"
+parts_status=0
+$SCRIPT "$TMP/random.bin" --split-size=1K --force -o "$TMP/parts/a.tar.gz" </dev/null >/dev/null 2>&1 || parts_status=$?
+if [ "$parts_status" -ne 0 ] || [ -e "$TMP/parts/a.tar.gz.az" ] || [ -e "$TMP/parts/a_1.tar.gz" ] \
+  || ! cat "$TMP/parts/a.tar.gz" "$TMP/parts"/a.tar.gz.a? | tar -tzf - 2>/dev/null | grep -q random.bin; then
+  echo "❌ Existing split parts test failed (--force)"
+  FAILED=1
+fi
+
+# A split run publishes every part, and every printed name and every file's contents use
+# the final names
+rm -rf "$TMP/parts" && mkdir -p "$TMP/parts"
+printed=$($SCRIPT "$TMP/random.bin" --split-size=1K --hash --manifest text --print-filename \
+  -o "$TMP/parts/a.tar.gz" </dev/null 2>/dev/null | grep "^$TMP/parts/") || true
+printed_ok=true
+[ "$(echo "$printed" | grep -c .)" -ge 2 ] || printed_ok=false
+while IFS= read -r f; do
+  [ -f "$f" ] || printed_ok=false
+done <<< "$printed"
+if [ "$printed_ok" != true ] || ! (cd "$TMP/parts" && cat a.tar.gz a.tar.gz.a?) | tar -tzf - 2>/dev/null | grep -q random.bin \
+  || grep -l '\.fancy-tar\.' "$TMP/parts"/* >/dev/null 2>&1; then
+  echo "❌ Split publish test failed"
+  echo "$printed"
+  FAILED=1
+fi
+
+# Where hard links are not supported, files are moved into place instead
+nolink_dir="$PWD/$TMP/shims-nolink"
+mkdir -p "$nolink_dir"
+printf '#!/bin/sh\nexit 1\n' > "$nolink_dir/ln"
+chmod +x "$nolink_dir/ln"
+rm -rf "$TMP/nolink" && mkdir -p "$TMP/nolink"
+nolink_status=0
+PATH="$nolink_dir:$PATH" $SCRIPT "$TMP/sample.txt" --hash -o "$TMP/nolink/a.tar.gz" </dev/null >/dev/null 2>&1 || nolink_status=$?
+if [ "$nolink_status" -ne 0 ] || ! shasum -a 256 -c "$TMP/nolink/a.tar.gz.sha256" >/dev/null 2>&1; then
+  echo "❌ Publish without hard links test failed"
+  FAILED=1
+fi
+# ...and a name created during that run is still not replaced, and nothing is left published
+rm -rf "$TMP/nolink" && mkdir -p "$TMP/nolink"
+rm -f "$target"
+nolink_status=0
+PATH="$nolink_dir:$race_dir:$PATH" PLANT="$PWD/$TMP/nolink/a.tar.gz" $SCRIPT "$TMP/sample.txt" --use=gzip --hash \
+  -o "$TMP/nolink/a.tar.gz" </dev/null >/dev/null 2>&1 || nolink_status=$?
+if [ "$nolink_status" -eq 0 ] || [ -e "$target" ] || [ -e "$TMP/nolink/a.tar.gz.sha256" ]; then
+  echo "❌ Publish without hard links test failed (name created during the run)"
+  FAILED=1
+fi
+rm -rf "$TMP/nolink"
+
+# A hidden output name is staged and published like any other
+rm -rf "$TMP/hidden" && mkdir -p "$TMP/hidden"
+if ! $SCRIPT "$TMP/sample.txt" --hash -o "$TMP/hidden/.h.tar.gz" </dev/null >/dev/null 2>&1 \
+  || [ ! -f "$TMP/hidden/.h.tar.gz" ] || [ ! -f "$TMP/hidden/.h.tar.gz.sha256" ]; then
+  echo "❌ Hidden output name test failed"
   FAILED=1
 fi
 
@@ -615,12 +730,19 @@ if ! grep -q " $TMP/test2.tar.gz$" "$TMP/test2.tar.gz.sha256" 2>/dev/null; then
 fi
 
 # A file that only looks like a split part (name.gz beside name) is not taken
-#      for an existing output when the run is not split
+# for an existing output when the run is not split
 echo old > "$TMP/notpart.tar.gz"
 notpart_out=$($SCRIPT "$TMP/sample.txt" -o "$TMP/notpart.tar" 2>&1 </dev/null) || true
 if [ ! -f "$TMP/notpart.tar" ] || [ -e "$TMP/notpart_1.tar" ] || [ "$(cat "$TMP/notpart.tar.gz")" != old ]; then
   echo "❌ Not a split part test failed"
   echo "$notpart_out" | tail -3
+  FAILED=1
+fi
+
+# No run left a staging directory behind
+leftover=$(find "$TMP" -name '.fancy-tar.*' 2>/dev/null)
+if [ -n "$leftover" ]; then
+  echo "❌ Staging directory left behind: $leftover"
   FAILED=1
 fi
 

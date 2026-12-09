@@ -232,14 +232,14 @@ ftar [options] <files/directories>
 - `--compression=<0-9>`   Set compression level for 7z archives (0=store, 9=ultra)
 - `--use=<tool>`          Force specific compression tool (gzip, pigz, bzip2, pbzip2, lbzip2, xz, pxz)
 - `--print-filename`      Output only the final archive filename (for scripting). For split archives, outputs all split part filenames, one per line, to stdout. For non-split archives, outputs the single filename. This makes scripting with split archives easier and more robust.
-- `-f`, `--force`    Automatically overwrite any existing output file or split parts without prompting (useful for scripting or automation)
-
-While it runs, fancy-tar builds the archive and every file it writes beside it (`.sha256`, manifest, split parts and their lists, `.gpg`) in a hidden `.fancy-tar.XXXXXX` directory next to the output, then moves each into place. An existing file at any of those names counts as a conflict (rename, prompt or `--force`, as for the archive), and nothing is ever written through a symlink at one of them.
+- `-f`, `--force`    Automatically overwrite any existing output file, split parts or other files written beside the archive (`.sha256`, manifest, `.gpg`) without prompting (useful for scripting or automation)
 - `--manifest <format>`  Generate a manifest file listing the contents of the archive. Formats: tree (tree view), text (flat list), csv (detailed CSV), csvhash (CSV with SHA256 hash per file)
 - `--exclude <pattern>`      Exclude files matching the given pattern (can be used multiple times)
 - `--include <pattern>`      Include only files matching the given pattern (can be used multiple times)
 - `--files-from <file>`      Read list of files to include from a file (one per line; supports glob patterns)
 - `--verbose`                Show each file being processed with file count display [001/234]
+
+While it runs, fancy-tar builds the archive and every file it writes beside it (`.sha256`, manifest, split parts and their lists, `.gpg`) in a hidden `.fancy-tar.XXXXXX` directory next to the output, then moves them into place together: if any of them cannot be put in place, none is, and with `--force` the old files are kept. An existing file at any of those names counts as a conflict (rename, prompt or `--force`, as for the archive), and nothing is ever written through a symlink at one of them.
 
 **Tip:** If you do not specify <kbd>--zip</kbd> or <kbd>--7z</kbd>, the default output is a tar archive (with gzip compression if available).
 
