@@ -282,11 +282,20 @@ numbered_parts() {
     [ "$nullglob_was" = true ] || shopt -u nullglob
 }
 
-# Print the size in bytes of file $1 (nothing if it cannot be read)
+# Print the size in bytes of file $1 (? if it cannot be read)
 file_size() {
     local n
-    n=$(wc -c < "$1" 2>/dev/null) || return 0
-    echo "${n//[!0-9]/}"
+    n=$({ wc -c < "$1"; } 2>/dev/null)
+    n=${n//[!0-9]/}
+    echo "${n:-?}"
+}
+
+# Print the total size of the parts in parts list $1 (lines of a name, a space and its size,
+# the name perhaps with spaces) and their count: the total is n/a when a line has no size,
+# and printed whole (older mawk prints 5e+09 for a large total)
+parts_total() {
+    awk '$NF !~ /^[0-9]+$/ { bad = 1 } { total += $NF }
+        END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "$1" 2>/dev/null
 }
 
 # Function to create split archive
@@ -1954,13 +1963,20 @@ existing_names() {
     for f in "$name".[a-z][a-z]; do
         echo "$f"
     done
-    # 7z and zip parts of any width (name.7z.1000, name.z100, ...)
-    for f in "$name".[0-9][0-9][0-9]*; do
-        [[ "${f#"$name".}" =~ ^[0-9]+$ ]] && echo "$f"
-    done
-    for f in "${name%.zip}".z[0-9][0-9]*; do
-        [[ "${f#"${name%.zip}".z}" =~ ^[0-9]+$ ]] && echo "$f"
-    done
+    # 7z and zip parts, as numbered_parts finds them: a wider number only when every narrower
+    # width has some, so a file such as name.7z.20241210 is not taken for a part
+    case "$name" in
+        *.7z)
+            while IFS= read -r -d '' f; do
+                echo "$f"
+            done < <(numbered_parts "$name." 3)
+            ;;
+        *.zip)
+            while IFS= read -r -d '' f; do
+                echo "$f"
+            done < <(numbered_parts "${name%.zip}.z" 2)
+            ;;
+    esac
     # Wider tar parts, of any width: those left by earlier runs need not follow one another
     # (see tar_part_globs)
     for f in "$name".z*; do
@@ -2531,10 +2547,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$output_is_stream" = true ]; then
         archive_size_human="n/a (not a regular file)"
     elif [ -n "$split_size" ] && [ -f "${output}.parts.txt" ]; then
-        # The parts list gives each part's name, then its size (a name may contain spaces).
-        # A size missing from it makes the total n/a; %.0f keeps a large total in digits.
-        read -r archive_size parts_count < <(awk '$NF !~ /^[0-9]+$/ { bad = 1 } { total += $NF }
-            END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "${output}.parts.txt" 2>/dev/null)
+        read -r archive_size parts_count < <(parts_total "${output}.parts.txt")
         archive_size_human="$(human_readable_size "$archive_size") in ${parts_count:-?} part"
         [ "$parts_count" = 1 ] || archive_size_human="${archive_size_human}s"
     else

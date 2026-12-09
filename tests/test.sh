@@ -497,43 +497,86 @@ abc|n/a
 5000000000|5.0GB
 EOF
 
-# 11c3. Test zip parts past .z99 and 7z parts past .999 are listed, hashed and counted, and
-#       that --force with a smaller set replaces them all
+# 11c3. Test zip parts past .z99 and 7z parts past .999 are listed in order, hashed and
+#       counted, that --force with a one-part set replaces them all, and that a file such as
+#       name.20241210 beside them is not taken for a part
 for opts in --zip --7z; do
   if ! command -v "${opts#--}" >/dev/null 2>&1; then
     echo "ℹ️  Skipped wide split $opts test (${opts#--} not installed)"
     continue
   fi
   rm -rf "$TMP/wide" && mkdir -p "$TMP/wide"
-  # zip's smallest part is 64K, so 110 of them; 7z takes 1K parts
+  # zip's smallest part is 64K, so 107 of them; 7z takes 1K parts. The list puts the
+  # archive (zip's last part, named .zip) first.
   if [ "$opts" = --zip ]; then
     head -c 7000000 /dev/urandom > "$TMP/wide/in.bin"
-    split=64K first=w.z100 after=w.z01
+    split=64K dated=w.z20241210 one=w.zip
   else
     head -c 1100000 /dev/urandom > "$TMP/wide/in.bin"
-    split=1K first=w.7z.1000 after=w.7z.001
+    split=1K dated=w.7z.20241210 one=w.7z.001
   fi
+  echo keep > "$TMP/wide/$dated"
+  echo keep > "$TMP/wide/w.${opts#--}.20241210"
   wide_status=0
   wide_out=$(cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=$split --hash -o "w.${opts#--}" 2>&1 </dev/null) || wide_status=$?
-  count=$(cd "$TMP/wide" && ls | grep -c '^w\.\(z[0-9]*\|zip\|7z\.[0-9]*\)$') || true
-  if [ "$wide_status" -ne 0 ] || [ ! -e "$TMP/wide/$first" ] \
-    || [ "$(wc -l < "$TMP/wide/w.${opts#--}.parts.txt")" -ne "$count" ] \
+  if [ "$opts" = --zip ]; then
+    count=$(cd "$TMP/wide" && ls | grep -v 20241210 | grep -c '^w\.z[0-9][0-9][0-9]*$') || true
+    expected=$( { echo w.zip; for ((i = 1; i <= count; i++)); do printf 'w.z%02d\n' "$i"; done; } )
+    count=$((count + 1))
+  else
+    count=$(cd "$TMP/wide" && ls | grep -v 20241210 | grep -c '^w\.7z\.[0-9][0-9][0-9]*$') || true
+    expected=$(for ((i = 1; i <= count; i++)); do printf 'w.7z.%03d\n' "$i"; done)
+  fi
+  listed=$(sed 's/ [^ ]*$//' "$TMP/wide/w.${opts#--}.parts.txt" 2>/dev/null) || true
+  if [ "$wide_status" -ne 0 ] || [ "$count" -le 100 ] || { [ "$opts" = --7z ] && [ "$count" -le 1000 ]; } \
+    || [ "$listed" != "$expected" ] || ! (cd "$TMP/wide" && shasum -a 256 -c "w.${opts#--}.parts.sha256" >/dev/null 2>&1) \
     || [ "$(wc -l < "$TMP/wide/w.${opts#--}.parts.sha256")" -ne "$count" ] \
     || ! echo "$wide_out" | grep -q "in $count parts"; then
     echo "❌ Wide split part test failed ($opts: status $wide_status, $count parts)"
-    echo "$wide_out" | grep -E 'Archive size|rror'
+    echo "$wide_out" | grep -E 'Archive size|rror|Output file'
     FAILED=1
   fi
-  # A set of one part (none numbered) over it, with --force, leaves none of the old parts
+  # A set of one part over it, with --force, leaves only that part (and the dated files)
   wide_status=0
-  (cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=100M --force -o "w.${opts#--}" </dev/null >/dev/null 2>&1) || wide_status=$?
-  left=$(cd "$TMP/wide" && ls | grep -c '^w\.\(z[0-9][0-9]*\|7z\.[0-9][0-9]*\)$') || true
-  if [ "$wide_status" -ne 0 ] || [ "$left" -gt 1 ] || [ -e "$TMP/wide/$first" ] || { [ "$opts" = --zip ] && [ -e "$TMP/wide/$after" ]; }; then
-    echo "❌ Wide split replace test failed ($opts: status $wide_status, $left numbered parts left)"
+  wide_out=$(cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=100M --force -o "w.${opts#--}" 2>&1 </dev/null) || wide_status=$?
+  left=$(cd "$TMP/wide" && ls | grep -vx 'in\.bin' | grep -v '\.parts\.txt$' | sort | tr '\n' ' ')
+  want=$(printf '%s\n' "$one" "$dated" "w.${opts#--}.20241210" | sort -u | tr '\n' ' ')
+  if [ "$wide_status" -ne 0 ] || [ "$left" != "$want" ] || ! echo "$wide_out" | grep -q "in 1 part$"; then
+    echo "❌ Wide split replace test failed ($opts: status $wide_status, left: $left)"
+    echo "$wide_out" | grep -E 'Archive size|rror|Overwriting'
     FAILED=1
   fi
 done
 rm -rf "$TMP/wide"
+
+# 11c3b. Test parts_total: the total and count of a parts list, n/a for a line without a size
+eval "$(sed -n '/^parts_total() {/,/^}/p' "$SCRIPT")"
+printf '' > "$TMP/parts-empty"
+while IFS='|' read -r list expected; do
+  if [ "$list" = EMPTY ]; then
+    got=$(parts_total "$TMP/parts-empty")
+  else
+    got=$(printf "$list" > "$TMP/parts-list" && parts_total "$TMP/parts-list")
+  fi
+  if [ "$got" != "$expected" ]; then
+    echo "❌ parts_total test failed ('$list': '$got', expected '$expected')"
+    FAILED=1
+  fi
+done <<'EOF'
+a.zip 1\nb.z01 2\n|3 2
+a b.zip 3\n|3 1
+a.zip 1\nb 123 ?\n|n/a 2
+EMPTY|n/a 0
+x.001 3000000000\ny.002 3000000000\n|6000000000 2
+EOF
+rm -f "$TMP/parts-empty" "$TMP/parts-list"
+# file_size gives a file's size in bytes, and ? (which parts_total takes for no size) when it
+# cannot read it
+eval "$(sed -n '/^file_size() {/,/^}/p' "$SCRIPT")"
+if [ "$(file_size "$TMP/random.bin")" != 200000 ] || [ "$(file_size "$TMP/no-such-part")" != "?" ]; then
+  echo "❌ file_size test failed ('$(file_size "$TMP/random.bin")', '$(file_size "$TMP/no-such-part")')"
+  FAILED=1
+fi
 
 # 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
 #      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the
