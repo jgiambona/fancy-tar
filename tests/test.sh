@@ -667,6 +667,7 @@ verify-7z|7z|--7z --verify|7z
 verify-7z-split|7z|--7z --verify --split-size=64K|7z
 hash|shasum|--hash|tar.gz
 hash-split|shasum|--hash --split-size=64K|tar.gz
+hash-split-7z|shasum|--7z --hash --split-size=64K|7z
 EOF
 rm -rf "$TMP/check"
 # The prompt needs a terminal: script gives it one, and passes it the answer. Input sent
