@@ -170,6 +170,14 @@ tar_part_globs() {
     shopt -u nullglob
 }
 
+# True when $1 is a tar part suffix GNU split uses past .yz: k z's, then a letter up to y,
+# then k + 1 more letters (zaaa, zzaaaa, ...)
+is_wide_tar_suffix() {
+    local zs="${1%%[!z]*}" LC_ALL=C
+    local rest="${1#"$zs"}"
+    [ ${#zs} -ge 1 ] && [ ${#rest} -eq $((${#zs} + 2)) ] && [[ "$rest" =~ ^[a-y][a-z]+$ ]]
+}
+
 # Print the parts of tar split $1 after the first, NUL-separated, in the order split wrote
 # them (the C locale sorts each glob by byte)
 tar_split_parts() {
@@ -1871,12 +1879,14 @@ existing_names() {
     # Only a split run writes parts (or replaces those of an earlier one, which left a parts
     # list); the tar part pattern would also match name.gz or name.xz
     [ -n "$split_size" ] || [ -e "$name.parts.txt" ] || return 0
-    while IFS= read -r -d '' f; do
-        echo "$f"
-    done < <(tar_split_parts "$name")
     shopt -s nullglob
-    for f in "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
+    for f in "$name".[a-z][a-z] "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
         echo "$f"
+    done
+    # Wider tar parts, of any width: those left by earlier runs need not follow one another
+    # (see tar_part_globs)
+    for f in "$name".z*; do
+        is_wide_tar_suffix "${f#"$name".}" && echo "$f"
     done
     shopt -u nullglob
 }

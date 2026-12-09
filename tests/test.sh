@@ -411,6 +411,23 @@ if [ ! -e "$TMP/wide/w.tar.gz.zzzaaaaa" ] || [ -z "$hint" ] \
 fi
 rm -rf "$TMP/wide"
 
+# A wider part left by an earlier run counts as an existing file even with no parts of the
+# widths before it: renamed around without a flag, removed with --force
+for flag in "" --force; do
+  rm -rf "$TMP/gap" && mkdir "$TMP/gap"
+  echo old > "$TMP/gap/a.tar.gz.zzaaaa"
+  gap_status=0
+  $SCRIPT "$TMP/sample.txt" --split-size=1K $flag -o "$TMP/gap/a.tar.gz" </dev/null >/dev/null 2>&1 || gap_status=$?
+  if [ "$gap_status" -ne 0 ] \
+    || { [ -z "$flag" ] && { [ ! -f "$TMP/gap/a_1.tar.gz" ] || [ "$(cat "$TMP/gap/a.tar.gz.zzaaaa")" != old ]; }; } \
+    || { [ -n "$flag" ] && { [ -e "$TMP/gap/a.tar.gz.zzaaaa" ] || [ ! -f "$TMP/gap/a.tar.gz" ]; }; }; then
+    echo "❌ Orphaned wider split part test failed (${flag:-no flag})"
+    ls "$TMP/gap"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/gap"
+
 # A tar split whose own name is combined_archive, however it is spelled, is joined into
 # another file, not over its first part
 rm -rf "$TMP/ca" && mkdir "$TMP/ca"
