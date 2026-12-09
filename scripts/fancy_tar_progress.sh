@@ -66,6 +66,11 @@ show_help() {
   echo "  fancy-tar --use=gzip -o archive.tar.gz files/"  # Force gzip instead of pigz"
   echo "  fancy-tar --manifest csvhash -o archive.tar.gz files/"  # Generate CSV with SHA256 hashes"
   echo ""
+  echo "Exit status: 0 on success; 1 when the archive was written but tar reported a problem"
+  echo "      with the files (some may be incomplete or missing in it); 2 on any failure, when"
+  echo "      nothing is written to the output names (a device or pipe output may have received"
+  echo "      part of the archive). An interrupted run exits 128 plus the signal number."
+  echo ""
   echo "Note: When using --split-size, the archive will be split into multiple parts"
   echo "      with the specified size. For example, with --split-size=100M, a 500MB"
   echo "      archive would be split into 5 parts of 100MB each."
@@ -94,43 +99,38 @@ show_command() {
     fi
 }
 
-# Helper function to verify archive
+# Print the test verify_archive runs on what was built (not on the output's name): zip, 7z,
+# gzip, bzip2, xz or tar; nothing for a compressor it has no test for
+verify_kind() {
+    if [ "$use_zip" = true ]; then
+        echo zip
+    elif [ "$use_7z" = true ]; then
+        echo 7z
+    else
+        case "$compression_tool" in
+            "") echo tar ;;
+            gzip|pigz) echo gzip ;;
+            bzip2|pbzip2|lbzip2) echo bzip2 ;;
+            xz|pxz) echo xz ;;
+        esac
+    fi
+}
+
+# Test archive $1 with the test verify_kind names ($2)
 verify_archive() {
-  local archive="$1"
+  local archive="$1" kind="$2"
   echo "🔍 Verifying archive..."
-
-  if [[ "$archive" == *.zip ]]; then
-    if ! unzip -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed"
-      return 1
-    fi
-  elif [[ "$archive" == *.7z ]]; then
-    if ! 7z t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed"
-      return 1
-    fi
-  elif [[ "$archive" == *.tar.bz2 || "$archive" == *.tbz2 || "$archive" == *.bz2 ]]; then
-    if ! bzip2 -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (bzip2)"
-      return 1
-    fi
-  elif [[ "$archive" == *.tar.xz || "$archive" == *.txz || "$archive" == *.xz ]]; then
-    if ! xz -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (xz)"
-      return 1
-    fi
-  elif [[ "$archive" == *.tar ]]; then
-    if ! tar -tf "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (tar)"
-      return 1
-    fi
-  else
-    if ! gzip -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (gzip)"
-      return 1
-    fi
-  fi
-
+  case "$kind" in
+    zip) unzip -t "$archive" ;;
+    7z) 7z t "$archive" ;;
+    gzip) gzip -t "$archive" ;;
+    bzip2) bzip2 -t "$archive" ;;
+    xz) xz -t "$archive" ;;
+    *) tar -tf "$archive" ;;
+  esac >/dev/null 2>&1 || {
+    echo "❌ Archive verification failed ($kind)"
+    return 1
+  }
   echo "✅ Archive verified successfully"
   return 0
 }
@@ -236,6 +236,30 @@ split_open_command() {
     esac
 }
 
+# Turn the exit statuses of a tar pipeline (as PIPESTATUS lists them, tar's first) into
+# one: 0 when every command succeeded; 3 when GNU tar warned (exit 1: a file changed,
+# shrank or went away while it was read) and the rest succeeded, so the archive was
+# written but may hold some files incomplete or not at all; otherwise 1, naming the
+# command that failed. $1 names the commands, separated by spaces. Any other tar's
+# non-zero exit, and a failed compressor, pv or split, is a failure.
+pipeline_status() {
+    local names=($1) tar_status=$2 i=1 s
+    shift 2
+    for s in "$@"; do
+        if [ "$s" -ne 0 ]; then
+            echo "Error: ${names[$i]:-a command after tar} exited with status $s." >&2
+            return 1
+        fi
+        i=$((i + 1))
+    done
+    case "$tar_status" in
+        0) return 0 ;;
+        1) tar --version 2>/dev/null | grep -q 'GNU tar' && return 3 ;;
+    esac
+    echo "Error: tar exited with status $tar_status." >&2
+    return 1
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -285,7 +309,7 @@ create_split_archive() {
     }
     trap cleanup_split_parts ERR
 
-    local split_success=false
+    local split_success=false pipe_status=0
     if [[ "$output" == *.zip ]]; then
         show_command "Creating split ZIP archive" zip -s "$split_size" "$output" "${input_files[@]}"
         if zip -s "$split_size" "$output" "${input_files[@]}"; then
@@ -307,17 +331,18 @@ create_split_archive() {
         fi
         if [ -n "$compression_cmd" ]; then
             show_command "Creating split tar archive with compression" tar -cf - "${input_files[@]}" "|" $compression_cmd "|" split -b "$split_size" - "$output."
-            if tar -cf - "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."; then
-                split_success=true
-            fi
+            ( tar -cf - "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."
+              pipeline_status "tar ${compression_cmd%% *} split" "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         else
             show_command "Creating split tar archive without compression" tar -cf - "${input_files[@]}" "|" split -b "$split_size" - "$output."
-            if tar -cf - "${input_files[@]}" | split -b "$split_size" - "$output."; then
-                split_success=true
-            fi
+            ( tar -cf - "${input_files[@]}" | split -b "$split_size" - "$output."
+              pipeline_status "tar split" "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         fi
-        if [ -f "${output}.aa" ]; then
-            mv "${output}.aa" "$output"
+        case "$pipe_status" in
+            0|3) split_success=true ;;
+        esac
+        if [ -f "${output}.aa" ] && ! mv "${output}.aa" "$output"; then
+            split_success=false
         fi
     fi
 
@@ -330,7 +355,11 @@ create_split_archive() {
     trap - ERR
 
     # List all split parts
-    echo "✅ Split archive created successfully. Parts:"
+    if [ "$pipe_status" -eq 3 ]; then
+        echo "⚠️  Split archive created, but tar reported a problem with the files (see above). Parts:"
+    else
+        echo "✅ Split archive created successfully. Parts:"
+    fi
     local parts=( )
     shopt -s nullglob
     # Add main file
@@ -374,7 +403,10 @@ create_split_archive() {
         parts_hash_file="${output}.parts.sha256"
         : > "$parts_hash_file"
         for f in "${parts[@]}"; do
-            sha256_line "$f" >> "$parts_hash_file"
+            if ! sha256_line "$f" >> "$parts_hash_file"; then
+                echo "❌ Could not hash $(shown "$f")."
+                return 4
+            fi
         done
         echo "⚠️  SHA256 hashes for split parts saved to: $(shown "$parts_hash_file")"
         if [[ "$output" == *.7z || "$output" == *.zip ]]; then
@@ -422,11 +454,13 @@ create_split_archive() {
                 echo "✅ 7z split archive verified successfully."
             else
                 echo "❌ 7z split archive verification failed."
+                return 4
             fi
         fi
     fi
 
-    return 0
+    # 0, or 3 when tar warned, as pipeline_status describes (4: a check of the parts failed)
+    return "$pipe_status"
 }
 
 # Version and help flags (exit early)
@@ -716,7 +750,7 @@ while [[ $# -gt 0 ]]; do
             compression_level="${1#*=}"
             if ! [[ "$compression_level" =~ ^[0-9]+$ ]] || [ "$compression_level" -gt 9 ]; then
                 echo "Error: Invalid compression level. Must be a number between 0 and 9."
-                exit 1
+                exit 2
             fi
             shift
             ;;
@@ -748,7 +782,7 @@ while [[ $# -gt 0 ]]; do
             encrypt_method="${1#*=}"
             if [[ "$encrypt_method" != "gpg" && "$encrypt_method" != "openssl" ]]; then
                 echo "Error: Invalid encryption method. Must be 'gpg' or 'openssl'."
-                exit 1
+                exit 2
             fi
             shift
             ;;
@@ -763,7 +797,7 @@ while [[ $# -gt 0 ]]; do
         --password)
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: --password requires a value"
-                exit 1
+                exit 2
             fi
             password="$2"
             shift 2
@@ -771,7 +805,7 @@ while [[ $# -gt 0 ]]; do
         --key-file)
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: --key-file requires a file path"
-                exit 1
+                exit 2
             fi
             key_file="$2"
             shift 2
@@ -803,7 +837,7 @@ while [[ $# -gt 0 ]]; do
         --recipient)
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: --recipient requires a value"
-                exit 1
+                exit 2
             fi
             recipients+=("$2")
             shift 2
@@ -815,7 +849,7 @@ while [[ $# -gt 0 ]]; do
                   "$force_compression_tool" != "lbzip2" && "$force_compression_tool" != "xz" && \
                   "$force_compression_tool" != "pxz" ]]; then
                 echo "Error: Invalid compression tool. Must be one of: gzip, pigz, bzip2, pbzip2, lbzip2, xz, pxz"
-                exit 1
+                exit 2
             fi
             shift
             ;;
@@ -845,7 +879,7 @@ while [[ $# -gt 0 ]]; do
         --exclude)
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: --exclude requires a pattern"
-                exit 1
+                exit 2
             fi
             exclude_patterns+=("$2")
             shift 2
@@ -857,7 +891,7 @@ while [[ $# -gt 0 ]]; do
         --include)
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: --include requires a pattern"
-                exit 1
+                exit 2
             fi
             include_patterns+=("$2")
             shift 2
@@ -869,7 +903,7 @@ while [[ $# -gt 0 ]]; do
         --files-from)
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: --files-from requires a file path"
-                exit 1
+                exit 2
             fi
             files_from="$2"
             shift 2
@@ -880,7 +914,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         -*)
             echo "Error: Unknown option $1"
-            exit 1
+            exit 2
             ;;
         *)
             # Always add to input files
@@ -896,7 +930,7 @@ if [ -n "$DEBUG" ]; then
     debug_tmp="${TMPDIR:-/tmp}"
     if ! debug_dir=$(mktemp -d "${debug_tmp%/}/fancy-tar-debug.XXXXXX"); then
         echo "Error: Cannot create a directory for the debug logs."
-        exit 1
+        exit 2
     fi
     echo "Debug logs: $debug_dir"
 fi
@@ -915,7 +949,7 @@ if [ -n "$force_compression_tool" ]; then
     if ! command -v "$force_compression_tool" >/dev/null 2>&1; then
         echo "Error: Requested compression tool '$force_compression_tool' is not available."
         echo "       Please install it or use a different compression tool."
-        exit 1
+        exit 2
     fi
     compression_tool="$force_compression_tool"
 elif [ "$gzip" = true ]; then
@@ -1018,13 +1052,13 @@ refuse_status_output() {
     case "$output" in
         /dev/stdout|/dev/stderr|/dev/fd/1|/dev/fd/2|/proc/self/fd/1|/proc/self/fd/2)
             echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
-            exit 1
+            exit 2
             ;;
     esac
     # Catch other spellings of the same thing; /dev/null is fine even when stdout goes there too
     if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ]; } && [ ! "$output" -ef /dev/null ]; then
         echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
-        exit 1
+        exit 2
     fi
 }
 
@@ -1087,7 +1121,7 @@ if [ "$output_is_stream" = true ]; then
     if [ ${#stream_conflicts[@]} -gt 0 ]; then
         echo "Error: Output '$output' is a device or pipe, not a regular file."
         echo "       It cannot be used with: ${stream_conflicts[*]}"
-        exit 1
+        exit 2
     fi
 fi
 
@@ -1506,20 +1540,24 @@ create_archive() {
     start_time=$(date +%s.%N)
     
     if [ "$have_pv" = true ]; then
-        # Use pv for progress monitoring
+        # Use pv for progress monitoring. tar writes to the pipe (-f -), not to $TAPE or
+        # its built-in default device.
+        local pipe_args=(-c -f - "${tar_args[@]:1}")
         if [ -n "$compression_tool" ]; then
-            show_command "Creating tar archive with compression and progress" "tar" "${tar_args[@]}" "|" pv -s "$total_size" "|" "$compression_tool" ">" "$output"
+            show_command "Creating tar archive with compression and progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" "|" "$compression_tool" ">" "$output"
             if [ -n "$DEBUG" ]; then
-                echo "Debug: executing: tar ${tar_args[*]} | pv -s $total_size | $compression_tool > $output" >&2
+                echo "Debug: executing: tar ${pipe_args[*]} | pv -s $total_size | $compression_tool > $output" >&2
             fi
-            tar "${tar_args[@]}" | pv -s "$total_size" | "$compression_tool" > "$output" &
+            ( tar "${pipe_args[@]}" | pv -s "$total_size" | "$compression_tool" > "$output"
+              pipeline_status "tar pv $compression_tool" "${PIPESTATUS[@]}" ) &
         else
             # No compression
-            show_command "Creating tar archive with progress" "tar" "${tar_args[@]}" "|" pv -s "$total_size" ">" "$output"
+            show_command "Creating tar archive with progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" ">" "$output"
             if [ -n "$DEBUG" ]; then
-                echo "Debug: executing: tar ${tar_args[*]} | pv -s $total_size > $output" >&2
+                echo "Debug: executing: tar ${pipe_args[*]} | pv -s $total_size > $output" >&2
             fi
-            tar "${tar_args[@]}" | pv -s "$total_size" > "$output" &
+            ( tar "${pipe_args[@]}" | pv -s "$total_size" > "$output"
+              pipeline_status "tar pv" "${PIPESTATUS[@]}" ) &
         fi
         archive_pid=$!
     else
@@ -1545,7 +1583,7 @@ create_archive() {
         if [ -n "$DEBUG" ]; then
             echo "Debug: executing: tar ${tar_args[*]}" >&2
         fi
-        tar "${tar_args[@]}" &
+        ( tar "${tar_args[@]}"; pipeline_status tar $? ) &
         archive_pid=$!
     fi
     
@@ -1553,10 +1591,9 @@ create_archive() {
     wait $archive_pid
     archive_status=$?
     
-    if [ "${archive_status:-1}" -eq 0 ]; then
-        # Get final archive size
-        local output_size=$(ls -l "$output" 2>/dev/null | awk '{print $5}')
-        return 0
+    # 3: tar warned, as pipeline_status describes
+    if [ "${archive_status:-1}" -eq 0 ] || [ "$archive_status" -eq 3 ]; then
+        return "$archive_status"
     else
         echo "Failed to create archive"
         return 1
@@ -1566,13 +1603,13 @@ create_archive() {
 # Check if input files exist
 if [ ${#input_files[@]} -eq 0 ]; then
     echo "Error: No input files specified."
-    exit 1
+    exit 2
 fi
 
 for file in "${input_files[@]}"; do
     if [ ! -e "$file" ]; then
         echo "Error: Input file or directory '$file' does not exist."
-        exit 1
+        exit 2
     fi
 done
 
@@ -1580,13 +1617,13 @@ done
 filter_files "${input_files[@]}"
 if [ $? -ne 0 ]; then
     echo "Error: File filtering failed"
-    exit 1
+    exit 2
 fi
 
 # Use filtered files for all operations
 if [ ${#FILTERED_FILES[@]} -eq 0 ]; then
     echo "Error: No files match the specified patterns."
-    exit 1
+    exit 2
 fi
 
 # Calculate total size and file count using filtered files
@@ -1622,7 +1659,7 @@ fi
 
 if [ $file_count -eq 0 ]; then
     echo "Error: No files found in input directory."
-    exit 1
+    exit 2
 fi
 
 # Convert total size to human readable format for display with higher precision
@@ -1718,17 +1755,17 @@ read_key_file() {
     local file="$1"
     if [ ! -f "$file" ]; then
         echo "Error: Key file '$file' does not exist"
-        exit 1
+        exit 2
     fi
     if [ ! -r "$file" ]; then
         echo "Error: Key file '$file' is not readable"
-        exit 1
+        exit 2
     fi
     # Read the first line and strip whitespace
     password=$(head -n 1 "$file" | tr -d '\r\n\t ')
     if [ -z "$password" ]; then
         echo "Error: Key file '$file' is empty or contains only whitespace"
-        exit 1
+        exit 2
     fi
     echo "🔑 Using password from key file: $file"
 }
@@ -1747,7 +1784,7 @@ if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "opens
 fi
 if [ -n "$(password_problem "$password" "$password_limited")" ]; then
     password_problem "$password" "$password_limited"
-    exit 1
+    exit 2
 fi
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
@@ -1767,7 +1804,7 @@ if [ ${#no_terminal[@]} -eq 0 ] && { have_password || [ "$encrypt_method" = "7z"
     && { [ "$use_7z" = true ] || [ "$use_zip" = true ]; } \
     && command -v 7z >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
     echo "Error: Passing a password to 7z needs setsid or perl, and neither was found."
-    exit 1
+    exit 2
 fi
 detached_pid=""
 password_via_7z=false
@@ -1936,7 +1973,7 @@ if [ ${#found_parts[@]} -gt 0 ]; then
                 ;;
             c|cancel)
                 echo "Operation cancelled."
-                exit 0
+                exit 2
                 ;;
             *)
                 output=$(get_next_filename "$output")
@@ -1965,7 +2002,7 @@ if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
         echo "Error: Cannot create a working directory in '$stage_parent'."
-        exit 1
+        exit 2
     fi
     # Replaced by cleanup_on_exit below; removes it if the run stops before then
     trap '[ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
@@ -2212,7 +2249,8 @@ publish_staged() {
     # Everything is in place: from here on, an interrupt or a failure keeps it
     publishing=false
     keep_stage=false
-    rm -rf "$stage"
+    rm -rf "$stage" || echo "⚠️  Could not remove the staging directory '$stage'."
+    return 0
 }
 
 # Show tree view if requested
@@ -2322,6 +2360,8 @@ if [ -n "$split_size" ]; then
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
     archive_pid=$!
     wait $archive_pid
+    archive_status=$?
+    archive_pid=""
     cat "$split_output_file"
     rm -f "$split_output_file"
 elif [ "$use_7z" = true ]; then
@@ -2394,6 +2434,21 @@ if [ -n "$archive_pid" ]; then
     archive_status=$?
 fi
 detached_pid=""
+# A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.
+# zip and 7z have their own exit codes, so this is for archives tar built: a split archive
+# is built by tar unless its name ends in .zip or .7z.
+if [ -n "$split_size" ]; then
+    case "$output" in *.zip|*.7z) tar_built=false ;; *) tar_built=true ;; esac
+elif [ "$use_7z" = true ] || [ "$use_zip" = true ]; then
+    tar_built=false
+else
+    tar_built=true
+fi
+tar_warned=false
+if [ "$tar_built" = true ] && [ "${archive_status:-1}" -eq 3 ]; then
+    tar_warned=true
+    archive_status=0
+fi
 if [ "$password_via_7z" = true ] && [ "${archive_status:-1}" -eq 0 ] \
     && ! refuse_if_empty_password "$output"; then
     archive_status=1
@@ -2401,6 +2456,33 @@ fi
 
 # Clean up progress monitoring
 cleanup_progress
+
+# Stop after a check of the staged archive fails: the staging directory is removed on exit,
+# so nothing is written to the output names
+fail_before_publish() {
+    echo "❌ $1; nothing was written to $(shown "$output")."
+    exit 2
+}
+
+# Verify the staged archive with the test for what was built. A zip with a password is tested
+# by 7z, which takes the password on stdin (unzip only takes it on its command line).
+verify_with_kind() {
+    local kind
+    kind=$(verify_kind)
+    if [ "$kind" = zip ] && have_password; then
+        if ! command -v 7z >/dev/null 2>&1; then
+            echo "⚠️  Verification skipped: a zip with a password is tested with 7z, which is not installed."
+            return 0
+        fi
+        show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
+        wait_untied 7z t "$output" < <(feed_password) || fail_before_publish "Archive verification failed"
+    elif [ -z "$kind" ]; then
+        echo "⚠️  Verification skipped: no test for archives compressed with $compression_tool."
+    else
+        show_command "Verifying archive" verify_archive "$output" "$kind"
+        verify_archive "$output" "$kind" || fail_before_publish "Archive verification failed"
+    fi
+}
 
 # Move manifest generation to after archive creation but before encryption
 if [ "${archive_status:-1}" -eq 0 ]; then
@@ -2434,8 +2516,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 echo "   and then run: $(tar_test_command "$output" "$(join_target "$output")")"
             fi
         else
-            show_command "Verifying archive" verify_archive "$output"
-            verify_archive "$output"
+            verify_with_kind
         fi
     fi
 
@@ -2470,7 +2551,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 # shellcheck disable=SC2068
                 if ! eval gpg ${gpg_args[@]}; then
                     echo "Error: Failed to encrypt with GPG public key(s)"
-                    exit 1
+                    exit 2
                 fi
                 # Remove original file
                 rm "$original_output"
@@ -2491,7 +2572,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 show_command "Encrypting with GPG symmetric (passphrase on stdin)" gpg "${gpg_sym_args[@]}"
                 if ! feed_password | gpg "${gpg_sym_args[@]}"; then
                     echo "Error: Failed to encrypt with GPG"
-                    exit 1
+                    exit 2
                 fi
                 # Remove original file
                 rm "$original_output"
@@ -2506,7 +2587,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             show_command "Encrypting with OpenSSL (password on stdin)" openssl "${openssl_args[@]}"
             if ! feed_password | openssl "${openssl_args[@]}"; then
                 echo "Error: Failed to encrypt with OpenSSL"
-                exit 1
+                exit 2
             fi
             mv "${output}.enc" "$output"
         fi
@@ -2519,17 +2600,20 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         if have_password; then
             # 7z asks for the password when it reaches encrypted data, and reads it from stdin
             show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
-            wait_untied 7z t "$output" < <(feed_password)
+            wait_untied 7z t "$output" < <(feed_password) \
+                || fail_before_publish "Archive verification failed"
         else
-            show_command "Verifying 7z archive" verify_archive "$output"
-            verify_archive "$output"
+            verify_with_kind
         fi
     fi
 
-    # Generate hash if requested
-    if [ "$hash_output" = true ]; then
+    # Generate hash if requested. A split 7z set has no file at the output name (its parts
+    # are .001, .002, ...); create_split_archive hashed each part.
+    if [ "$hash_output" = true ] && [ -n "$split_size" ] && [[ "$output" == *.7z ]]; then
+        :
+    elif [ "$hash_output" = true ]; then
         show_command "Generating SHA256 hash" shasum -a 256 "$(shown "$output")" ">" "$(shown "$output").sha256"
-        sha256_line "$output" > "$output.sha256"
+        sha256_line "$output" > "$output.sha256" || fail_before_publish "Could not hash the archive"
         echo "🔒 SHA256 hash saved to: $(shown "$output").sha256"
     fi
 
@@ -2541,7 +2625,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         if ! publish_staged; then
             publishing=false
             echo "❌ Nothing was moved into place; the files are in '$stage'."
-            exit 1
+            exit 2
         fi
         output=$(shown "$output")
         stage=""
@@ -2567,15 +2651,25 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         echo "Debug: Raw elapsed: $elapsed" >&2
     fi
 
-    echo "✅ Archive created successfully: $output"
+    if [ "$tar_warned" = true ]; then
+        echo "⚠️  Archive created, but tar reported a problem with the files (see above): $output"
+        echo "   Files that changed while tar read them may be incomplete in it (a file that shrank"
+        echo "   is padded with zeros), or missing. Run again once they are stable."
+    else
+        echo "✅ Archive created successfully: $output"
+    fi
     echo "📏 Archive size: $archive_size_human"
     printf "⏱️  Total time elapsed: %dm %.1fs\n" "$minutes" "$seconds_fmt"
 
     # Show desktop notification
+    notice="Archive created: $output"
+    [ "$tar_warned" = true ] && notice="Archive created, but tar reported a problem: $output"
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send "📦 fancy-tar" "Archive created: $output"
+        notify-send "📦 fancy-tar" "$notice"
     elif command -v osascript >/dev/null 2>&1; then
-        osascript -e "display notification \"Archive created: $output\" with title \"📦 fancy-tar\""
+        # The text is an argument, never part of the AppleScript source
+        osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "📦 fancy-tar"' \
+            -e 'end run' "$notice"
     fi
 
     # Open the output folder if requested (a stream target has no folder worth opening)
@@ -2604,15 +2698,21 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         else
             echo "$output"
         fi
-        exit 0
     fi
 
+    # Exit 1: tar warned, though the archive is kept (exit 2 is a failure, with nothing kept)
+    [ "$tar_warned" = true ] && exit 1
     exit 0
 else
-    echo "❌ Compression failed."
-    if [ "$output_is_stream" != true ]; then
+    if [ "$output_is_stream" = true ]; then
+        echo "❌ Archive creation failed."
+    elif [ -n "$split_size" ] && [ "$archive_status" -eq 4 ]; then
+        # create_split_archive's check of the parts failed (see its message above)
+        echo "❌ The split archive failed its check; nothing was written to $(shown "$output")."
+    else
+        echo "❌ Archive creation failed; nothing was written to $(shown "$output")."
         rm -f "$output"
     fi
-    exit 1
+    exit 2
 fi
 

@@ -90,7 +90,7 @@ done
 while IFS='|' read -r opts expected; do
   devnull_status=0
   devnull_out=$($SCRIPT "$TMP/sample.txt" -o /dev/null $opts 2>&1 </dev/null) || devnull_status=$?
-  if [ "$devnull_status" -eq 0 ] || ! echo "$devnull_out" | grep -q -- "cannot be used with: $expected"; then
+  if [ "$devnull_status" -ne 2 ] || ! echo "$devnull_out" | grep -q -- "cannot be used with: $expected"; then
     echo "❌ Device output option conflict test failed ($opts)"
     echo "$devnull_out"
     FAILED=1
@@ -145,7 +145,7 @@ fi
 # 9. Test stdout is refused as an output (status messages would corrupt the archive)
 stdout_status=0
 stdout_out=$($SCRIPT "$TMP/sample.txt" -o /dev/stdout 2>&1 </dev/null) || stdout_status=$?
-if [ "$stdout_status" -eq 0 ] || ! echo "$stdout_out" | grep -q "Cannot write the archive to '/dev/stdout'"; then
+if [ "$stdout_status" -ne 2 ] || ! echo "$stdout_out" | grep -q "Cannot write the archive to '/dev/stdout'"; then
   echo "❌ Stdout output test failed"
   FAILED=1
 fi
@@ -441,6 +441,290 @@ if [ -z "$hint" ] || ! (cd "$TMP/ca" && bash -c "$hint" && tar -xOf combined_arc
 fi
 rm -rf "$TMP/ca"
 
+# 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
+#      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the
+#      archive and exits 1. A tar shim runs the real tar, then exits as told and names itself
+#      GNU tar or not; gzip, pigz, split, zip and mv shims fail when told to. pv is replaced
+#      by cat (or fails) for the pv path, or hidden for the path where tar compresses, and
+#      --split-size takes the split path.
+shim_tar_dir="$PWD/$TMP/shims-tar"
+mkdir -p "$shim_tar_dir/bin" "$shim_tar_dir/pv"
+cat > "$shim_tar_dir/bin/tar" <<EOF
+#!/bin/bash
+if [ "\$1" = --version ]; then
+  [ "\$TAR_FLAVOUR" = gnu ] && echo "tar (GNU tar) 1.35" || echo "bsdtar 3.7.2"
+  exit 0
+fi
+$(printf '%q' "$(command -v tar)") "\$@" || exit
+exit "\${TAR_EXIT:-0}"
+EOF
+# The script uses pigz for .gz when it is installed. A failing tool reads its input first,
+# so the command before it is not stopped by a closed pipe.
+for tool in gzip pigz split; do
+  command -v "$tool" >/dev/null 2>&1 || continue
+  cat > "$shim_tar_dir/bin/$tool" <<EOF
+#!/bin/bash
+case "\$FAIL_TOOL" in *$tool*) cat >/dev/null; exit 1 ;; esac
+exec $(printf '%q' "$(command -v "$tool")") "\$@"
+EOF
+done
+if command -v zip >/dev/null 2>&1; then
+  printf '#!/bin/bash\n%q "$@" || exit\nexit "${ZIP_EXIT:-0}"\n' "$(command -v zip)" > "$shim_tar_dir/bin/zip"
+fi
+# mv fails to move the first split part into place when told to
+printf '#!/bin/bash\n[ -n "$MV_FAIL_AA" ] && [[ "$1" == *.aa ]] && exit 1\nexec %q "$@"\n' "$(command -v mv)" > "$shim_tar_dir/bin/mv"
+printf '#!/bin/bash\ncat\n[ -n "$PV_FAIL" ] && exit 1\nexit 0\n' > "$shim_tar_dir/pv/pv"
+chmod +x "$shim_tar_dir"/bin/* "$shim_tar_dir/pv/pv"
+# Without pv, tar is given -f after the file list, which only GNU tar accepts (issue #15)
+tar --version 2>/dev/null | grep -q 'GNU tar' && plain_ok=true || plain_ok=false
+plain_path="$shim_tar_dir/bin:$(path_without pv)"
+# Print the archive's one file (random.bin) to stdout: the parts joined when split, and
+# decompressed when the name ends in .gz. Run it with pipefail, so a damaged archive fails.
+archive_content() {
+  if [ "$2" = split ]; then cat "$1" "$1".[a-z][a-z]; else cat "$1"; fi |
+    case "$1" in *.gz) gzip -dc ;; *) cat ;; esac | tar -xOf -
+}
+# name|env|mode|archive extension|extra option|expect: keep (status 1, the archive kept
+# whole) or fail (status 2, nothing kept)|on failure, the command the message blames
+while IFS='|' read -r case_name case_env mode ext opt expect blame; do
+  [ -z "$case_name" ] && continue
+  [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
+  case_path="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH"
+  [ "$mode" = plain ] && case_path="$plain_path"
+  out="$TMP/pipe-$case_name.$ext"
+  extra=()
+  [ "$mode" = split ] && extra=(--split-size=1K)
+  [ -n "$opt" ] && extra+=("$opt")
+  case_status=0
+  case_out=$(env PATH="$case_path" $case_env $SCRIPT "$TMP/random.bin" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
+  ok=true
+  if [ "$expect" = keep ]; then
+    [ "$case_status" -eq 1 ] || ok=false
+    echo "$case_out" | grep -q "tar reported a problem" || ok=false
+    echo "$case_out" | grep -q "created successfully" && ok=false
+    (set -o pipefail; archive_content "$out" "$mode" 2>/dev/null | cmp -s - "$TMP/random.bin") || ok=false
+  else
+    [ "$case_status" -eq 2 ] || ok=false
+    echo "$case_out" | grep -q "Archive creation failed" || ok=false
+    [ -z "$blame" ] || echo "$case_out" | grep -Eq "^Error: ($blame) exited with status" || ok=false
+    [ -z "$(ls -A "$TMP" | grep -F "pipe-$case_name")" ] || ok=false
+  fi
+  if [ "$ok" = false ]; then
+    echo "❌ tar pipeline status test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+done <<'EOF'
+gnu-warn-pv|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|tar.gz||keep
+gnu-warn-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|tar|-n|keep
+gnu-warn-plain|TAR_FLAVOUR=gnu TAR_EXIT=1|plain|tar.gz||keep
+gnu-warn-split|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar.gz||keep
+gnu-warn-split-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar||keep
+gnu-warn-split-zip-option|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar|--zip|keep
+gnu-fatal-pv|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar.gz||fail|tar
+gnu-fatal-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar|-n|fail|tar
+gnu-fatal-plain|TAR_FLAVOUR=gnu TAR_EXIT=2|plain|tar.gz||fail|tar
+gnu-fatal-split|TAR_FLAVOUR=gnu TAR_EXIT=2|split|tar.gz||fail|tar
+gnu-fatal-split-raw|TAR_FLAVOUR=gnu TAR_EXIT=2|split|tar||fail|tar
+bsd-error-pv|TAR_FLAVOUR=bsd TAR_EXIT=1|pv|tar.gz||fail|tar
+bsd-error-plain|TAR_FLAVOUR=bsd TAR_EXIT=1|plain|tar.gz||fail|tar
+bsd-error-split|TAR_FLAVOUR=bsd TAR_EXIT=1|split|tar.gz||fail|tar
+gzip-fail-pv|FAIL_TOOL=gzip,pigz|pv|tar.gz||fail|gzip|pigz
+gzip-fail-plain|FAIL_TOOL=gzip,pigz|plain|tar.gz||fail|tar
+gzip-fail-split|FAIL_TOOL=gzip,pigz|split|tar.gz||fail|gzip|pigz
+warn-and-gzip-fail-pv|TAR_FLAVOUR=gnu TAR_EXIT=1 FAIL_TOOL=gzip,pigz|pv|tar.gz||fail|gzip|pigz
+pv-fail|PV_FAIL=1|pv|tar.gz||fail|pv
+split-fail|FAIL_TOOL=split|split|tar||fail|split
+split-rename-fail|MV_FAIL_AA=1|split|tar||fail
+EOF
+# With --print-filename a warned run prints the names it kept and exits 1; a failed one
+# prints no name on a line of its own and exits 2
+for mode in pv split; do
+  extra=()
+  [ "$mode" = split ] && extra=(--split-size=64K)
+  for tar_exit in 1 2; do
+    out="$PWD/$TMP/pipe-pf-$mode-$tar_exit.tar.gz"
+    case_status=0
+    case_out=$(env PATH="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH" TAR_FLAVOUR=gnu TAR_EXIT=$tar_exit $SCRIPT "$TMP/random.bin" "${extra[@]}" --print-filename -o "$out" 2>/dev/null </dev/null) || case_status=$?
+    if [ "$tar_exit" -eq 1 ]; then
+      [ "$case_status" -eq 1 ] && echo "$case_out" | grep -qxF "$out" && [ -f "$out" ]
+    else
+      [ "$case_status" -eq 2 ] && ! echo "$case_out" | grep -qxF "$out" && [ ! -e "$out" ]
+    fi || {
+      echo "❌ --print-filename tar status test failed ($mode, tar exit $tar_exit: status $case_status)"
+      echo "$case_out" | tail -5
+      FAILED=1
+    }
+  done
+done
+# tar writes the archive to the pipe, wherever TAPE points
+case_status=0
+case_out=$(env PATH="$shim_tar_dir/pv:$PATH" TAPE="$PWD/$TMP/pipe-tape-device" $SCRIPT "$TMP/random.bin" -o "$TMP/pipe-tape.tar.gz" 2>&1 </dev/null) || case_status=$?
+if [ "$case_status" -ne 0 ] || ! (set -o pipefail; archive_content "$TMP/pipe-tape.tar.gz" pv 2>/dev/null | cmp -s - "$TMP/random.bin"); then
+  echo "❌ TAPE test failed (status $case_status)"
+  echo "$case_out" | tail -5
+  FAILED=1
+fi
+rm -f "$TMP/pipe-tape-device"
+# Once everything is in place, a staging directory that cannot be removed is reported, but
+# the run still succeeds: an rm shim fails to remove it
+mkdir -p "$TMP/cleanup" "$shim_tar_dir/rm"
+printf '#!/bin/bash\nfor a; do case "$a" in */.fancy-tar.*) [ "$1" = -rf ] && exit 1 ;; esac; done\nexec %q "$@"\n' "$(command -v rm)" > "$shim_tar_dir/rm/rm"
+chmod +x "$shim_tar_dir/rm/rm"
+case_status=0
+case_out=$(env PATH="$shim_tar_dir/rm:$PATH" $SCRIPT "$TMP/random.bin" --hash -o "$TMP/cleanup/c.tar.gz" 2>&1 </dev/null) || case_status=$?
+if [ "$case_status" -ne 0 ] || ! echo "$case_out" | grep -q "Could not remove the staging directory" \
+  || ! (set -o pipefail; archive_content "$TMP/cleanup/c.tar.gz" pv 2>/dev/null | cmp -s - "$TMP/random.bin"); then
+  echo "❌ Staging cleanup failure test failed (status $case_status)"
+  echo "$case_out" | tail -5
+  FAILED=1
+fi
+rm -rf "$TMP/cleanup"
+# An exit status of 3 from zip is a failure, not a tar warning
+if command -v zip >/dev/null 2>&1; then
+  case_status=0
+  case_out=$(env PATH="$shim_tar_dir/bin:$PATH" ZIP_EXIT=3 $SCRIPT "$TMP/random.bin" --zip -o "$TMP/pipe-zip3.zip" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 2 ] || [ -e "$TMP/pipe-zip3.zip" ] || echo "$case_out" | grep -q "tar reported"; then
+    echo "❌ zip exit status test failed (status $case_status)"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+fi
+# An unreadable input, with the real tar (root reads it anyway)
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/unreadable"
+  echo secret > "$TMP/unreadable/locked.txt"
+  echo open > "$TMP/unreadable/open.txt"
+  chmod 000 "$TMP/unreadable/locked.txt"
+  for mode in pv plain split; do
+    [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
+    case_path="$shim_tar_dir/pv:$PATH"
+    [ "$mode" = plain ] && case_path="$(path_without pv)"
+    extra=()
+    [ "$mode" = split ] && extra=(--split-size=1K)
+    out="$TMP/pipe-unreadable-$mode.tar.gz"
+    case_status=0
+    case_out=$(PATH="$case_path" $SCRIPT "$TMP/unreadable" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
+    if [ "$case_status" -ne 2 ] || [ -n "$(ls -A "$TMP" | grep -F "pipe-unreadable-$mode")" ]; then
+      echo "❌ Unreadable input test failed ($mode: status $case_status)"
+      echo "$case_out" | tail -5
+      FAILED=1
+    fi
+  done
+  chmod 600 "$TMP/unreadable/locked.txt"
+else
+  echo "ℹ️  Skipped unreadable input test (root reads every file)"
+fi
+[ "$plain_ok" = false ] && echo "ℹ️  Skipped tar status tests without pv (tar is not GNU tar, see issue #15)"
+
+# 11e. Test the desktop notification gets the archive name as an argument, never inside
+#      the AppleScript it runs. An osascript shim records its arguments; notify-send is hidden.
+note_dir="$PWD/$TMP/shims-note"
+mkdir -p "$note_dir" "$TMP/note"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "$NOTE_LOG"\n' > "$note_dir/osascript"
+chmod +x "$note_dir/osascript"
+note_name='q" & (do shell script "echo x") & "'
+note_status=0
+env PATH="$note_dir:$(path_without notify-send osascript)" NOTE_LOG="$PWD/$TMP/note.log" \
+  $SCRIPT "$TMP/sample.txt" -o "$TMP/note/$note_name.tar.gz" </dev/null >/dev/null 2>&1 || note_status=$?
+if [ "$note_status" -ne 0 ] || [ "$(tail -1 "$TMP/note.log" 2>/dev/null)" != "Archive created: $TMP/note/$note_name.tar.gz" ] \
+  || head -n 6 "$TMP/note.log" | grep -qF 'shell script'; then
+  echo "❌ Notification argument test failed (status $note_status)"
+  cat "$TMP/note.log" 2>/dev/null
+  FAILED=1
+fi
+rm -rf "$TMP/note" "$TMP/note.log"
+
+# 11f. Test a failed --verify or hash stops the run with exit 2 before anything is written:
+#      with --force, the old file is kept and nothing else appears. Shims fail gzip -t,
+#      unzip -t, 7z t and shasum. Cancel at the overwrite prompt also exits 2.
+check_dir="$PWD/$TMP/shims-check"
+mkdir -p "$check_dir"
+printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v gzip)" > "$check_dir/gzip"
+printf '#!/bin/bash\ncat >/dev/null\nexit 1\n' > "$check_dir/shasum"
+command -v unzip >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v unzip)" > "$check_dir/unzip"
+command -v 7z >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = t ] && exit 2\nexec %q "$@"\n' "$(command -v 7z)" > "$check_dir/7z"
+chmod +x "$check_dir"/*
+echo check-pw > "$TMP/check-key.txt"
+# name|shim|options (KEYFILE: a key file)|archive extension
+while IFS='|' read -r case_name shim opts ext; do
+  [ -z "$case_name" ] && continue
+  [ -x "$check_dir/$shim" ] || continue
+  case "$opts" in *--7z*|*KEYFILE*) command -v 7z >/dev/null 2>&1 || continue ;; esac
+  case "$opts" in *--zip*) command -v zip >/dev/null 2>&1 || continue ;; esac
+  opts=${opts//KEYFILE/$TMP/check-key.txt}
+  rm -rf "$TMP/check"
+  mkdir -p "$TMP/check"
+  echo old > "$TMP/check/c.$ext"
+  case_status=0
+  case_out=$(env PATH="$check_dir:$PATH" $SCRIPT "$TMP/random.bin" $opts --force -o "$TMP/check/c.$ext" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 2 ] || [ "$(ls -A "$TMP/check")" != "c.$ext" ] || [ "$(cat "$TMP/check/c.$ext")" != old ]; then
+    echo "❌ Failed check test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -5
+    ls -A "$TMP/check"
+    FAILED=1
+  fi
+done <<'EOF'
+verify-gzip|gzip|--use=gzip --verify|tar.gz
+verify-zip|unzip|--zip --verify|zip
+verify-7z|7z|--7z --verify|7z
+verify-7z-split|7z|--7z --verify --split-size=64K|7z
+verify-7z-password|7z|--7z --verify --key-file KEYFILE|7z
+verify-zip-password|7z|--zip --verify --key-file KEYFILE|zip
+hash|shasum|--hash|tar.gz
+hash-split|shasum|--hash --split-size=64K|tar.gz
+hash-split-7z|shasum|--7z --hash --split-size=64K|7z
+EOF
+rm -rf "$TMP/check"
+# --verify tests what was built, whatever the output is named; a zip with a password is
+# tested with its password
+while IFS='|' read -r case_name opts out; do
+  [ -z "$case_name" ] && continue
+  case "$opts" in *--7z*|*KEYFILE*) command -v 7z >/dev/null 2>&1 || continue ;; esac
+  case "$opts" in *--zip*) command -v zip >/dev/null 2>&1 || continue ;; esac
+  case "$opts" in *--use=bzip2*) command -v bzip2 >/dev/null 2>&1 || continue ;; esac
+  opts=${opts//KEYFILE/$TMP/check-key.txt}
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  case_status=0
+  case_out=$($SCRIPT "$TMP/sample.txt" $opts --verify -o "$TMP/check/$out" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 0 ] || [ ! -s "$TMP/check/$out" ] || ! echo "$case_out" | grep -q "verified successfully\|Everything is Ok"; then
+    echo "❌ Verify test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+done <<'EOF'
+uncompressed|-n|v-plain
+7z-named-bak|--7z|v.bak
+zip-named-bak|--zip|v.bak
+bzip2-named-gz|--use=bzip2|v.tar.gz
+zip-password|--zip --key-file KEYFILE|v.zip
+EOF
+rm -rf "$TMP/check" "$TMP/check-key.txt"
+# The prompt needs a terminal: script gives it one, and passes it the answer. Input sent
+# before the prompt may be discarded, so the answer is repeated until the run ends.
+if ! command -v script >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
+  echo "ℹ️  Skipped Cancel test (needs perl and script)"
+else
+  mkdir -p "$TMP/check"
+  echo old > "$TMP/check/c.tar.gz"
+  rm -f "$TMP/cancel.status"
+  run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" -o "$TMP/check/c.tar.gz") > $(printf '%q' "$TMP/cancel.out") 2>&1; echo \$? > $(printf '%q' "$TMP/cancel.status")"
+  if script --version 2>/dev/null | grep -q util-linux; then
+    pty=(script -qec "$run" /dev/null)
+  else
+    pty=(script -q /dev/null bash -c "$run")
+  fi
+  perl -e '$| = 1; $SIG{PIPE} = sub { exit }; for (1..120) { select(undef, undef, undef, 0.5); print "c\n" }' \
+    | perl -e 'alarm 60; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+  if [ "$(cat "$TMP/cancel.status" 2>/dev/null)" != 2 ] || ! grep -q "Operation cancelled" "$TMP/cancel.out" 2>/dev/null \
+    || [ "$(ls -A "$TMP/check")" != c.tar.gz ] || [ "$(cat "$TMP/check/c.tar.gz")" != old ]; then
+    echo "❌ Cancel test failed (status $(cat "$TMP/cancel.status" 2>/dev/null))"
+    tail -5 "$TMP/cancel.out" 2>/dev/null
+    FAILED=1
+  fi
+  rm -rf "$TMP/check" "$TMP/cancel.out" "$TMP/cancel.status"
+fi
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
@@ -590,7 +874,7 @@ if [ -z "$(missing_for zip)" ]; then
     nopw_status=0
     PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" $opt --key-file "$TMP/key.txt" \
       -o "$TMP/$out" </dev/null >/dev/null 2>&1 || nopw_status=$?
-    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ] || [ -e "$TMP/${out%.}" ]; then
+    if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ] || [ -e "$TMP/${out%.}" ]; then
       echo "❌ Password not received by 7z test failed ($out)"
       FAILED=1
     fi
@@ -602,7 +886,7 @@ if [ -z "$(missing_for zip)" ]; then
   nopw_status=0
   env SHELLOPTS=braceexpand:hashall:interactive-comments:pipefail PATH="$nopw_dir:$PATH" \
     $SCRIPT "$TMP/many" --7z --key-file "$TMP/key.txt" -o "$TMP/nopw-many.7z" </dev/null >/dev/null 2>&1 || nopw_status=$?
-  if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/nopw-many.7z" ]; then
+  if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/nopw-many.7z" ]; then
     echo "❌ Password not received by 7z test failed (pipefail, many files)"
     FAILED=1
   fi
@@ -707,7 +991,7 @@ long=$(printf 'x%.0s' $(seq 1 129))
 while IFS='|' read -r opts pw expected; do
   bad_status=0
   bad_out=$($SCRIPT "$TMP/sample.txt" $opts --password "$(printf "$pw")" -o "$TMP/bad.out" 2>&1 </dev/null) || bad_status=$?
-  if [ "$bad_status" -eq 0 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/bad.out" ]; then
+  if [ "$bad_status" -ne 2 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/bad.out" ]; then
     echo "❌ Refused password test failed ($opts, $expected)"
     echo "$bad_out"
     FAILED=1
@@ -775,7 +1059,7 @@ for plant in race.tar.gz.sha256 race.tar.gz; do
   race_out=$(PATH="$race_dir:$PATH" PLANT="$PWD/$TMP/race/$plant" $SCRIPT "$TMP/sample.txt" --use=gzip --hash \
     -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
   race_left=$(cd "$TMP/race" && ls -A | grep -v '^\.fancy-tar\.' | tr '\n' ' ')
-  if [ "$race_status" -eq 0 ] || [ -e "$target" ] || [ ! -L "$TMP/race/$plant" ] \
+  if [ "$race_status" -ne 2 ] || [ -e "$target" ] || [ ! -L "$TMP/race/$plant" ] \
     || ! echo "$race_out" | grep -q "$plant' was created while" || [ "$race_left" != "$plant " ] \
     || ! ls "$TMP/race"/.fancy-tar.*/race.tar.gz >/dev/null 2>&1; then
     echo "❌ Symlink created during the run test failed ($plant): left $race_left"
@@ -833,7 +1117,7 @@ echo old > "$TMP/back/b.tar.gz"
 echo old > "$TMP/back/b.tar.gz.sha256"
 back_status=0
 $SCRIPT "$TMP/sample.txt" --hash --manifest text --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
-if [ "$back_status" -eq 0 ] || [ "$(cat "$TMP/back/b.tar.gz" "$TMP/back/b.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
+if [ "$back_status" -ne 2 ] || [ "$(cat "$TMP/back/b.tar.gz" "$TMP/back/b.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
   echo "❌ Failed publish test failed: replaced files not put back"
   FAILED=1
 fi
@@ -853,9 +1137,10 @@ rm -rf "$TMP/back" && mkdir -p "$TMP/back"
 echo old > "$TMP/back/b.tar.gz"
 echo old > "$TMP/back/b.tar.gz.sha256"
 back_status=0
-PATH="$int_dir:$PATH" $SCRIPT "$TMP/sample.txt" --hash --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
+# A suite started in the background (bash tests/test.sh &) would pass SIGINT on ignored
+PATH="$int_dir:$PATH" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' $SCRIPT "$TMP/sample.txt" --hash --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
 back_left=$(cd "$TMP/back" && ls -A | tr '\n' ' ')
-if [ "$back_status" -eq 0 ] || [ "$back_left" != "b.tar.gz b.tar.gz.sha256 " ] \
+if [ "$back_status" -ne 130 ] || [ "$back_left" != "b.tar.gz b.tar.gz.sha256 " ] \
   || [ "$(cat "$TMP/back/b.tar.gz" "$TMP/back/b.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
   echo "❌ Interrupted publish test failed: left $back_left"
   FAILED=1
@@ -930,7 +1215,7 @@ rm -f "$target"
 nolink_status=0
 PATH="$nolink_dir:$race_dir:$PATH" PLANT="$PWD/$TMP/nolink/a.tar.gz" $SCRIPT "$TMP/sample.txt" --use=gzip --hash \
   -o "$TMP/nolink/a.tar.gz" </dev/null >/dev/null 2>&1 || nolink_status=$?
-if [ "$nolink_status" -eq 0 ] || [ -e "$target" ] || [ -e "$TMP/nolink/a.tar.gz.sha256" ]; then
+if [ "$nolink_status" -ne 2 ] || [ -e "$target" ] || [ -e "$TMP/nolink/a.tar.gz.sha256" ]; then
   echo "❌ Publish without hard links test failed (name created during the run)"
   FAILED=1
 fi
@@ -944,7 +1229,7 @@ ln -s own-target "$TMP/own/o.tar.gz"
 own_status=0
 PATH="$race_dir:$PATH" PLANT="$PWD/$TMP/own/own-target" $SCRIPT "$TMP/sample.txt" --use=gzip \
   -o "$TMP/own/o.tar.gz" </dev/null >/dev/null 2>&1 || own_status=$?
-if [ "$own_status" -eq 0 ] || [ -e "$target" ]; then
+if [ "$own_status" -ne 2 ] || [ -e "$target" ]; then
   echo "❌ Own symlink target test failed: followed a link planted at the target"
   FAILED=1
 fi
@@ -980,7 +1265,7 @@ rm -rf "$TMP/back" && mkdir -p "$TMP/back/b.tar.gz.sha256"
 echo old > "$TMP/back/b.tar.gz"
 back_status=0
 $SCRIPT "$TMP/sample.txt" --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
-if [ "$back_status" -eq 0 ] || [ "$(cat "$TMP/back/b.tar.gz")" != old ] || [ ! -d "$TMP/back/b.tar.gz.sha256" ]; then
+if [ "$back_status" -ne 2 ] || [ "$(cat "$TMP/back/b.tar.gz")" != old ] || [ ! -d "$TMP/back/b.tar.gz.sha256" ]; then
   echo "❌ Unremovable old file test failed"
   FAILED=1
 fi

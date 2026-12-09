@@ -150,6 +150,19 @@ Transfer speed
 Estimated time remaining
 .IP \(bu 2
 Final compression ratio
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+The archive was written, but tar reported a problem with the files: a file changed, shrank or went away while tar read it. The archive and the files written beside it are kept, but the files concerned may be incomplete in it (a file that shrank is padded with zeros) or missing.
+.TP
+.B 2
+Failure. Nothing is written to the output names; with \-\-force, the old files are kept. A device or FIFO output is written as the archive is made, so it may have received part of it.
+.TP
+.B 129, 130, 143
+Interrupted by SIGHUP, SIGINT (Ctrl\-C) or SIGTERM.
 .SH SECURITY
 GPG and OpenSSL provide strong encryption. ZIP password protection is insecure and should not be used for sensitive files. 7z archives use AES-256 encryption when a password is provided.
 .PP
