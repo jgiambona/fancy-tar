@@ -102,10 +102,11 @@ show_command() {
 # Print the test verify_archive runs on what was built (not on the output's name): zip, 7z,
 # gzip, bzip2, xz or tar; nothing for a compressor it has no test for
 verify_kind() {
-    if [ "$use_zip" = true ]; then
-        echo zip
-    elif [ "$use_7z" = true ]; then
+    # 7z first: with both --7z and --zip, a 7z archive is built
+    if [ "$use_7z" = true ]; then
         echo 7z
+    elif [ "$use_zip" = true ]; then
+        echo zip
     else
         case "$compression_tool" in
             "") echo tar ;;
@@ -291,6 +292,18 @@ file_size() {
     echo "${n:-?}"
 }
 
+# Write parts list $1: for each part named in the other arguments, its name, a space and its
+# size. Fails if the list cannot be written.
+write_parts_list() {
+    local list="$1" f
+    shift
+    {
+        for f in "$@"; do
+            echo "$(shown "$f") $(file_size "$f")" || return 1
+        done
+    } > "$list"
+}
+
 # Print the total size of the parts in parts list $1 (lines of a name, a space and its size,
 # the name perhaps with spaces) and their count: the total is n/a when a line has no size,
 # and printed whole (older mawk prints 5e+09 for a large total)
@@ -431,10 +444,10 @@ create_split_archive() {
     done
     # Write split parts file
     parts_file="${output}.parts.txt"
-    : > "$parts_file"
-    for f in "${parts[@]}"; do
-        echo "$(shown "$f") $(file_size "$f")" >> "$parts_file"
-    done
+    if ! write_parts_list "$parts_file" "${parts[@]}"; then
+        echo "❌ Could not write the split parts list $(shown "$parts_file")."
+        return 4
+    fi
     echo "ℹ️  Split parts list saved to: $(shown "$parts_file")"
 
     # If --hash is set, generate a SHA256 hash for each part
@@ -498,7 +511,8 @@ create_split_archive() {
         fi
     fi
 
-    # 0, or 3 when tar warned, as pipeline_status describes (4: a check of the parts failed)
+    # 0, or 3 when tar warned, as pipeline_status describes (4: listing or checking the parts
+    # failed)
     return "$pipe_status"
 }
 
@@ -635,36 +649,52 @@ write_manifest() {
     local split_parts_file="${archive}.parts.txt"
     local split_info=""
     local files=()
-    local tempdir
-    tempdir=$(mktemp -d)
+    local tempdir built wrote=true unreadable=0
+    tempdir=$(mktemp -d) || return 1
+    # The manifest is built in tempdir and copied to $manifest_file in one write. A failed
+    # write to either (a full disk, say) fails the function.
+    built="$tempdir/manifest"
 
-    # Extract file list depending on archive type
-    if [[ "$archive" == *.zip ]]; then
-        unzip -l "$archive" > "$tempdir/list.txt"
-        files=( $(awk 'NR>3 {print $4}' "$tempdir/list.txt" | sed '/^$/d' | head -n -2) )
-    elif [[ "$archive" == *.7z ]]; then
-        7z l "$archive" > "$tempdir/list.txt"
-        files=( $(awk '/^----/{p=1;next}/^----/{p=0}p{print $6}' "$tempdir/list.txt" | sed '/^$/d') )
+    # Extract the file list by the format that was built, which the name need not show
+    # (--zip -o name.tar is a zip), one name per line. 7z's technical listing (-slt) gives
+    # each entry a "Path = " line after the line of dashes; the one before it is the archive.
+    local kind listed=true
+    case "$(verify_kind)" in
+        zip|7z) kind=$(verify_kind) ;;
+        *) kind=tar ;;
+    esac
+    if [ "$kind" = zip ]; then
+        unzip -Z1 "$archive" > "$tempdir/list.txt" || listed=false
+    elif [ "$kind" = 7z ]; then
+        7z l -slt "$archive" > "$tempdir/slt.txt" || listed=false
+        awk '/^----------$/ { p = 1 } p && sub(/^Path = /, "")' "$tempdir/slt.txt" > "$tempdir/list.txt"
     else
-        tar -tf "$archive" > "$tempdir/list.txt"
-        files=()
-        while IFS= read -r line; do
-            files+=("$line")
-        done < "$tempdir/list.txt"
+        tar -tf "$archive" > "$tempdir/list.txt" || listed=false
+    fi
+    files=()
+    while IFS= read -r line; do
+        files+=("$line")
+    done < "$tempdir/list.txt"
+    # A failed listing would give a manifest that lists nothing. The listing of a split
+    # archive's name is not checked: its parts are not listed whole here.
+    if [ "$listed" = false ] && [ -z "$split_size" ]; then
+        echo "❌ Could not list $(shown "$archive") for the manifest."
+        rm -rf "$tempdir"
+        return 1
     fi
 
     # Helper to get file type and depth
     get_file_type() {
         local f="$1"
-        if [[ "$archive" == *.zip ]]; then
+        if [ "$kind" = zip ]; then
             # No direct way, guess by trailing slash
             [[ "$f" == */ ]] && echo "directory" || echo "file"
-        elif [[ "$archive" == *.7z ]]; then
+        elif [ "$kind" = 7z ]; then
             # No direct way, guess by trailing slash
             [[ "$f" == */ ]] && echo "directory" || echo "file"
         else
             # Use tar -tvf for type
-            local info=$(tar -tvf "$archive" "$f" 2>/dev/null | head -n1)
+            local info=$(tar -tvf "$archive" -- "$f" 2>/dev/null | head -n1)
             [[ "$info" =~ ^d ]] && echo "directory" || ([[ "$info" =~ ^l ]] && echo "symlink" || echo "file")
         fi
     }
@@ -690,18 +720,18 @@ write_manifest() {
     if [[ "$format" == "csv" || "$format" == "csvhash" ]]; then
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
         [[ "$format" == "csvhash" ]] && header="$header,SHA256"
-        echo "$header" > "$manifest_file"
+        echo "$header" > "$built" || wrote=false
         for f in "${files[@]}"; do
             local type=$(get_file_type "$f")
             local depth=$(get_depth "$f")
             local attr date time usize csize ratio sha256
-            if [[ "$archive" == *.zip ]]; then
+            if [ "$kind" = zip ]; then
                 local line=$(unzip -l "$archive" | awk -v file="$f" '$4==file {print $0}')
                 usize=$(echo "$line" | awk '{print $1}')
                 date=$(echo "$line" | awk '{print $2}')
                 time=$(echo "$line" | awk '{print $3}')
                 csize="N/A"; ratio="N/A"; attr="N/A"
-            elif [[ "$archive" == *.7z ]]; then
+            elif [ "$kind" = 7z ]; then
                 local line=$(7z l "$archive" | awk '/^----/{p=1;next}/^----/{p=0}p && $6==f' f="$f" )
                 date=$(echo "$line" | awk '{print $1}')
                 time=$(echo "$line" | awk '{print $2}')
@@ -710,67 +740,83 @@ write_manifest() {
                 csize=$(echo "$line" | awk '{print $5}')
                 ratio="N/A"; [[ "$usize" != "0" && "$usize" != "" && "$csize" != "" ]] && ratio=$(awk -v c="$csize" -v u="$usize" 'BEGIN{if(u>0){printf "%.2f", c/u}else{print "N/A"}}')
             else
-                local line=$(tar -tvf "$archive" "$f" 2>/dev/null | head -n1)
+                # GNU tar lists "mode owner/group size date time name", bsdtar
+                # "mode links owner group size month day time name"
+                local line=$(tar -tvf "$archive" -- "$f" 2>/dev/null | head -n1)
                 attr=$(echo "$line" | awk '{print $1}')
-                usize=$(echo "$line" | awk '{print $5}')
-                date=$(echo "$line" | awk '{print $6 " " $7 " " $8}')
-                # Extract filename robustly (handles spaces)
-                filename=$(echo "$line" | awk '{for(i=9;i<=NF;++i) printf $i (i<NF?" ":"\\n")}')
+                if echo "$line" | awk '{exit !($2 ~ /\//)}'; then
+                    usize=$(echo "$line" | awk '{print $3}')
+                    date=$(echo "$line" | awk '{print $4 " " $5}')
+                else
+                    usize=$(echo "$line" | awk '{print $5}')
+                    date=$(echo "$line" | awk '{print $6 " " $7 " " $8}')
+                fi
                 csize="N/A"; ratio="N/A"
             fi
             # Replace commas in attr with semicolons
             attr=$(echo "$attr" | tr ',' ';')
             if [[ "$format" == "csvhash" ]]; then
-                if [[ "$archive" == *.zip ]]; then
-                    sha256=$(unzip -p "$archive" "$f" 2>/dev/null | get_sha256)
-                elif [[ "$archive" == *.7z ]]; then
-                    sha256=$(7z e "$archive" "$f" -so 2>/dev/null | get_sha256)
+                # The files of a password zip or 7z cannot be read without it (have_password
+                # keeps it out of a --debug trace). A file that cannot be read gets no hash,
+                # not the hash of nothing: pipefail makes the read's failure the status.
+                if [ "$kind" != tar ] && have_password; then
+                    sha256="N/A (encrypted)"
+                elif [ "$kind" = zip ]; then
+                    sha256=$(set -o pipefail; unzip -p "$archive" "$f" 2>/dev/null | get_sha256) || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
+                elif [ "$kind" = 7z ]; then
+                    sha256=$(set -o pipefail; 7z e "$archive" -spd -so -- "$f" 2>/dev/null | get_sha256) || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
                 else
-                    sha256=$(tar -xOf "$archive" "$f" 2>/dev/null | get_sha256)
+                    sha256=$(set -o pipefail; tar -xOf "$archive" -- "$f" 2>/dev/null | get_sha256) || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
                 fi
             fi
 
-            # Use robust filename for tar, otherwise $f
-            if [[ "$archive" == *.tar* || "$archive" == *.tgz || "$archive" == *.tar.gz ]]; then
-                row="$filename,$csize,$usize,$ratio,$type,$depth,$attr,$date"
+            # The path is the name as listed; tar's date includes the time
+            if [ "$kind" = tar ]; then
+                row="$f,$csize,$usize,$ratio,$type,$depth,$attr,$date"
             else
                 row="$f,$csize,$usize,$ratio,$type,$depth,$attr,$date $time"
             fi
 
             [[ "$format" == "csvhash" ]] && row="$row,$sha256"
-            echo "$row" >> "$manifest_file"
+            echo "$row" >> "$built" || wrote=false
         done
     elif [[ "$format" == "tree" ]]; then
-        echo "Archive Tree View:" > "$manifest_file"
+        echo "Archive Tree View:" > "$built" || wrote=false
         for f in "${files[@]}"; do
             indent=$(echo "$f" | awk -F'/' '{print NF-1}')
-            printf '%*s' $((indent*2)) '' >> "$manifest_file"
-            echo "- $(basename "$f")" >> "$manifest_file"
+            printf '%*s' $((indent*2)) '' >> "$built" || wrote=false
+            echo "- $(basename "$f")" >> "$built" || wrote=false
         done
-        echo >> "$manifest_file"
-        echo "(Compressed/uncompressed sizes not shown in tree view)" >> "$manifest_file"
+        echo >> "$built" || wrote=false
+        echo "(Compressed/uncompressed sizes not shown in tree view)" >> "$built" || wrote=false
     else
-        echo "Archive File List:" > "$manifest_file"
+        echo "Archive File List:" > "$built" || wrote=false
         for f in "${files[@]}"; do
-            echo "$f" >> "$manifest_file"
+            echo "$f" >> "$built" || wrote=false
         done
-        echo >> "$manifest_file"
-        echo "(Compressed/uncompressed sizes not shown in text view)" >> "$manifest_file"
+        echo >> "$built" || wrote=false
+        echo "(Compressed/uncompressed sizes not shown in text view)" >> "$built" || wrote=false
     fi
 
     if [ -f "$split_parts_file" ]; then
-        echo >> "$manifest_file"
-        echo "Split archive parts:" >> "$manifest_file"
-        cat "$split_parts_file" >> "$manifest_file"
-        echo >> "$manifest_file"
+        echo >> "$built" || wrote=false
+        echo "Split archive parts:" >> "$built" || wrote=false
+        cat "$split_parts_file" >> "$built" || wrote=false
+        echo >> "$built" || wrote=false
         if [[ "$archive" == *.7z || "$archive" == *.zip ]]; then
-            echo "To extract: $(split_open_command "$archive")" >> "$manifest_file"
+            echo "To extract: $(split_open_command "$archive")" >> "$built" || wrote=false
         else
-            echo "To reassemble: $(split_open_command "$archive" "$(join_target "$archive")")" >> "$manifest_file"
-            echo "Then extract $(join_target "$archive") as usual." >> "$manifest_file"
+            echo "To reassemble: $(split_open_command "$archive" "$(join_target "$archive")")" >> "$built" || wrote=false
+            echo "Then extract $(join_target "$archive") as usual." >> "$built" || wrote=false
         fi
     fi
+    local copied=true
+    { [ "$wrote" = true ] && cat "$built" > "$manifest_file"; } || copied=false
     rm -rf "$tempdir"
+    if [ "$copied" = true ] && [ "$unreadable" -gt 0 ]; then
+        echo "⚠️  $unreadable file(s) have no SHA256 in the manifest: they could not be read back from the archive."
+    fi
+    [ "$copied" = true ]
 }
 
 # Add variable for print-filename flag
@@ -2572,7 +2618,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Generate manifest if requested (before encryption)
     if [ -n "$manifest_format" ]; then
         manifest_file="${output}.$(manifest_extension)"
-        write_manifest "$output" "$manifest_format" "$manifest_file"
+        if ! write_manifest "$output" "$manifest_format" "$manifest_file"; then
+            fail_before_publish "Could not write the manifest $(shown "$manifest_file")"
+        fi
         echo "Manifest written to $(shown "$manifest_file")"
     fi
 
@@ -2783,8 +2831,8 @@ else
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."
     elif [ -n "$split_size" ] && [ "$archive_status" -eq 4 ]; then
-        # create_split_archive's check of the parts failed (see its message above)
-        echo "❌ The split archive failed its check; nothing was written to $(shown "$output")."
+        # create_split_archive checked or listed the parts and failed (see its message above)
+        echo "❌ The split archive could not be completed; nothing was written to $(shown "$output")."
     else
         echo "❌ Archive creation failed; nothing was written to $(shown "$output")."
         rm -f "$output"
