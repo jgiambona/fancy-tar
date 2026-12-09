@@ -99,43 +99,38 @@ show_command() {
     fi
 }
 
-# Helper function to verify archive
+# Print the test verify_archive runs on what was built (not on the output's name): zip, 7z,
+# gzip, bzip2, xz or tar; nothing for a compressor it has no test for
+verify_kind() {
+    if [ "$use_zip" = true ]; then
+        echo zip
+    elif [ "$use_7z" = true ]; then
+        echo 7z
+    else
+        case "$compression_tool" in
+            "") echo tar ;;
+            gzip|pigz) echo gzip ;;
+            bzip2|pbzip2|lbzip2) echo bzip2 ;;
+            xz|pxz) echo xz ;;
+        esac
+    fi
+}
+
+# Test archive $1 with the test verify_kind names ($2)
 verify_archive() {
-  local archive="$1"
+  local archive="$1" kind="$2"
   echo "🔍 Verifying archive..."
-
-  if [[ "$archive" == *.zip ]]; then
-    if ! unzip -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed"
-      return 1
-    fi
-  elif [[ "$archive" == *.7z ]]; then
-    if ! 7z t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed"
-      return 1
-    fi
-  elif [[ "$archive" == *.tar.bz2 || "$archive" == *.tbz2 || "$archive" == *.bz2 ]]; then
-    if ! bzip2 -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (bzip2)"
-      return 1
-    fi
-  elif [[ "$archive" == *.tar.xz || "$archive" == *.txz || "$archive" == *.xz ]]; then
-    if ! xz -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (xz)"
-      return 1
-    fi
-  elif [[ "$archive" == *.tar ]]; then
-    if ! tar -tf "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (tar)"
-      return 1
-    fi
-  else
-    if ! gzip -t "$archive" >/dev/null 2>&1; then
-      echo "❌ Archive verification failed (gzip)"
-      return 1
-    fi
-  fi
-
+  case "$kind" in
+    zip) unzip -t "$archive" ;;
+    7z) 7z t "$archive" ;;
+    gzip) gzip -t "$archive" ;;
+    bzip2) bzip2 -t "$archive" ;;
+    xz) xz -t "$archive" ;;
+    *) tar -tf "$archive" ;;
+  esac >/dev/null 2>&1 || {
+    echo "❌ Archive verification failed ($kind)"
+    return 1
+  }
   echo "✅ Archive verified successfully"
   return 0
 }
@@ -410,7 +405,7 @@ create_split_archive() {
         for f in "${parts[@]}"; do
             if ! sha256_line "$f" >> "$parts_hash_file"; then
                 echo "❌ Could not hash $(shown "$f")."
-                return 1
+                return 4
             fi
         done
         echo "⚠️  SHA256 hashes for split parts saved to: $(shown "$parts_hash_file")"
@@ -459,12 +454,12 @@ create_split_archive() {
                 echo "✅ 7z split archive verified successfully."
             else
                 echo "❌ 7z split archive verification failed."
-                return 1
+                return 4
             fi
         fi
     fi
 
-    # 0, or 3 when tar warned, as pipeline_status describes
+    # 0, or 3 when tar warned, as pipeline_status describes (4: a check of the parts failed)
     return "$pipe_status"
 }
 
@@ -2469,6 +2464,26 @@ fail_before_publish() {
     exit 2
 }
 
+# Verify the staged archive with the test for what was built. A zip with a password is tested
+# by 7z, which takes the password on stdin (unzip only takes it on its command line).
+verify_with_kind() {
+    local kind
+    kind=$(verify_kind)
+    if [ "$kind" = zip ] && have_password; then
+        if ! command -v 7z >/dev/null 2>&1; then
+            echo "⚠️  Verification skipped: a zip with a password is tested with 7z, which is not installed."
+            return 0
+        fi
+        show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
+        wait_untied 7z t "$output" < <(feed_password) || fail_before_publish "Archive verification failed"
+    elif [ -z "$kind" ]; then
+        echo "⚠️  Verification skipped: no test for archives compressed with $compression_tool."
+    else
+        show_command "Verifying archive" verify_archive "$output" "$kind"
+        verify_archive "$output" "$kind" || fail_before_publish "Archive verification failed"
+    fi
+}
+
 # Move manifest generation to after archive creation but before encryption
 if [ "${archive_status:-1}" -eq 0 ]; then
     # Get final archive size using ls for more accurate size (a device has no size to report)
@@ -2501,8 +2516,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 echo "   and then run: $(tar_test_command "$output" "$(join_target "$output")")"
             fi
         else
-            show_command "Verifying archive" verify_archive "$output"
-            verify_archive "$output" || fail_before_publish "Archive verification failed"
+            verify_with_kind
         fi
     fi
 
@@ -2589,14 +2603,13 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             wait_untied 7z t "$output" < <(feed_password) \
                 || fail_before_publish "Archive verification failed"
         else
-            show_command "Verifying 7z archive" verify_archive "$output"
-            verify_archive "$output" || fail_before_publish "Archive verification failed"
+            verify_with_kind
         fi
     fi
 
     # Generate hash if requested. A split 7z set has no file at the output name (its parts
     # are .001, .002, ...); create_split_archive hashed each part.
-    if [ "$hash_output" = true ] && [ -n "$split_size" ] && [ ! -f "$output" ]; then
+    if [ "$hash_output" = true ] && [ -n "$split_size" ] && [[ "$output" == *.7z ]]; then
         :
     elif [ "$hash_output" = true ]; then
         show_command "Generating SHA256 hash" shasum -a 256 "$(shown "$output")" ">" "$(shown "$output").sha256"
@@ -2693,6 +2706,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
 else
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."
+    elif [ -n "$split_size" ] && [ "$archive_status" -eq 4 ]; then
+        # create_split_archive's check of the parts failed (see its message above)
+        echo "❌ The split archive failed its check; nothing was written to $(shown "$output")."
     else
         echo "❌ Archive creation failed; nothing was written to $(shown "$output")."
         rm -f "$output"

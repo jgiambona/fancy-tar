@@ -645,10 +645,14 @@ printf '#!/bin/bash\ncat >/dev/null\nexit 1\n' > "$check_dir/shasum"
 command -v unzip >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v unzip)" > "$check_dir/unzip"
 command -v 7z >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = t ] && exit 2\nexec %q "$@"\n' "$(command -v 7z)" > "$check_dir/7z"
 chmod +x "$check_dir"/*
-# name|shim|options|archive extension
+echo check-pw > "$TMP/check-key.txt"
+# name|shim|options (KEYFILE: a key file)|archive extension
 while IFS='|' read -r case_name shim opts ext; do
   [ -z "$case_name" ] && continue
   [ -x "$check_dir/$shim" ] || continue
+  case "$opts" in *--7z*|*KEYFILE*) command -v 7z >/dev/null 2>&1 || continue ;; esac
+  case "$opts" in *--zip*) command -v zip >/dev/null 2>&1 || continue ;; esac
+  opts=${opts//KEYFILE/$TMP/check-key.txt}
   rm -rf "$TMP/check"
   mkdir -p "$TMP/check"
   echo old > "$TMP/check/c.$ext"
@@ -665,11 +669,37 @@ verify-gzip|gzip|--use=gzip --verify|tar.gz
 verify-zip|unzip|--zip --verify|zip
 verify-7z|7z|--7z --verify|7z
 verify-7z-split|7z|--7z --verify --split-size=64K|7z
+verify-7z-password|7z|--7z --verify --key-file KEYFILE|7z
+verify-zip-password|7z|--zip --verify --key-file KEYFILE|zip
 hash|shasum|--hash|tar.gz
 hash-split|shasum|--hash --split-size=64K|tar.gz
 hash-split-7z|shasum|--7z --hash --split-size=64K|7z
 EOF
 rm -rf "$TMP/check"
+# --verify tests what was built, whatever the output is named; a zip with a password is
+# tested with its password
+while IFS='|' read -r case_name opts out; do
+  [ -z "$case_name" ] && continue
+  case "$opts" in *--7z*|*KEYFILE*) command -v 7z >/dev/null 2>&1 || continue ;; esac
+  case "$opts" in *--zip*) command -v zip >/dev/null 2>&1 || continue ;; esac
+  case "$opts" in *--use=bzip2*) command -v bzip2 >/dev/null 2>&1 || continue ;; esac
+  opts=${opts//KEYFILE/$TMP/check-key.txt}
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  case_status=0
+  case_out=$($SCRIPT "$TMP/sample.txt" $opts --verify -o "$TMP/check/$out" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 0 ] || [ ! -s "$TMP/check/$out" ] || ! echo "$case_out" | grep -q "verified successfully\|Everything is Ok"; then
+    echo "❌ Verify test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+done <<'EOF'
+uncompressed|-n|v-plain
+7z-named-bak|--7z|v.bak
+zip-named-bak|--zip|v.bak
+bzip2-named-gz|--use=bzip2|v.tar.gz
+zip-password|--zip --key-file KEYFILE|v.zip
+EOF
+rm -rf "$TMP/check" "$TMP/check-key.txt"
 # The prompt needs a terminal: script gives it one, and passes it the answer. Input sent
 # before the prompt may be discarded, so the answer is repeated until the run ends.
 if ! command -v script >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
@@ -1107,7 +1137,8 @@ rm -rf "$TMP/back" && mkdir -p "$TMP/back"
 echo old > "$TMP/back/b.tar.gz"
 echo old > "$TMP/back/b.tar.gz.sha256"
 back_status=0
-PATH="$int_dir:$PATH" $SCRIPT "$TMP/sample.txt" --hash --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
+# A suite started in the background (bash tests/test.sh &) would pass SIGINT on ignored
+PATH="$int_dir:$PATH" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' $SCRIPT "$TMP/sample.txt" --hash --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
 back_left=$(cd "$TMP/back" && ls -A | tr '\n' ' ')
 if [ "$back_status" -ne 130 ] || [ "$back_left" != "b.tar.gz b.tar.gz.sha256 " ] \
   || [ "$(cat "$TMP/back/b.tar.gz" "$TMP/back/b.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
