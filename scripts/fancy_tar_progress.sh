@@ -382,12 +382,12 @@ create_split_archive() {
             compression_cmd="xz -c"
         fi
         if [ -n "$compression_cmd" ]; then
-            show_command "Creating split tar archive with compression" tar -cf - "${input_files[@]}" "|" $compression_cmd "|" split -b "$split_size" - "$output."
-            ( tar -cf - "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."
+            show_command "Creating split tar archive with compression" tar -cf - -- "${input_files[@]}" "|" $compression_cmd "|" split -b "$split_size" - "$output."
+            ( tar -cf - -- "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."
               pipeline_status "tar ${compression_cmd%% *} split" "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         else
-            show_command "Creating split tar archive without compression" tar -cf - "${input_files[@]}" "|" split -b "$split_size" - "$output."
-            ( tar -cf - "${input_files[@]}" | split -b "$split_size" - "$output."
+            show_command "Creating split tar archive without compression" tar -cf - -- "${input_files[@]}" "|" split -b "$split_size" - "$output."
+            ( tar -cf - -- "${input_files[@]}" | split -b "$split_size" - "$output."
               pipeline_status "tar split" "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         fi
         case "$pipe_status" in
@@ -1631,8 +1631,9 @@ create_archive() {
     
     if [ "$have_pv" = true ]; then
         # Use pv for progress monitoring. tar writes to the pipe (-f -), not to $TAPE or
-        # its built-in default device.
-        local pipe_args=(-c -f - "${tar_args[@]:1}")
+        # its built-in default device. "--" ends the options, so a file named like one
+        # (-v.txt) is archived.
+        local pipe_args=(-c -f - -- "${filtered_files[@]}")
         if [ -n "$compression_tool" ]; then
             show_command "Creating tar archive with compression and progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" "|" "$compression_tool" ">" "$output"
             if [ -n "$DEBUG" ]; then
@@ -1652,7 +1653,7 @@ create_archive() {
         archive_pid=$!
     else
         # Fall back to regular tar with appropriate compression. The options go before the
-        # file list: bsdtar reads everything after it as files.
+        # file list (bsdtar reads everything after it as files), and "--" before the list.
         tar_args=("-c")
         if [ -n "$compression_tool" ]; then
             case "$compression_tool" in
@@ -1667,7 +1668,7 @@ create_archive() {
                     ;;
             esac
         fi
-        tar_args+=("-f" "$output" "${filtered_files[@]}")
+        tar_args+=("-f" "$output" -- "${filtered_files[@]}")
         
         show_command "Creating tar archive" "tar" "${tar_args[@]}"
         if [ -n "$DEBUG" ]; then

@@ -793,6 +793,34 @@ for ext in tar.gz tar.bz2 tar.xz tar; do
   fi
 done
 
+# 11d3. Test a file named like an option (-v.txt) is archived, not read as one, with pv,
+#       without pv and split. Archiving "." passes find's names without a directory.
+mkdir -p "$TMP/dash-in"
+echo v > "$TMP/dash-in/-v.txt"
+dash_out="$PWD/$TMP/dash-out"
+dash_script="$PWD/$SCRIPT"
+for mode in pv plain split; do
+  rm -rf "$dash_out" && mkdir -p "$dash_out"
+  case_path="$shim_tar_dir/pv:$PATH"
+  extra=()
+  [ "$mode" = plain ] && case_path="$nopv_path"
+  [ "$mode" = split ] && extra=(--split-size=1K)
+  dash_status=0
+  [ "$mode" = split ] || extra=(--manifest csvhash)
+  (cd "$TMP/dash-in" && PATH="$case_path" "$dash_script" . "${extra[@]}" -o "$dash_out/d.tar.gz" </dev/null >/dev/null 2>&1) || dash_status=$?
+  # A split archive smaller than a part is one part, listed in d.tar.gz.parts.txt
+  listed=$(if [ "$mode" = split ]; then sed 's/ [^ ]*$//' "$dash_out/d.tar.gz.parts.txt" | while IFS= read -r part; do cat "$part"; done
+    else cat "$dash_out/d.tar.gz"; fi 2>/dev/null | tar -tzf - 2>/dev/null | sed 's|^\./||')
+  # Its manifest row has its size and SHA256 ("v" and a newline)
+  row=$( [ "$mode" = split ] || awk -F, '$1 ~ /-v\.txt$/ { print $3 "," $NF }' "$dash_out/d.tar.gz.csv" 2>/dev/null || true)
+  if [ "$dash_status" -ne 0 ] || [ "$listed" != "-v.txt" ] \
+    || { [ "$mode" != split ] && [ "$row" != "2,73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d" ]; }; then
+    echo "❌ Option-like file name test failed ($mode: status $dash_status, listed '$listed', row '$row')"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/dash-in" "$dash_out"
+
 # 11e. Test the desktop notification gets the archive name as an argument, never inside
 #      the AppleScript it runs. An osascript shim records its arguments; notify-send is hidden.
 note_dir="$PWD/$TMP/shims-note"
