@@ -211,6 +211,61 @@ else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
 fi
 
+# 11b. Test --7z with an extensionless name writes, checks and reports the .7z file 7z creates:
+#      an existing one is renamed around, not added to
+if command -v 7z >/dev/null 2>&1; then
+  sevenz_out=$($SCRIPT "$TMP/sample.txt" --7z -o "$TMP/sevenout" 2>&1 </dev/null) || true
+  if [ ! -f "$TMP/sevenout.7z" ] || ! echo "$sevenz_out" | grep -q "Archive created successfully: $TMP/sevenout.7z"; then
+    echo "❌ Extensionless --7z output test failed"
+    echo "$sevenz_out"
+    FAILED=1
+  fi
+  if [ -f "$TMP/sevenout.7z" ]; then
+    before=$(cksum < "$TMP/sevenout.7z")
+    sevenz_out=$($SCRIPT "$TMP/sample.txt" --7z -o "$TMP/sevenout" 2>&1 </dev/null) || true
+    if [ "$(cksum < "$TMP/sevenout.7z")" != "$before" ] || [ ! -f "$TMP/sevenout_1.7z" ] \
+      || ! echo "$sevenz_out" | grep -q "Archive created successfully: $TMP/sevenout_1.7z"; then
+      echo "❌ Extensionless --7z existing output test failed"
+      echo "$sevenz_out"
+      FAILED=1
+    fi
+  fi
+  # --force replaces an existing name.7z rather than adding to it
+  echo marker > "$TMP/marker.txt"
+  (cd "$TMP" && 7z a forced.7z marker.txt >/dev/null)
+  $SCRIPT "$TMP/sample.txt" --7z --force -o "$TMP/forced" </dev/null >/dev/null 2>&1 || true
+  if 7z l "$TMP/forced.7z" 2>/dev/null | grep -q marker.txt || ! 7z l "$TMP/forced.7z" 2>/dev/null | grep -q sample.txt; then
+    echo "❌ Extensionless --7z --force test failed"
+    FAILED=1
+  fi
+  # Files written beside it, and --verify, use the .7z name
+  side_out=$($SCRIPT "$TMP/sample.txt" --7z --hash --manifest csv --verify -o "$TMP/side" 2>&1 </dev/null) || true
+  if [ ! -f "$TMP/side.7z.sha256" ] || [ ! -f "$TMP/side.7z.csv" ] || [ -e "$TMP/side.sha256" ] || [ -e "$TMP/side.csv" ] \
+    || ! shasum -a 256 -c "$TMP/side.7z.sha256" >/dev/null 2>&1; then
+    echo "❌ Extensionless --7z sidecar test failed"
+    echo "$side_out" | tail -5
+    FAILED=1
+  fi
+  # --split-size makes 7z volumes, not a tar split
+  head -c 300000 /dev/urandom > "$TMP/split7.bin"
+  $SCRIPT "$TMP/split7.bin" --7z --split-size=100K -o "$TMP/sp7" </dev/null >/dev/null 2>&1 || true
+  if [ ! -f "$TMP/sp7.7z.001" ] || ! 7z t "$TMP/sp7.7z.001" >/dev/null 2>&1 || [ -e "$TMP/sp7.ab" ]; then
+    echo "❌ Extensionless --7z split test failed"
+    FAILED=1
+  fi
+  # A name ending in a dot is written as given (7z's own naming would drop the dot), and a
+  # file at the name without it is left alone
+  echo old > "$TMP/dotout"
+  dot_status=0
+  $SCRIPT "$TMP/sample.txt" --7z -o "$TMP/dotout." </dev/null >/dev/null 2>&1 || dot_status=$?
+  if [ "$dot_status" -ne 0 ] || ! 7z t "$TMP/dotout." >/dev/null 2>&1 || [ "$(cat "$TMP/dotout")" != old ]; then
+    echo "❌ --7z output ending in a dot test failed"
+    FAILED=1
+  fi
+else
+  echo "ℹ️  Skipped extensionless --7z test (7z not installed)"
+fi
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
@@ -268,7 +323,7 @@ while IFS='|' read -r name opts written check; do
     || ! logs_clean "$TMP/dbg-$name" \
     || opens_with "$check" "$archive" "wrong-$secret" || ! opens_with "$check" "$archive" "$secret" \
     || { [ "$name" = "7z" ] && ! echo "$pw_out" | grep -q "Everything is Ok"; } \
-    || { [ "$name" = "zip" ] && ! grep -q "^7z a -tzip" "$argv_log"; }; then
+    || { [ "$name" = "zip" ] && ! grep -q "^7z a .*-tzip" "$argv_log"; }; then
     echo "❌ Password handling test failed ($name)"
     sed "s/$secret/<secret>/g" "$argv_log"
     FAILED=1
@@ -352,14 +407,15 @@ if [ -z "$(missing_for zip)" ]; then
   mkdir -p "$nopw_dir"
   printf '#!/bin/bash\nexec %q "$@" </dev/null\n' "$(command -v 7z)" > "$nopw_dir/7z"
   chmod +x "$nopw_dir/7z"
-  # The last case has no extension, so 7z names the file itself
-  for out in nopw.7z nopw.zip nopw-noext; do
+  # The last case has no extension, so it is written as name.7z: nothing may be left at either
+  # 7z's own naming would write "nopw-dot." as "nopw-dot", outside the check
+  for out in nopw.7z nopw.zip nopw-noext nopw-dot.; do
     opt=--7z
-    [ "$out" = nopw.zip ] && opt=--zip
+    case "$out" in nopw.zip|nopw-dot.) opt=--zip ;; esac
     nopw_status=0
     PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" $opt --key-file "$TMP/key.txt" \
       -o "$TMP/$out" </dev/null >/dev/null 2>&1 || nopw_status=$?
-    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/$out" ]; then
+    if [ "$nopw_status" -eq 0 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ] || [ -e "$TMP/${out%.}" ]; then
       echo "❌ Password not received by 7z test failed ($out)"
       FAILED=1
     fi
