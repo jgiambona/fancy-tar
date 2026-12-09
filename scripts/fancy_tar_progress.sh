@@ -921,16 +921,19 @@ refuse_status_output() {
     fi
 }
 
+# True when symlink $1 is owned by root or the current user
+link_owner_trusted() {
+    local link="$1"
+    # find would take a name starting with - for an option
+    [[ "$link" == -* ]] && link="./$link"
+    [ -n "$(find "$link" -maxdepth 0 \( -user 0 -o -user "$(id -u)" \) -print 2>/dev/null)" ]
+}
+
 # An existing device or FIFO output (e.g. /dev/null, a tape drive) is a stream target:
 # write to it as-is, and never prompt, rename, move or delete it.
 # Anyone can create a FIFO or symlink, so only trust a FIFO the current user owns, and a
 # symlink only if root or the current user owns the link itself. Anything else keeps the
 # existing-file handling below.
-# True when symlink $1 is owned by root or the current user
-link_owner_trusted() {
-    [ -n "$(find "$1" -maxdepth 0 \( -user 0 -o -user "$(id -u)" \) -print 2>/dev/null)" ]
-}
-
 classify_output() {
     output_link_trusted=true
     if [ -L "$output" ] && ! link_owner_trusted "$output"; then
@@ -1759,12 +1762,16 @@ planned_names() {
 existing_names() {
     local name="$1" f
     while IFS= read -r f; do
-        if [ -e "$f" ] || { [ -L "$f" ] && { [ "$f" != "$output" ] || [ "$output_link_trusted" != true ]; }; }; then
+        if [ -e "$f" ]; then
+            echo "$f"
+        elif [ -L "$f" ] && { [ "$f" != "$output" ] || [ "$output_link_trusted" != true ]; }; then
+            # A dangling symlink, unless it is the user's own at the output path
             echo "$f"
         fi
     done < <(planned_names "$name")
-    # Only a split run writes parts; the tar part pattern would also match name.gz or name.xz
-    [ -n "$split_size" ] || return 0
+    # Only a split run writes parts (or replaces those of an earlier one, which left a parts
+    # list); the tar part pattern would also match name.gz or name.xz
+    [ -n "$split_size" ] || [ -e "$name.parts.txt" ] || return 0
     shopt -s nullglob
     for f in "$name".[a-z][a-z] "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
         echo "$f"
@@ -1850,6 +1857,10 @@ if [ "$output_is_stream" != true ]; then
     fi
     # Replaced by cleanup_on_exit below; removes it if the run stops before then
     trap '[ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
+    # Leave through exit on a signal, so that the EXIT trap always runs
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
     output="$stage/$(basename "$output")"
 fi
 
@@ -1887,16 +1898,40 @@ may_replace() {
     [ "$replace_existing" = true ] && in_list "$1" "${found_parts[@]}"
 }
 
-# Final names published so far, and those of them moved (not linked) where hard links are
-# not supported, so a failed publish can take them back
-published=()
-moved=()
+# What publish_staged has done so far, recorded before each step so that a failure or an
+# interrupt can undo it: final names linked to a staged file, names created as a copy of
+# one, and existing files moved aside (to $stage/.replaced) to be replaced
+linked=()
+copied=()
+replaced=()
+
+# Create $2 as a copy of $1, never writing to an existing name: with noclobber the shell
+# creates a new file exclusively (O_EXCL), which neither follows a symlink nor replaces
+# anything, and the descriptor is checked to be a regular file (noclobber still opens an
+# existing FIFO or device). Returns 2 when $2 could not be created, 1 when writing failed.
+copy_new() {
+    local src="$1" dest="$2" opened=false status=0
+    copied+=("$dest")
+    set -C
+    {
+        if [ -f /dev/fd/3 ]; then
+            opened=true
+            cat "$src" >&3 || status=1
+        fi
+    } 2>/dev/null 3>"$dest"
+    set +C
+    if [ "$opened" != true ]; then
+        copied=("${copied[@]:0:${#copied[@]}-1}")
+        return 2
+    fi
+    return $status
+}
 
 # Make staged file $1 available at $2 without writing through whatever is at $2. ln makes
 # the new name with link(), which never follows or replaces an existing entry, so a name
-# created during the run makes it fail; the staged copy stays until every file is in place.
-# mv -n is the fallback where hard links are not supported (some FAT, exFAT and SMB
-# filesystems), checked afterwards, as it cannot refuse a name that appears at the same time.
+# created during the run makes it fail; where hard links are not supported the file is
+# copied with copy_new instead. The staged file stays until every file is in place. An
+# existing name is replaced only when the user chose to overwrite it.
 publish_file() {
     local src="$1" dest="$2"
     if [ -d "$dest" ] && [ ! -L "$dest" ]; then
@@ -1908,16 +1943,20 @@ publish_file() {
             echo "Error: '$dest' was created while the archive was being written; not replacing it."
             return 1
         fi
-        rm -f "$dest"
-        if [ -e "$dest" ] || [ -L "$dest" ]; then
-            echo "Error: Could not remove '$dest'; not writing over it."
+        # Moved aside, not deleted, so that a failed publish can put it back
+        replaced+=("$dest")
+        if ! mv "$dest" "$stage/.replaced/${dest##*/}" 2>/dev/null || [ -e "$dest" ] || [ -L "$dest" ]; then
+            echo "Error: Could not move '$dest' out of the way; not writing over it."
             return 1
         fi
     fi
+    linked+=("$dest")
     if ln -n "$src" "$dest" 2>/dev/null; then
-        published+=("$dest")
-        # A directory, or a symlink to one, created at $dest meanwhile takes the link inside it
         if [ -L "$dest" ] || [ ! "$src" -ef "$dest" ]; then
+            # A directory created at $dest meanwhile: ln put the link inside it
+            if [ "$dest/${src##*/}" -ef "$src" ]; then
+                rm -f "$dest/${src##*/}"
+            fi
             echo "Error: '$dest' changed while it was being written."
             return 1
         fi
@@ -1925,61 +1964,63 @@ publish_file() {
         echo "Error: '$dest' was created while the archive was being written; not replacing it."
         return 1
     else
-        if ! mv -n "$src" "$dest" || [ -e "$src" ]; then
-            echo "Error: Could not move the file to '$dest'."
-            return 1
-        fi
-        published+=("$dest")
-        moved+=("$dest")
-        if [ -L "$dest" ] || [ ! -f "$dest" ]; then
-            echo "Error: '$dest' changed while it was being written."
-            return 1
-        fi
+        copy_new "$src" "$dest"
+        case $? in
+            0) ;;
+            2) echo "Error: '$dest' was created while the archive was being written; not replacing it."
+               return 1 ;;
+            *) echo "Error: Could not write '$dest'."
+               return 1 ;;
+        esac
     fi
 }
 
-# Take back what a failed publish_staged put in place: names linked to a staged file (and
-# so still the same file), and files moved where hard links are not supported
+# Take back what an unfinished publish_staged did: remove the names linked to a staged
+# file (and so still the same file) and the copies this run created, then put back the
+# files moved aside
 unpublish() {
-    local d
-    for d in "${published[@]}"; do
-        if [ -f "$d" ] && [ ! -L "$d" ] && [ "$d" -ef "$stage/${d##*/}" ]; then
+    local d old
+    for d in "${linked[@]}"; do
+        if [ ! -L "$d" ] && [ "$d" -ef "$stage/${d##*/}" ]; then
             rm -f "$d"
         fi
     done
-    for d in "${moved[@]}"; do
-        if [ -f "$d" ] && [ ! -L "$d" ]; then
-            mv -n "$d" "$stage/${d##*/}"
+    for d in "${copied[@]}"; do
+        if [ -f "$d" ] && [ ! -L "$d" ] && [ -O "$d" ]; then
+            rm -f "$d"
+        fi
+    done
+    for d in "${replaced[@]}"; do
+        old="$stage/.replaced/${d##*/}"
+        if { [ -e "$old" ] || [ -L "$old" ]; } && [ ! -e "$d" ] && [ ! -L "$d" ]; then
+            mv "$old" "$d" || echo "Warning: Could not put back '$d'; it is in '$old'."
         fi
     done
 }
 
 # Write the archive through the user's own dangling symlink $1 at the output path (see
-# classify_output). Only that link is followed: its target must not exist, and is created
-# with noclobber, so neither a link nor a file put there meanwhile is opened.
+# classify_output). Only that link is followed: its target is created with copy_new, so
+# neither a link nor a file put there meanwhile is opened.
 publish_through_link() {
     local link="$1" target
     target=$(readlink "$link") || return 1
     [[ "$target" == /* ]] || target="$(dirname "$link")/$target"
-    if [ -e "$target" ] || [ -L "$target" ]; then
-        echo "Error: '$target' was created while the archive was being written; not replacing it."
-        return 1
-    fi
-    if ! ( set -C; cat "$output" > "$target" ); then
-        # Remove what this run wrote, and only that
-        if [ -f "$target" ] && [ ! -L "$target" ] && [ -O "$target" ]; then
-            rm -f "$target"
-        fi
-        echo "Error: Could not write the archive to '$target'."
-        return 1
-    fi
+    copy_new "$output" "$target"
+    case $? in
+        0) ;;
+        2) echo "Error: '$target' was created while the archive was being written; not replacing it."
+           return 1 ;;
+        *) echo "Error: Could not write the archive to '$target'."
+           return 1 ;;
+    esac
 }
 
 # Publish every staged file under its final name, all or nothing: the archive goes last,
 # so whoever waits for it finds its .sha256 and manifest already there, and if any step
-# fails the names already published are taken back and the staged files kept. Afterwards,
-# files found before the run that this one did not replace (with --force or Overwrite, such
-# as split parts beyond the new last one) are removed.
+# fails the names already published are taken back, the files they replaced put back, and
+# the staged files kept. Once everything is in place, files found before the run that this
+# one did not replace (with --force or Overwrite, such as split parts beyond the new last
+# one) are removed.
 publish_staged() {
     local f dest
     # Someone able to rename entries in the target directory could have swapped it
@@ -1990,6 +2031,7 @@ publish_staged() {
     shopt -s nullglob
     local staged=("$stage"/* "$stage"/.[!.]* "$stage"/..?*)
     shopt -u nullglob
+    mkdir "$stage/.replaced" || return 1
     for f in "${staged[@]}"; do
         if [ "$f" != "$output" ]; then
             publish_file "$f" "$(shown "$f")" || { unpublish; return 1; }
@@ -2004,9 +2046,12 @@ publish_staged() {
             publish_file "$output" "$dest" || { unpublish; return 1; }
         fi
     fi
+    # Everything is in place: from here on, an interrupt or a failure keeps it
+    publishing=false
+    keep_stage=false
     rm -rf "$stage"
     for f in "${found_parts[@]}"; do
-        in_list "$f" "${published[@]}" && continue
+        in_list "$f" "${linked[@]}" "${copied[@]}" && continue
         if [ "$replace_existing" = true ] && { [ -e "$f" ] || [ -L "$f" ]; }; then
             rm -f "$f" || echo "Warning: Could not remove the old '$f'."
         fi
@@ -2066,6 +2111,10 @@ cleanup_on_exit() {
     cleanup_progress
     if [ "$publishing" = true ]; then
         unpublish
+        # Interrupted: the staged files go too, unless a replaced file could not be put back
+        if [ ! -d "$stage/.replaced" ] || rmdir "$stage/.replaced" 2>/dev/null; then
+            keep_stage=false
+        fi
     fi
     if [ -n "$stage" ] && [ "$keep_stage" != true ]; then
         rm -rf "$stage"
@@ -2324,10 +2373,10 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         keep_stage=true
         publishing=true
         if ! publish_staged; then
+            publishing=false
             echo "❌ Nothing was moved into place; the files are in '$stage'."
             exit 1
         fi
-        publishing=false
         output=$(shown "$output")
         stage=""
     fi

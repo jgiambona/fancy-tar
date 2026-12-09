@@ -651,6 +651,41 @@ if [ "$(cat "$TMP/fail/f.tar.gz" "$TMP/fail/f.tar.gz.sha256" 2>/dev/null)" != "$
   FAILED=1
 fi
 
+# When publishing fails after replacing a file, the files --force replaced are put back
+rm -rf "$TMP/back" && mkdir -p "$TMP/back/b.tar.gz.txt"
+echo old > "$TMP/back/b.tar.gz"
+echo old > "$TMP/back/b.tar.gz.sha256"
+back_status=0
+$SCRIPT "$TMP/sample.txt" --hash --manifest text --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
+if [ "$back_status" -eq 0 ] || [ "$(cat "$TMP/back/b.tar.gz" "$TMP/back/b.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
+  echo "❌ Failed publish test failed: replaced files not put back"
+  FAILED=1
+fi
+rm -rf "$TMP/back"
+
+# An interrupt while publishing (here as the first file is linked into place) takes back
+# what was published, puts back what --force replaced, and removes the staged files
+int_dir="$PWD/$TMP/shims-int"
+mkdir -p "$int_dir"
+cat > "$int_dir/ln" <<EOF
+#!/bin/bash
+kill -INT \$PPID
+exec $(printf '%q' "$(command -v ln)") "\$@"
+EOF
+chmod +x "$int_dir/ln"
+rm -rf "$TMP/back" && mkdir -p "$TMP/back"
+echo old > "$TMP/back/b.tar.gz"
+echo old > "$TMP/back/b.tar.gz.sha256"
+back_status=0
+PATH="$int_dir:$PATH" $SCRIPT "$TMP/sample.txt" --hash --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
+back_left=$(cd "$TMP/back" && ls -A | tr '\n' ' ')
+if [ "$back_status" -eq 0 ] || [ "$back_left" != "b.tar.gz b.tar.gz.sha256 " ] \
+  || [ "$(cat "$TMP/back/b.tar.gz" "$TMP/back/b.tar.gz.sha256" 2>/dev/null)" != "$(printf 'old\nold')" ]; then
+  echo "❌ Interrupted publish test failed: left $back_left"
+  FAILED=1
+fi
+rm -rf "$TMP/back"
+
 # Split parts from an earlier run count as existing files: renamed around, or replaced with
 # --force, including parts beyond the new run's last one
 head -c 5000 /dev/urandom > "$TMP/random.bin"
@@ -670,6 +705,17 @@ $SCRIPT "$TMP/random.bin" --split-size=1K --force -o "$TMP/parts/a.tar.gz" </dev
 if [ "$parts_status" -ne 0 ] || [ -e "$TMP/parts/a.tar.gz.az" ] || [ -e "$TMP/parts/a_1.tar.gz" ] \
   || ! cat "$TMP/parts/a.tar.gz" "$TMP/parts"/a.tar.gz.a? | tar -tzf - 2>/dev/null | grep -q random.bin; then
   echo "❌ Existing split parts test failed (--force)"
+  FAILED=1
+fi
+
+# The parts of an earlier split run go when --force writes a single archive at its name
+rm -rf "$TMP/parts" && mkdir -p "$TMP/parts"
+$SCRIPT "$TMP/random.bin" --split-size=1K -o "$TMP/parts/a.tar.gz" </dev/null >/dev/null 2>&1 || true
+parts_status=0
+$SCRIPT "$TMP/sample.txt" --force -o "$TMP/parts/a.tar.gz" </dev/null >/dev/null 2>&1 || parts_status=$?
+if [ "$parts_status" -ne 0 ] || [ -n "$(cd "$TMP/parts" && ls -A | grep -vx a.tar.gz)" ]; then
+  echo "❌ Split replaced by a single archive test failed"
+  ls -A "$TMP/parts"
   FAILED=1
 fi
 
@@ -713,6 +759,20 @@ if [ "$nolink_status" -eq 0 ] || [ -e "$target" ] || [ -e "$TMP/nolink/a.tar.gz.
   FAILED=1
 fi
 rm -rf "$TMP/nolink"
+
+# Writing through the user's own dangling symlink at the output path follows only that link:
+# a link put at its target during the run is not followed
+rm -rf "$TMP/own" && mkdir -p "$TMP/own"
+rm -f "$target"
+ln -s own-target "$TMP/own/o.tar.gz"
+own_status=0
+PATH="$race_dir:$PATH" PLANT="$PWD/$TMP/own/own-target" $SCRIPT "$TMP/sample.txt" --use=gzip \
+  -o "$TMP/own/o.tar.gz" </dev/null >/dev/null 2>&1 || own_status=$?
+if [ "$own_status" -eq 0 ] || [ -e "$target" ]; then
+  echo "❌ Own symlink target test failed: followed a link planted at the target"
+  FAILED=1
+fi
+rm -rf "$TMP/own"
 
 # A hidden output name is staged and published like any other
 rm -rf "$TMP/hidden" && mkdir -p "$TMP/hidden"
