@@ -68,7 +68,8 @@ show_help() {
   echo ""
   echo "Exit status: 0 on success; 1 when the archive was written but tar reported a problem"
   echo "      with the files (some may be incomplete or missing in it); 2 on any failure, when"
-  echo "      nothing is written to the output names."
+  echo "      nothing is written to the output names (a device or pipe output may have received"
+  echo "      part of the archive). An interrupted run exits 128 plus the signal number."
   echo ""
   echo "Note: When using --split-size, the archive will be split into multiple parts"
   echo "      with the specified size. For example, with --split-size=100M, a 500MB"
@@ -2253,7 +2254,8 @@ publish_staged() {
     # Everything is in place: from here on, an interrupt or a failure keeps it
     publishing=false
     keep_stage=false
-    rm -rf "$stage"
+    rm -rf "$stage" || echo "⚠️  Could not remove the staging directory '$stage'."
+    return 0
 }
 
 # Show tree view if requested
@@ -2437,10 +2439,18 @@ if [ -n "$archive_pid" ]; then
     archive_status=$?
 fi
 detached_pid=""
-# A tar archive (split or not) is complete when tar only warned, but the run fails at the end.
-# zip and 7z have their own exit codes, so this is for tar alone.
+# A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.
+# zip and 7z have their own exit codes, so this is for archives tar built: a split archive
+# is built by tar unless its name ends in .zip or .7z.
+if [ -n "$split_size" ]; then
+    case "$output" in *.zip|*.7z) tar_built=false ;; *) tar_built=true ;; esac
+elif [ "$use_7z" = true ] || [ "$use_zip" = true ]; then
+    tar_built=false
+else
+    tar_built=true
+fi
 tar_warned=false
-if [ "$use_7z" != true ] && [ "$use_zip" != true ] && [ "${archive_status:-1}" -eq 3 ]; then
+if [ "$tar_built" = true ] && [ "${archive_status:-1}" -eq 3 ]; then
     tar_warned=true
     archive_status=0
 fi
