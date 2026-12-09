@@ -2629,7 +2629,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if command -v notify-send >/dev/null 2>&1; then
         notify-send "📦 fancy-tar" "$notice"
     elif command -v osascript >/dev/null 2>&1; then
-        osascript -e "display notification \"$notice\" with title \"📦 fancy-tar\""
+        # The text is an argument, never part of the AppleScript source
+        osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "📦 fancy-tar"' \
+            -e 'end run' "$notice"
     fi
 
     # Open the output folder if requested (a stream target has no folder worth opening)

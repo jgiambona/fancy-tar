@@ -601,6 +601,24 @@ else
 fi
 [ "$plain_ok" = false ] && echo "ℹ️  Skipped tar status tests without pv (tar is not GNU tar, see issue #15)"
 
+# 11e. Test the desktop notification gets the archive name as an argument, never inside
+#      the AppleScript it runs. An osascript shim records its arguments; notify-send is hidden.
+note_dir="$PWD/$TMP/shims-note"
+mkdir -p "$note_dir" "$TMP/note"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" > "$NOTE_LOG"\n' > "$note_dir/osascript"
+chmod +x "$note_dir/osascript"
+note_name='q" & (do shell script "echo x") & "'
+note_status=0
+env PATH="$note_dir:$(path_without notify-send osascript)" NOTE_LOG="$PWD/$TMP/note.log" \
+  $SCRIPT "$TMP/sample.txt" -o "$TMP/note/$note_name.tar.gz" </dev/null >/dev/null 2>&1 || note_status=$?
+if [ "$note_status" -ne 0 ] || [ "$(tail -1 "$TMP/note.log" 2>/dev/null)" != "Archive created: $TMP/note/$note_name.tar.gz" ] \
+  || head -n 6 "$TMP/note.log" | grep -qF 'shell script'; then
+  echo "❌ Notification argument test failed (status $note_status)"
+  cat "$TMP/note.log" 2>/dev/null
+  FAILED=1
+fi
+rm -rf "$TMP/note" "$TMP/note.log"
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
