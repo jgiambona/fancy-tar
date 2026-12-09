@@ -285,7 +285,8 @@ numbered_parts() {
 # Print the size in bytes of file $1 (? if it cannot be read)
 file_size() {
     local n
-    n=$({ wc -c < "$1"; } 2>/dev/null)
+    # wc may print a count before it fails to read the whole file
+    n=$({ wc -c < "$1"; } 2>/dev/null) || n=""
     n=${n//[!0-9]/}
     echo "${n:-?}"
 }
@@ -425,7 +426,7 @@ create_split_archive() {
         if [ ! -s "$f" ]; then
             echo "   ⚠️  $(shown "$f") (empty!)"
         else
-            echo "   $(shown "$f") ($(human_readable_size $size))"
+            echo "   $(shown "$f") ($(human_readable_size "$size"))"
         fi
     done
     # Write split parts file
@@ -1965,18 +1966,31 @@ existing_names() {
     done
     # 7z and zip parts, as numbered_parts finds them: a wider number only when every narrower
     # width has some, so a file such as name.7z.20241210 is not taken for a part
+    local stem="" width found="" line dir=""
     case "$name" in
-        *.7z)
-            while IFS= read -r -d '' f; do
-                echo "$f"
-            done < <(numbered_parts "$name." 3)
-            ;;
-        *.zip)
-            while IFS= read -r -d '' f; do
-                echo "$f"
-            done < <(numbered_parts "${name%.zip}.z" 2)
-            ;;
+        *.7z) stem="$name." width=3 ;;
+        *.zip) stem="${name%.zip}.z" width=2 ;;
     esac
+    if [ -n "$stem" ]; then
+        while IFS= read -r -d '' f; do
+            echo "$f"
+            found="$found$f"$'\n'
+        done < <(numbered_parts "$stem" "$width")
+        # And the parts an earlier set's list names, which numbered_parts misses once the
+        # narrower ones are gone: only names numbered as this archive's parts, in its directory
+        if [ -f "$name.parts.txt" ]; then
+            [[ "$stem" == */* ]] && dir="${stem%/*}/"
+            while IFS= read -r line; do
+                f="${line% *}"
+                f="$dir${f##*/}"
+                [[ "$f" == "$stem"* && "${f#"$stem"}" =~ ^[0-9]{$width,}$ ]] || continue
+                case $'\n'"$found" in *$'\n'"$f"$'\n'*) continue ;; esac
+                { [ -e "$f" ] || [ -L "$f" ]; } || continue
+                echo "$f"
+                found="$found$f"$'\n'
+            done < "$name.parts.txt"
+        fi
+    fi
     # Wider tar parts, of any width: those left by earlier runs need not follow one another
     # (see tar_part_globs)
     for f in "$name".z*; do

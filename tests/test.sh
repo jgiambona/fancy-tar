@@ -536,12 +536,21 @@ for opts in --zip --7z; do
     echo "$wide_out" | grep -E 'Archive size|rror|Output file'
     FAILED=1
   fi
-  # A set of one part over it, with --force, leaves only that part (and the dated files)
+  # A set of one part over it, with --force, leaves only that part (and the dated files).
+  # The zip set first loses its two-digit parts, so only its parts list names the rest; the
+  # 7z set loses its parts list, so its parts are found by their numbers alone.
+  # The list also names files that are not parts, which must be left alone.
+  if [ "$opts" = --zip ]; then
+    rm -f "$TMP/wide"/w.z[0-9][0-9]
+    printf '%s\n' "w.zip.20241210 5" "in.bin 7" >> "$TMP/wide/w.zip.parts.txt"
+  else
+    rm -f "$TMP/wide/w.7z.parts.txt"
+  fi
   wide_status=0
   wide_out=$(cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=100M --force -o "w.${opts#--}" 2>&1 </dev/null) || wide_status=$?
   left=$(cd "$TMP/wide" && ls | grep -vx 'in\.bin' | grep -v '\.parts\.txt$' | sort | tr '\n' ' ')
   want=$(printf '%s\n' "$one" "$dated" "w.${opts#--}.20241210" | sort -u | tr '\n' ' ')
-  if [ "$wide_status" -ne 0 ] || [ "$left" != "$want" ] || ! echo "$wide_out" | grep -q "in 1 part$"; then
+  if [ "$wide_status" -ne 0 ] || [ "$left" != "$want" ] || [ ! -f "$TMP/wide/in.bin" ] || ! echo "$wide_out" | grep -q "in 1 part$"; then
     echo "❌ Wide split replace test failed ($opts: status $wide_status, left: $left)"
     echo "$wide_out" | grep -E 'Archive size|rror|Overwriting'
     FAILED=1
@@ -573,8 +582,16 @@ rm -f "$TMP/parts-empty" "$TMP/parts-list"
 # file_size gives a file's size in bytes, and ? (which parts_total takes for no size) when it
 # cannot read it
 eval "$(sed -n '/^file_size() {/,/^}/p' "$SCRIPT")"
-if [ "$(file_size "$TMP/random.bin")" != 200000 ] || [ "$(file_size "$TMP/no-such-part")" != "?" ]; then
-  echo "❌ file_size test failed ('$(file_size "$TMP/random.bin")', '$(file_size "$TMP/no-such-part")')"
+# (nothing on stderr), also when wc prints a count and then fails
+wc_dir="$PWD/$TMP/shims-wc"
+mkdir -p "$wc_dir"
+printf '#!/bin/bash\necho 123\nexit 1\n' > "$wc_dir/wc"
+chmod +x "$wc_dir/wc"
+size_ok=$(file_size "$TMP/random.bin")
+size_missing=$(file_size "$TMP/no-such-part" 2>&1)
+size_failed=$(PATH="$wc_dir:$PATH"; file_size "$TMP/random.bin")
+if [ "$size_ok" != 200000 ] || [ "$size_missing" != "?" ] || [ "$size_failed" != "?" ]; then
+  echo "❌ file_size test failed ('$size_ok', '$size_missing', '$size_failed')"
   FAILED=1
 fi
 
