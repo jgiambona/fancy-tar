@@ -269,7 +269,8 @@ fi
 # 11c. Test the printed command that opens split parts works as pasted, for a name with a
 #      space and glob characters, and does not take in the .sha256 or part lists: it runs
 #      in a copy of the parts and their sidecar files (gzip -t fails on anything joined after
-#      the parts). The manifest gives the same command.
+#      the parts). The manifest gives the same command. For zip, the name has a *, which 7z
+#      must not take as a wildcard: a decoy archive it would match sits beside the parts.
 #      A second run with the same name is renamed around the existing parts.
 # zip will not split below 64 KB; random data does not compress
 head -c 200000 /dev/urandom > "$TMP/random.bin"
@@ -286,8 +287,12 @@ while IFS='|' read -r opts name hint_start check; do
   hint=$(echo "$split_out" | grep -m1 "^   $hint_start" | sed 's/^   //')
   # zip parts are .z01, .z02, ..., so copy by the name without its last extension
   rm -rf "$TMP/open" && mkdir "$TMP/open" && { cp "$TMP/${name%.*}".* "$TMP/open/" 2>/dev/null || true; }
-  if [ -z "$hint" ] || ! (cd "$TMP/open" && bash -c "$hint" && eval "$check") </dev/null >/dev/null 2>&1 \
-    || ! grep -qF -- "$hint" "$TMP/$name.txt" 2>/dev/null; then
+  if [ "$opts" = "--zip" ]; then
+    echo decoy > "$TMP/decoy.txt"
+    (cd "$TMP/open" && 7z a -tzip "${name/\*/X}" ../decoy.txt) >/dev/null 2>&1
+  fi
+  if [ -z "$hint" ] || ! (cd "$TMP/open" && bash -c "$hint" && eval "$check" && [ ! -e decoy.txt ]) </dev/null >/dev/null 2>&1 \
+    || ! grep -qxF -- "$([ -n "$opts" ] && echo "To extract:" || echo "To reassemble:") $hint" "$TMP/$name.txt" 2>/dev/null; then
     echo "❌ Split reassembly hint test failed (${opts:-tar}): $hint"
     FAILED=1
   fi
@@ -295,18 +300,82 @@ while IFS='|' read -r opts name hint_start check; do
   first="$TMP/$name"
   [ "$opts" = "--7z" ] && first="$TMP/$name.001"
   before=$(cksum < "$first" 2>/dev/null) || before=missing
-  again_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K -o "$name" 2>&1 </dev/null) || true
-  if [ "$before" = missing ] || [ "$(cksum < "$first")" != "$before" ] \
-    || ! echo "$again_out" | grep -q "Output file exists, using:"; then
+  again_status=0
+  again_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K -o "$name" 2>&1 </dev/null) || again_status=$?
+  renamed="${name%%.*}_1.${name#*.}"
+  [ "$opts" = "--7z" ] && renamed="$renamed.001"
+  if [ "$before" = missing ] || [ "$(cksum < "$first")" != "$before" ] || [ "$again_status" -ne 0 ] \
+    || ! echo "$again_out" | grep -q "Output file exists, using:" || [ ! -s "$TMP/$renamed" ]; then
     echo "❌ Split existing parts test failed (${opts:-tar})"
     echo "$again_out"
     FAILED=1
   fi
 done <<'EOF'
-|split out[1].tar.gz|cat |gzip -t combined_archive && tar -xzOf combined_archive random.bin | cmp - ../random.bin
---zip|split out[1].zip|7z x |cmp random.bin ../random.bin
+|split out[1].tar.gz|(LC_ALL=C; cat |gzip -t combined_archive && tar -xzOf combined_archive random.bin | cmp - ../random.bin
+--zip|split* out[1].zip|7z x |cmp random.bin ../random.bin
 --7z|split out[1].7z|7z x |cmp random.bin ../random.bin
 EOF
+
+# With --verify, a split zip or tar archive is not verified, and the note gives the commands
+# that do it, which work as given (for tar, with the test for its compression)
+while IFS='|' read -r opts name; do
+  if [ "$opts" = "--zip" ] && ! { command -v zip >/dev/null 2>&1 && command -v 7z >/dev/null 2>&1; }; then
+    echo "ℹ️  Skipped split zip --verify note test (zip or 7z not installed)"
+    continue
+  fi
+  rm -rf "$TMP/vnote" && mkdir "$TMP/vnote" && cp "$TMP/random.bin" "$TMP/vnote/"
+  vnote_out=$(cd "$TMP/vnote" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K --verify -o "$name" 2>&1 </dev/null) || true
+  if [ -n "$opts" ]; then
+    vcmd=$(echo "$vnote_out" | sed -n 's/^   To verify integrity, run: //p')
+    vok=$([[ "$vcmd" == "7z t "* ]] && (cd "$TMP/vnote" && bash -c "$vcmd") </dev/null >/dev/null 2>&1 && echo true) || true
+  else
+    vjoin=$(echo "$vnote_out" | grep -A1 '^   To verify integrity, first reassemble' | tail -1 | sed 's/^   //')
+    vcmd=$(echo "$vnote_out" | sed -n 's/^   and then run: //p' | sed 's/ *#.*//')
+    vok=$([[ "$vcmd" == "bzip2 -t combined_archive" ]] \
+      && (cd "$TMP/vnote" && bash -c "$vjoin" && bash -c "$vcmd") </dev/null >/dev/null 2>&1 && echo true) || true
+  fi
+  if [ "$vok" != true ]; then
+    echo "❌ Split --verify note test failed (${opts:-tar}): ${vjoin:+$vjoin; }$vcmd"
+    FAILED=1
+  fi
+done <<'EOF'
+--zip|v z.zip
+|v z.tar.bz2
+EOF
+rm -rf "$TMP/vnote"
+
+# A tar split of a single part, one of 651-676 parts (BSD split names them up to .zz), and
+# (with GNU split, which goes on from .yz to .zaaa) one of more than 676 parts: the printed
+# command joins exactly the parts, in bash and in zsh, which fails on a glob that matches
+# nothing (and, with extendedglob, reads # in a name). Where it exists, the shell runs in a
+# Czech locale, which sorts .ch after .cz
+pasted_locale=$(locale -a 2>/dev/null | grep -m1 -ix 'cs_CZ.utf-\?8') || pasted_locale=C
+for kb in 0 660 720; do
+  if [ "$kb" -eq 720 ] && ! split --version 2>/dev/null | grep -q GNU; then
+    echo "ℹ️  Skipped split test with more than 676 parts (needs GNU split)"
+    continue
+  fi
+  rm -rf "$TMP/many" && mkdir "$TMP/many"
+  head -c $((kb * 1024 + 100)) /dev/urandom > "$TMP/many/data.bin"
+  many_out=$(cd "$TMP/many" && "$OLDPWD/$SCRIPT" data.bin --split-size=1K -o "many #1 out.tar.gz" 2>&1 </dev/null) || true
+  hint=$(echo "$many_out" | grep -m1 "^   (LC_ALL=C; cat " | sed 's/^   //')
+  for sh in bash zsh; do
+    command -v "$sh" >/dev/null 2>&1 || continue
+    rm -f "$TMP/many/combined_archive"
+    sh_opts=""
+    [ "$sh" = zsh ] && sh_opts="-o extendedglob"
+    if [ -z "$hint" ] || ! (cd "$TMP/many" && LC_ALL="$pasted_locale" "$sh" $sh_opts -c "$hint" && gzip -t combined_archive \
+      && tar -xzOf combined_archive data.bin | cmp -s - data.bin) </dev/null >/dev/null 2>&1; then
+      echo "❌ Split reassembly hint test failed (${kb}K, $sh): $hint"
+      FAILED=1
+    fi
+  done
+  if [ "$kb" -eq 720 ] && [ "$(grep -c . "$TMP/many/many #1 out.tar.gz.parts.txt")" -le 676 ]; then
+    echo "❌ Split parts list test failed: $(grep -c . "$TMP/many/many #1 out.tar.gz.parts.txt") parts listed"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/many"
 
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.

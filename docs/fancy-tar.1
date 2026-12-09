@@ -230,7 +230,7 @@ This is free software; see the source for copying conditions. There is NO warran
 When using --split-size, the archive will be split into multiple parts. After creation, the script prints clear instructions for reassembling and extracting your archive:
 
 Every time an archive is split, a <output>.parts.txt file is created listing all split parts and their sizes (in bytes).
-If --hash is used with split archives, a <output>.parts.sha256 file is created with SHA256 hashes for each part. A warning is printed that these are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file.
+If --hash is used with split archives, a <output>.parts.sha256 file is created with SHA256 hashes for each part. A warning is printed that these are for individual parts. To verify a full tar archive, reassemble all parts and hash the combined file; for zip and 7z, check the set with 7z t.
 
 For tar-based archives:
   cat split.tar.gz split.tar.gz.[a-z][a-z] > combined.tar.gz
