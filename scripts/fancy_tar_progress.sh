@@ -149,23 +149,44 @@ paste_quote() {
     esac
 }
 
-# Print the parts of tar split $1 after the first, NUL-separated, in the order split wrote
-# them: the C locale sorts and matches the globs by byte (see split_open_command)
-tar_split_parts() {
-    local f LC_ALL=C
+# Print, one per line in the order split wrote them, a glob for each suffix width that tar
+# split $1 has parts of. The parts after the first (split's .aa is renamed to the archive
+# name) are .ab, .ac, ...: BSD split goes on to .zz and stops; GNU split goes from .yz to
+# .zaaa ... .zyzz, then .zzaaaa ... and so on, each width two letters wider. The C locale
+# matches the ranges by byte.
+tar_part_globs() {
+    local zs="" more="" pat parts LC_ALL=C
     shopt -s nullglob
-    for f in "$1".[a-z][a-z] "$1".z[a-z][a-z][a-z] "$1".zz[a-z][a-z][a-z][a-z]; do
-        [[ "$f" =~ \.([a-z][a-z]|z[a-z][a-z][a-z]|zz[a-z][a-z][a-z][a-z])$ ]] && printf '%s\0' "$f"
+    parts=("$1".[a-z][a-z])
+    [ ${#parts[@]} -gt 0 ] && echo '[a-z][a-z]'
+    while :; do
+        zs="${zs}z"
+        more="$more[a-z]"
+        pat="$zs[a-y][a-z]$more"
+        parts=("$1".$pat)
+        [ ${#parts[@]} -gt 0 ] || break
+        echo "$pat"
     done
     shopt -u nullglob
 }
 
+# Print the parts of tar split $1 after the first, NUL-separated, in the order split wrote
+# them (the C locale sorts each glob by byte)
+tar_split_parts() {
+    local pat f LC_ALL=C
+    shopt -s nullglob
+    while IFS= read -r pat; do
+        for f in "$1".$pat; do
+            printf '%s\0' "$f"
+        done
+    done < <(tar_part_globs "$1")
+    shopt -u nullglob
+}
+
 # Print the file name the printed commands join tar split $1 into: combined_archive, unless
-# that is the archive's own name (the join would empty its first part)
+# that is the archive's own name, however it is spelled (the join would empty its first part)
 join_target() {
-    local name
-    name=$(shown "$1")
-    if [ "${name#./}" = combined_archive ]; then
+    if [ "$(basename "$(shown "$1")")" = combined_archive ]; then
         echo combined_archive.joined
     else
         echo combined_archive
@@ -185,27 +206,23 @@ tar_test_command() {
 # Print the shell command, with the names quoted, that opens split archive $1: for zip and
 # 7z the command that extracts it, which reads the other parts itself (unzip cannot read a
 # split zip, and "zip -s 0" joins one wrongly), and for tar the command that joins the parts
-# into file $2. tar parts are the archive name, then .ab, .ac, ... (split's .aa is renamed to
-# the archive name): BSD split goes on to .zz, GNU split from .yz to .zaaa ... .zyzz and
-# .zzaaaa .... A glob is given for each suffix length that has parts, as a glob matching
-# nothing fails (and the archive name alone would also take in the .sha256 and part lists).
+# into file $2: the archive name, then a glob for each suffix width that has parts (see
+# tar_part_globs), as a glob matching nothing fails (and the archive name alone would also
+# take in the .sha256 and part lists).
 # The globs expand in the C locale, where they sort in the order split wrote the parts (in
 # others, such as Czech, "ch" sorts after "h"). 7z gets -spd, so that a * or ? in the name
 # is not taken as its own wildcard.
 split_open_command() {
-    local name pat parts cmd LC_ALL=C
+    local name pat cmd
     name=$(paste_quote "$(shown "$1")")
     case "$1" in
         *.7z)  echo "7z x -spd $name.001" ;;
         *.zip) echo "7z x -spd $name" ;;
         *)
             cmd="cat $name"
-            shopt -s nullglob
-            for pat in '[a-z][a-z]' 'z[a-y][a-z][a-z]' 'zz[a-y][a-z][a-z][a-z]'; do
-                parts=("$1".$pat)
-                [ ${#parts[@]} -gt 0 ] && cmd="$cmd $name.$pat"
-            done
-            shopt -u nullglob
+            while IFS= read -r pat; do
+                cmd="$cmd $name.$pat"
+            done < <(tar_part_globs "$1")
             echo "(LC_ALL=C; $cmd > $2)"
             ;;
     esac
@@ -322,7 +339,6 @@ create_split_archive() {
             [[ "$f" =~ \.z[0-9][0-9]$ ]] && parts+=("$f")
         done
     else
-        # GNU split goes on from .yz to .zaaa and then .zzaaaa (see split_open_command)
         while IFS= read -r -d '' f; do
             parts+=("$f")
         done < <(tar_split_parts "$output")
@@ -1855,9 +1871,11 @@ existing_names() {
     # Only a split run writes parts (or replaces those of an earlier one, which left a parts
     # list); the tar part pattern would also match name.gz or name.xz
     [ -n "$split_size" ] || [ -e "$name.parts.txt" ] || return 0
+    while IFS= read -r -d '' f; do
+        echo "$f"
+    done < <(tar_split_parts "$name")
     shopt -s nullglob
-    for f in "$name".[a-z][a-z] "$name".z[a-z][a-z][a-z] "$name".zz[a-z][a-z][a-z][a-z] \
-        "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
+    for f in "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
         echo "$f"
     done
     shopt -u nullglob

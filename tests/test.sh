@@ -377,6 +377,53 @@ for kb in 0 660 720; do
 done
 rm -rf "$TMP/many"
 
+# GNU split widens its suffixes by two letters at a time without end (.zaaa after .yz,
+# .zzaaaa after .zyzz, .zzzaaaaa ...): a split shim renames the parts to one of each width,
+# in GNU's order, and the printed command and the parts list take them all
+wide_dir="$PWD/$TMP/shims-wide"
+mkdir -p "$wide_dir"
+cat > "$wide_dir/split" <<EOF
+#!/bin/bash
+$(printf '%q' "$(command -v split)") "\$@" || exit
+prefix="\${@: -1}"
+wide=(aa ab zaaa zzaaaa zzzaaaaa zzzaaaab zzzaaaac)
+i=0
+for f in "\$prefix"[a-z][a-z]; do
+  mv "\$f" "\$prefix\${wide[\$i]}.tmp"
+  i=\$((i + 1))
+done
+for f in "\$prefix"*.tmp; do
+  mv "\$f" "\${f%.tmp}"
+done
+EOF
+chmod +x "$wide_dir/split"
+rm -rf "$TMP/wide" && mkdir "$TMP/wide"
+head -c 6000 /dev/urandom > "$TMP/wide/data.bin"
+wide_out=$(cd "$TMP/wide" && PATH="$wide_dir:$PATH" "$OLDPWD/$SCRIPT" data.bin --split-size=1K -o w.tar.gz 2>&1 </dev/null) || true
+hint=$(echo "$wide_out" | grep -m1 "^   (LC_ALL=C; cat " | sed 's/^   //')
+if [ ! -e "$TMP/wide/w.tar.gz.zzzaaaaa" ] || [ -z "$hint" ] \
+  || ! (cd "$TMP/wide" && bash -c "$hint" && gzip -t combined_archive && tar -xzOf combined_archive data.bin | cmp -s - data.bin) \
+    </dev/null >/dev/null 2>&1 \
+  || [ "$(grep -c . "$TMP/wide/w.tar.gz.parts.txt")" -ne "$(ls "$TMP/wide"/w.tar.gz* | grep -vc '\.parts\.txt$')" ]; then
+  echo "❌ Split with widening suffixes test failed: $hint"
+  ls "$TMP/wide"
+  FAILED=1
+fi
+rm -rf "$TMP/wide"
+
+# A tar split whose own name is combined_archive, however it is spelled, is joined into
+# another file, not over its first part
+rm -rf "$TMP/ca" && mkdir "$TMP/ca"
+head -c 3000 /dev/urandom > "$TMP/ca/data.bin"
+ca_out=$(cd "$TMP/ca" && "$OLDPWD/$SCRIPT" data.bin --split-size=1K -o "$PWD/combined_archive" 2>&1 </dev/null) || true
+hint=$(echo "$ca_out" | grep -m1 "^   (LC_ALL=C; cat " | sed 's/^   //')
+if [ -z "$hint" ] || ! (cd "$TMP/ca" && bash -c "$hint" && tar -xOf combined_archive.joined data.bin | cmp -s - data.bin) \
+  </dev/null >/dev/null 2>&1; then
+  echo "❌ Split named combined_archive test failed: $hint"
+  FAILED=1
+fi
+rm -rf "$TMP/ca"
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
