@@ -407,7 +407,10 @@ create_split_archive() {
         parts_hash_file="${output}.parts.sha256"
         : > "$parts_hash_file"
         for f in "${parts[@]}"; do
-            sha256_line "$f" >> "$parts_hash_file"
+            if ! sha256_line "$f" >> "$parts_hash_file"; then
+                echo "❌ Could not hash $(shown "$f")."
+                return 1
+            fi
         done
         echo "⚠️  SHA256 hashes for split parts saved to: $(shown "$parts_hash_file")"
         if [[ "$output" == *.7z || "$output" == *.zip ]]; then
@@ -455,6 +458,7 @@ create_split_archive() {
                 echo "✅ 7z split archive verified successfully."
             else
                 echo "❌ 7z split archive verification failed."
+                return 1
             fi
         fi
     fi
@@ -1973,7 +1977,7 @@ if [ ${#found_parts[@]} -gt 0 ]; then
                 ;;
             c|cancel)
                 echo "Operation cancelled."
-                exit 0
+                exit 2
                 ;;
             *)
                 output=$(get_next_filename "$output")
@@ -2448,6 +2452,13 @@ fi
 # Clean up progress monitoring
 cleanup_progress
 
+# Stop after a check of the staged archive fails: the staging directory is removed on exit,
+# so nothing is written to the output names
+fail_before_publish() {
+    echo "❌ $1; nothing was written to $(shown "$output")."
+    exit 2
+}
+
 # Move manifest generation to after archive creation but before encryption
 if [ "${archive_status:-1}" -eq 0 ]; then
     # Get final archive size using ls for more accurate size (a device has no size to report)
@@ -2481,7 +2492,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             fi
         else
             show_command "Verifying archive" verify_archive "$output"
-            verify_archive "$output"
+            verify_archive "$output" || fail_before_publish "Archive verification failed"
         fi
     fi
 
@@ -2565,17 +2576,21 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         if have_password; then
             # 7z asks for the password when it reaches encrypted data, and reads it from stdin
             show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
-            wait_untied 7z t "$output" < <(feed_password)
+            wait_untied 7z t "$output" < <(feed_password) \
+                || fail_before_publish "Archive verification failed"
         else
             show_command "Verifying 7z archive" verify_archive "$output"
-            verify_archive "$output"
+            verify_archive "$output" || fail_before_publish "Archive verification failed"
         fi
     fi
 
-    # Generate hash if requested
-    if [ "$hash_output" = true ]; then
+    # Generate hash if requested. A split 7z set has no file at the output name (its parts
+    # are .001, .002, ...); create_split_archive hashed each part.
+    if [ "$hash_output" = true ] && [ -n "$split_size" ] && [ ! -f "$output" ]; then
+        :
+    elif [ "$hash_output" = true ]; then
         show_command "Generating SHA256 hash" shasum -a 256 "$(shown "$output")" ">" "$(shown "$output").sha256"
-        sha256_line "$output" > "$output.sha256"
+        sha256_line "$output" > "$output.sha256" || fail_before_publish "Could not hash the archive"
         echo "🔒 SHA256 hash saved to: $(shown "$output").sha256"
     fi
 

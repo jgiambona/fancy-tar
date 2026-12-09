@@ -619,6 +619,65 @@ if [ "$note_status" -ne 0 ] || [ "$(tail -1 "$TMP/note.log" 2>/dev/null)" != "Ar
 fi
 rm -rf "$TMP/note" "$TMP/note.log"
 
+# 11f. Test a failed --verify or hash stops the run with exit 2 before anything is written:
+#      with --force, the old file is kept and nothing else appears. Shims fail gzip -t,
+#      unzip -t, 7z t and shasum. Cancel at the overwrite prompt also exits 2.
+check_dir="$PWD/$TMP/shims-check"
+mkdir -p "$check_dir"
+printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v gzip)" > "$check_dir/gzip"
+printf '#!/bin/bash\ncat >/dev/null\nexit 1\n' > "$check_dir/shasum"
+command -v unzip >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v unzip)" > "$check_dir/unzip"
+command -v 7z >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = t ] && exit 2\nexec %q "$@"\n' "$(command -v 7z)" > "$check_dir/7z"
+chmod +x "$check_dir"/*
+# name|shim|options|archive extension
+while IFS='|' read -r case_name shim opts ext; do
+  [ -z "$case_name" ] && continue
+  [ -x "$check_dir/$shim" ] || continue
+  rm -rf "$TMP/check"
+  mkdir -p "$TMP/check"
+  echo old > "$TMP/check/c.$ext"
+  case_status=0
+  case_out=$(env PATH="$check_dir:$PATH" $SCRIPT "$TMP/random.bin" $opts --force -o "$TMP/check/c.$ext" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 2 ] || [ "$(ls -A "$TMP/check")" != "c.$ext" ] || [ "$(cat "$TMP/check/c.$ext")" != old ]; then
+    echo "❌ Failed check test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -5
+    ls -A "$TMP/check"
+    FAILED=1
+  fi
+done <<'EOF'
+verify-gzip|gzip|--use=gzip --verify|tar.gz
+verify-zip|unzip|--zip --verify|zip
+verify-7z|7z|--7z --verify|7z
+verify-7z-split|7z|--7z --verify --split-size=64K|7z
+hash|shasum|--hash|tar.gz
+hash-split|shasum|--hash --split-size=64K|tar.gz
+EOF
+rm -rf "$TMP/check"
+# The prompt needs a terminal: script gives it one, and passes it the answer. Input sent
+# before the prompt may be discarded, so the answer is repeated until the run ends.
+if ! command -v script >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
+  echo "ℹ️  Skipped Cancel test (needs perl and script)"
+else
+  mkdir -p "$TMP/check"
+  echo old > "$TMP/check/c.tar.gz"
+  rm -f "$TMP/cancel.status"
+  run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" -o "$TMP/check/c.tar.gz") > $(printf '%q' "$TMP/cancel.out") 2>&1; echo \$? > $(printf '%q' "$TMP/cancel.status")"
+  if script --version 2>/dev/null | grep -q util-linux; then
+    pty=(script -qec "$run" /dev/null)
+  else
+    pty=(script -q /dev/null bash -c "$run")
+  fi
+  perl -e '$| = 1; $SIG{PIPE} = sub { exit }; for (1..120) { select(undef, undef, undef, 0.5); print "c\n" }' \
+    | perl -e 'alarm 60; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+  if [ "$(cat "$TMP/cancel.status" 2>/dev/null)" != 2 ] || ! grep -q "Operation cancelled" "$TMP/cancel.out" 2>/dev/null \
+    || [ "$(ls -A "$TMP/check")" != c.tar.gz ] || [ "$(cat "$TMP/check/c.tar.gz")" != old ]; then
+    echo "❌ Cancel test failed (status $(cat "$TMP/cancel.status" 2>/dev/null))"
+    tail -5 "$TMP/cancel.out" 2>/dev/null
+    FAILED=1
+  fi
+  rm -rf "$TMP/check" "$TMP/cancel.out" "$TMP/cancel.status"
+fi
+
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
