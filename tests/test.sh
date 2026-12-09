@@ -441,15 +441,15 @@ if [ -z "$hint" ] || ! (cd "$TMP/ca" && bash -c "$hint" && tar -xOf combined_arc
 fi
 rm -rf "$TMP/ca"
 
-# 11d. Test a failing stage of the tar pipeline fails the run and leaves no archive, while a
-#      GNU tar warning (exit 1, such as a file changed as it was read) keeps a usable
-#      archive but still fails the run. A tar shim runs the real tar, then exits as told and
-#      names itself GNU tar or not; pv is replaced by cat to force the pv path, or hidden for
-#      the path where tar compresses, and --split-size takes the split path.
+# 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
+#      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the
+#      archive and exits 1. A tar shim runs the real tar, then exits as told and names itself
+#      GNU tar or not; gzip, pigz, split, zip and mv shims fail when told to. pv is replaced
+#      by cat (or fails) for the pv path, or hidden for the path where tar compresses, and
+#      --split-size takes the split path.
 shim_tar_dir="$PWD/$TMP/shims-tar"
-mkdir -p "$shim_tar_dir/pv" "$shim_tar_dir/plain"
-for d in pv plain; do
-  cat > "$shim_tar_dir/$d/tar" <<EOF
+mkdir -p "$shim_tar_dir/bin" "$shim_tar_dir/pv"
+cat > "$shim_tar_dir/bin/tar" <<EOF
 #!/bin/bash
 if [ "\$1" = --version ]; then
   [ "\$TAR_FLAVOUR" = gnu ] && echo "tar (GNU tar) 1.35" || echo "bsdtar 3.7.2"
@@ -458,46 +458,54 @@ fi
 $(printf '%q' "$(command -v tar)") "\$@" || exit
 exit "\${TAR_EXIT:-0}"
 EOF
-  chmod +x "$shim_tar_dir/$d/tar"
-  # The script uses pigz for .gz when it is installed
-  for gz in gzip pigz; do
-    command -v "$gz" >/dev/null 2>&1 || continue
-    cat > "$shim_tar_dir/$d/$gz" <<EOF
+# The script uses pigz for .gz when it is installed. A failing tool reads its input first,
+# so the command before it is not stopped by a closed pipe.
+for tool in gzip pigz split; do
+  command -v "$tool" >/dev/null 2>&1 || continue
+  cat > "$shim_tar_dir/bin/$tool" <<EOF
 #!/bin/bash
-[ -n "\$GZIP_FAIL" ] && { cat >/dev/null; exit 1; }
-exec $(printf '%q' "$(command -v "$gz")") "\$@"
+case "\$FAIL_TOOL" in *$tool*) cat >/dev/null; exit 1 ;; esac
+exec $(printf '%q' "$(command -v "$tool")") "\$@"
 EOF
-    chmod +x "$shim_tar_dir/$d/$gz"
-  done
 done
+if command -v zip >/dev/null 2>&1; then
+  printf '#!/bin/bash\n%q "$@" || exit\nexit "${ZIP_EXIT:-0}"\n' "$(command -v zip)" > "$shim_tar_dir/bin/zip"
+fi
+# mv fails to move the first split part into place when told to
+printf '#!/bin/bash\n[ -n "$MV_FAIL_AA" ] && [[ "$1" == *.aa ]] && exit 1\nexec %q "$@"\n' "$(command -v mv)" > "$shim_tar_dir/bin/mv"
+printf '#!/bin/bash\ncat\n[ -n "$PV_FAIL" ] && exit 1\nexit 0\n' > "$shim_tar_dir/pv/pv"
+chmod +x "$shim_tar_dir"/bin/* "$shim_tar_dir/pv/pv"
 # Without pv, tar is given -f after the file list, which only GNU tar accepts (issue #15)
 tar --version 2>/dev/null | grep -q 'GNU tar' && plain_ok=true || plain_ok=false
-printf '#!/bin/bash\nexec cat\n' > "$shim_tar_dir/pv/pv"
-chmod +x "$shim_tar_dir/pv/pv"
-plain_path="$shim_tar_dir/plain:$(path_without pv)"
-# name|env|mode|expect: keep (status 1, usable archive kept) or fail (status 1, no archive)
-while IFS='|' read -r case_name case_env mode expect; do
+plain_path="$shim_tar_dir/bin:$(path_without pv)"
+# Print the archive's one file (random.bin) to stdout: the parts joined when split, and
+# decompressed when the name ends in .gz
+archive_content() {
+  if [ "$2" = split ]; then cat "$1" "$1".[a-z][a-z]; else cat "$1"; fi |
+    case "$1" in *.gz) gzip -dc ;; *) cat ;; esac | tar -xOf -
+}
+# name|env|mode|archive extension|extra option|expect: keep (status 1, the archive kept
+# whole) or fail (status 2, nothing kept)
+while IFS='|' read -r case_name case_env mode ext opt expect; do
   [ -z "$case_name" ] && continue
   [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
-  # bsdtar compresses within itself, so a gzip failure cannot reach the plain path
-  case_path="$shim_tar_dir/pv:$PATH"
+  case_path="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH"
   [ "$mode" = plain ] && case_path="$plain_path"
-  out="$TMP/pipe-$case_name.tar.gz"
+  out="$TMP/pipe-$case_name.$ext"
   extra=()
   [ "$mode" = split ] && extra=(--split-size=1K)
+  [ -n "$opt" ] && extra+=("$opt")
   case_status=0
   case_out=$(env PATH="$case_path" $case_env $SCRIPT "$TMP/random.bin" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
   ok=true
-  [ "$case_status" -eq 1 ] || ok=false
   if [ "$expect" = keep ]; then
+    [ "$case_status" -eq 1 ] || ok=false
     echo "$case_out" | grep -q "tar reported a problem" || ok=false
-    if [ "$mode" = split ]; then
-      cat "$out" "$out".[a-z][a-z] 2>/dev/null | tar -tzf - 2>/dev/null | grep -q random.bin || ok=false
-    else
-      tar -tzf "$out" 2>/dev/null | grep -q random.bin || ok=false
-    fi
+    echo "$case_out" | grep -q "created successfully" && ok=false
+    archive_content "$out" "$mode" 2>/dev/null | cmp -s - "$TMP/random.bin" || ok=false
   else
-    echo "$case_out" | grep -q "Compression failed" || ok=false
+    [ "$case_status" -eq 2 ] || ok=false
+    echo "$case_out" | grep -q "Archive creation failed" || ok=false
     [ -z "$(ls -A "$TMP" | grep -F "pipe-$case_name")" ] || ok=false
   fi
   if [ "$ok" = false ]; then
@@ -506,18 +514,66 @@ while IFS='|' read -r case_name case_env mode expect; do
     FAILED=1
   fi
 done <<'EOF'
-gnu-warn-pv|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|keep
-gnu-warn-plain|TAR_FLAVOUR=gnu TAR_EXIT=1|plain|keep
-gnu-warn-split|TAR_FLAVOUR=gnu TAR_EXIT=1|split|keep
-gnu-fatal-pv|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|fail
-gnu-fatal-plain|TAR_FLAVOUR=gnu TAR_EXIT=2|plain|fail
-gnu-fatal-split|TAR_FLAVOUR=gnu TAR_EXIT=2|split|fail
-bsd-error-pv|TAR_FLAVOUR=bsd TAR_EXIT=1|pv|fail
-bsd-error-plain|TAR_FLAVOUR=bsd TAR_EXIT=1|plain|fail
-bsd-error-split|TAR_FLAVOUR=bsd TAR_EXIT=1|split|fail
-gzip-fail-pv|GZIP_FAIL=1|pv|fail
-gzip-fail-split|GZIP_FAIL=1|split|fail
+gnu-warn-pv|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|tar.gz||keep
+gnu-warn-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|tar|-n|keep
+gnu-warn-plain|TAR_FLAVOUR=gnu TAR_EXIT=1|plain|tar.gz||keep
+gnu-warn-split|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar.gz||keep
+gnu-warn-split-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar||keep
+gnu-fatal-pv|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar.gz||fail
+gnu-fatal-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar|-n|fail
+gnu-fatal-plain|TAR_FLAVOUR=gnu TAR_EXIT=2|plain|tar.gz||fail
+gnu-fatal-split|TAR_FLAVOUR=gnu TAR_EXIT=2|split|tar.gz||fail
+gnu-fatal-split-raw|TAR_FLAVOUR=gnu TAR_EXIT=2|split|tar||fail
+bsd-error-pv|TAR_FLAVOUR=bsd TAR_EXIT=1|pv|tar.gz||fail
+bsd-error-plain|TAR_FLAVOUR=bsd TAR_EXIT=1|plain|tar.gz||fail
+bsd-error-split|TAR_FLAVOUR=bsd TAR_EXIT=1|split|tar.gz||fail
+gzip-fail-pv|FAIL_TOOL=gzip,pigz|pv|tar.gz||fail
+gzip-fail-plain|FAIL_TOOL=gzip,pigz|plain|tar.gz||fail
+gzip-fail-split|FAIL_TOOL=gzip,pigz|split|tar.gz||fail
+warn-and-gzip-fail-pv|TAR_FLAVOUR=gnu TAR_EXIT=1 FAIL_TOOL=gzip,pigz|pv|tar.gz||fail
+pv-fail|PV_FAIL=1|pv|tar.gz||fail
+split-fail|FAIL_TOOL=split|split|tar||fail
+split-rename-fail|MV_FAIL_AA=1|split|tar||fail
 EOF
+# With --print-filename a warned run prints the names it kept and exits 1; a failed one
+# prints no name on a line of its own and exits 2
+for mode in pv split; do
+  extra=()
+  [ "$mode" = split ] && extra=(--split-size=64K)
+  for tar_exit in 1 2; do
+    out="$PWD/$TMP/pipe-pf-$mode-$tar_exit.tar.gz"
+    case_status=0
+    case_out=$(env PATH="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH" TAR_FLAVOUR=gnu TAR_EXIT=$tar_exit $SCRIPT "$TMP/random.bin" "${extra[@]}" --print-filename -o "$out" 2>/dev/null </dev/null) || case_status=$?
+    if [ "$tar_exit" -eq 1 ]; then
+      [ "$case_status" -eq 1 ] && echo "$case_out" | grep -qxF "$out" && [ -f "$out" ]
+    else
+      [ "$case_status" -eq 2 ] && ! echo "$case_out" | grep -qxF "$out" && [ ! -e "$out" ]
+    fi || {
+      echo "❌ --print-filename tar status test failed ($mode, tar exit $tar_exit: status $case_status)"
+      echo "$case_out" | tail -5
+      FAILED=1
+    }
+  done
+done
+# tar writes the archive to the pipe, wherever TAPE points
+case_status=0
+case_out=$(env PATH="$shim_tar_dir/pv:$PATH" TAPE="$PWD/$TMP/pipe-tape-device" $SCRIPT "$TMP/random.bin" -o "$TMP/pipe-tape.tar.gz" 2>&1 </dev/null) || case_status=$?
+if [ "$case_status" -ne 0 ] || ! archive_content "$TMP/pipe-tape.tar.gz" pv 2>/dev/null | cmp -s - "$TMP/random.bin"; then
+  echo "❌ TAPE test failed (status $case_status)"
+  echo "$case_out" | tail -5
+  FAILED=1
+fi
+rm -f "$TMP/pipe-tape-device"
+# An exit status of 3 from zip is a failure, not a tar warning
+if command -v zip >/dev/null 2>&1; then
+  case_status=0
+  case_out=$(env PATH="$shim_tar_dir/bin:$PATH" ZIP_EXIT=3 $SCRIPT "$TMP/random.bin" --zip -o "$TMP/pipe-zip3.zip" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 2 ] || [ -e "$TMP/pipe-zip3.zip" ] || echo "$case_out" | grep -q "tar reported"; then
+    echo "❌ zip exit status test failed (status $case_status)"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+fi
 # An unreadable input, with the real tar (root reads it anyway)
 if [ "$(id -u)" -ne 0 ]; then
   mkdir -p "$TMP/unreadable"
@@ -533,7 +589,7 @@ if [ "$(id -u)" -ne 0 ]; then
     out="$TMP/pipe-unreadable-$mode.tar.gz"
     case_status=0
     case_out=$(PATH="$case_path" $SCRIPT "$TMP/unreadable" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
-    if [ "$case_status" -ne 1 ] || [ -n "$(ls -A "$TMP" | grep -F "pipe-unreadable-$mode")" ]; then
+    if [ "$case_status" -ne 2 ] || [ -n "$(ls -A "$TMP" | grep -F "pipe-unreadable-$mode")" ]; then
       echo "❌ Unreadable input test failed ($mode: status $case_status)"
       echo "$case_out" | tail -5
       FAILED=1
