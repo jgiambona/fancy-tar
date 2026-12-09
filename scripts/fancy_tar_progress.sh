@@ -135,6 +135,107 @@ verify_archive() {
   return 0
 }
 
+# Print $1 quoted for pasting into bash or zsh: in single quotes, which neither expands
+# (printf %q leaves # and ~ to zsh's extendedglob and a leading = to its EQUALS option, and
+# in bash 3.2 also a leading ~, and splits multibyte characters). A name with a control
+# character keeps printf %q's $'...' form, so it stays on one line. A leading - gets ./ so
+# that it is not read as an option.
+paste_quote() {
+    local s="$1" q="'\\''"
+    [[ "$s" == -* ]] && s="./$s"
+    case "$s" in
+        *[[:cntrl:]]*) printf '%q\n' "$s" ;;
+        *) printf "'%s'\n" "${s//\'/$q}" ;;
+    esac
+}
+
+# Print, one per line in the order split wrote them, a glob for each suffix width that tar
+# split $1 has parts of. The parts after the first (split's .aa is renamed to the archive
+# name) are .ab, .ac, ...: BSD split goes on to .zz and stops; GNU split goes from .yz to
+# .zaaa ... .zyzz, then .zzaaaa ... and so on, each width two letters wider. The C locale
+# matches the ranges by byte.
+tar_part_globs() {
+    local zs="" more="" pat parts LC_ALL=C
+    shopt -s nullglob
+    parts=("$1".[a-z][a-z])
+    [ ${#parts[@]} -gt 0 ] && echo '[a-z][a-z]'
+    while :; do
+        zs="${zs}z"
+        more="$more[a-z]"
+        pat="$zs[a-y][a-z]$more"
+        parts=("$1".$pat)
+        [ ${#parts[@]} -gt 0 ] || break
+        echo "$pat"
+    done
+    shopt -u nullglob
+}
+
+# True when $1 is a tar part suffix GNU split uses past .yz: k z's, then a letter up to y,
+# then k + 1 more letters (zaaa, zzaaaa, ...)
+is_wide_tar_suffix() {
+    local zs="${1%%[!z]*}" LC_ALL=C
+    local rest="${1#"$zs"}"
+    [ ${#zs} -ge 1 ] && [ ${#rest} -eq $((${#zs} + 2)) ] && [[ "$rest" =~ ^[a-y][a-z]+$ ]]
+}
+
+# Print the parts of tar split $1 after the first, NUL-separated, in the order split wrote
+# them (the C locale sorts each glob by byte)
+tar_split_parts() {
+    local pat f LC_ALL=C
+    shopt -s nullglob
+    while IFS= read -r pat; do
+        for f in "$1".$pat; do
+            printf '%s\0' "$f"
+        done
+    done < <(tar_part_globs "$1")
+    shopt -u nullglob
+}
+
+# Print the file name the printed commands join tar split $1 into: combined_archive, unless
+# that is the archive's own name, however it is spelled (the join would empty its first part)
+join_target() {
+    if [ "$(basename "$(shown "$1")")" = combined_archive ]; then
+        echo combined_archive.joined
+    else
+        echo combined_archive
+    fi
+}
+
+# Print the command that tests joined tar archive $2, compressed as archive name $1 says
+tar_test_command() {
+    case "$1" in
+        *.gz)  echo "gzip -t $2   # or   tar -tf $2" ;;
+        *.bz2) echo "bzip2 -t $2   # or   tar -tf $2" ;;
+        *.xz)  echo "xz -t $2   # or   tar -tf $2" ;;
+        *)     echo "tar -tf $2" ;;
+    esac
+}
+
+# Print the shell command, with the names quoted, that opens split archive $1: for zip and
+# 7z the command that extracts it, which reads the other parts itself (unzip cannot read a
+# split zip, and "zip -s 0" joins one wrongly), and for tar the command that joins the parts
+# into file $2: the archive name, then a glob for each suffix width that has parts (see
+# tar_part_globs), as a glob matching nothing fails (and the archive name alone would also
+# take in the .sha256 and part lists).
+# The globs expand in the C locale, where they sort in the order split wrote the parts (in
+# others, such as Czech, "ch" sorts after "h"). 7z gets -spd, so that a * or ? in the name
+# is not taken as its own wildcard.
+split_open_command() {
+    local name pat cmd
+    name=$(paste_quote "$(shown "$1")")
+    case "$1" in
+        *.7z)  echo "7z x -spd $name.001" ;;
+        *.zip) echo "7z x -spd $name" ;;
+        *)
+            cmd="cat $name"
+            while IFS= read -r pat; do
+                cmd="$cmd $name.$pat"
+            done < <(tar_part_globs "$1")
+            echo "(LC_ALL=C; $cmd > $2)"
+            ;;
+    esac
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -246,9 +347,9 @@ create_split_archive() {
             [[ "$f" =~ \.z[0-9][0-9]$ ]] && parts+=("$f")
         done
     else
-        for f in "$output".[a-z][a-z]; do
-            [[ "$f" =~ \.([a-z][a-z])$ ]] && parts+=("$f")
-        done
+        while IFS= read -r -d '' f; do
+            parts+=("$f")
+        done < <(tar_split_parts "$output")
     fi
     shopt -u nullglob
     for f in "${parts[@]}"; do
@@ -276,7 +377,11 @@ create_split_archive() {
             sha256_line "$f" >> "$parts_hash_file"
         done
         echo "⚠️  SHA256 hashes for split parts saved to: $(shown "$parts_hash_file")"
-        echo "⚠️  These hashes are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file."
+        if [[ "$output" == *.7z || "$output" == *.zip ]]; then
+            echo "⚠️  These hashes are for individual parts. To check the whole set, run: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
+        else
+            echo "⚠️  These hashes are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file."
+        fi
     fi
 
     # Warn if any part is missing or empty
@@ -294,20 +399,17 @@ create_split_archive() {
     # Print reassembly instructions
     echo ""
     echo "To reassemble and verify your split archive:"
+    echo "   $(split_open_command "$output" "$(join_target "$output")")"
     if [[ "$output" == *.7z ]]; then
-        echo "   7z x $(shown "$output").001"
         echo "   (Make sure all .7z.0* parts are present in the same directory)"
-    else
-        echo "   cat $(shown "$output")* > combined_archive"
-        if [[ "$output" == *.gz ]]; then
-            echo "   gzip -t combined_archive   # or   tar -tf combined_archive"
-        elif [[ "$output" == *.bz2 ]]; then
-            echo "   bzip2 -t combined_archive   # or   tar -tf combined_archive"
-        elif [[ "$output" == *.xz ]]; then
-            echo "   xz -t combined_archive   # or   tar -tf combined_archive"
-        else
-            echo "   tar -tf combined_archive"
+    elif [[ "$output" == *.zip ]]; then
+        echo "   (Make sure all .z01, .z02, ... parts are present in the same directory;"
+        echo "   unzip cannot read a split zip)"
+        if ! command -v 7z >/dev/null 2>&1; then
+            echo "   7z is not installed here: install 7-Zip (p7zip) wherever you extract it."
         fi
+    else
+        echo "   $(tar_test_command "$output" "$(join_target "$output")")"
     fi
     echo ""
 
@@ -315,8 +417,8 @@ create_split_archive() {
     if [[ "$output" == *.7z ]] && [ "$verify" = true ]; then
         first_part="${output}.001"
         if [ -f "$first_part" ]; then
-            echo "🔍 Verifying 7z split archive using: 7z t $(shown "$first_part")"
-            if 7z t "$first_part"; then
+            echo "🔍 Verifying 7z split archive using: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
+            if 7z t -spd "$first_part"; then
                 echo "✅ 7z split archive verified successfully."
             else
                 echo "❌ 7z split archive verification failed."
@@ -588,7 +690,12 @@ write_manifest() {
         echo "Split archive parts:" >> "$manifest_file"
         cat "$split_parts_file" >> "$manifest_file"
         echo >> "$manifest_file"
-        echo "To reassemble: cat $(shown "$archive")* > combined && [extract as usual]" >> "$manifest_file"
+        if [[ "$archive" == *.7z || "$archive" == *.zip ]]; then
+            echo "To extract: $(split_open_command "$archive")" >> "$manifest_file"
+        else
+            echo "To reassemble: $(split_open_command "$archive" "$(join_target "$archive")")" >> "$manifest_file"
+            echo "Then extract $(join_target "$archive") as usual." >> "$manifest_file"
+        fi
     fi
     rm -rf "$tempdir"
 }
@@ -1760,7 +1867,7 @@ planned_names() {
 # split parts. A symlink counts even when it dangles, except the user's own symlink at the
 # output path itself (see classify_output), which the archive is written through.
 existing_names() {
-    local name="$1" f
+    local name="$1" f LC_ALL=C
     while IFS= read -r f; do
         if [ -e "$f" ]; then
             echo "$f"
@@ -1775,6 +1882,11 @@ existing_names() {
     shopt -s nullglob
     for f in "$name".[a-z][a-z] "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
         echo "$f"
+    done
+    # Wider tar parts, of any width: those left by earlier runs need not follow one another
+    # (see tar_part_globs)
+    for f in "$name".z*; do
+        is_wide_tar_suffix "${f#"$name".}" && echo "$f"
     done
     shopt -u nullglob
 }
@@ -2309,10 +2421,18 @@ if [ "${archive_status:-1}" -eq 0 ]; then
 
     # Verify archive if requested (before encryption, except for 7z)
     if [ "$verify" = true ] && [ "$use_7z" != true ]; then
-        if [ -n "$split_size" ]; then
+        if [ -n "$split_size" ] && [[ "$output" == *.7z ]]; then
+            # A split 7z set is tested by create_split_archive
+            :
+        elif [ -n "$split_size" ]; then
             echo "⚠️  Verification skipped: Archive was split into multiple parts."
-            echo "   To verify integrity, first reassemble all parts (e.g., cat $(shown "$output")* > combined.tar.gz) and then run:"
-            echo "   gzip -t combined.tar.gz   or   tar -tf combined.tar.gz"
+            if [[ "$output" == *.zip ]]; then
+                echo "   To verify integrity, run: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
+            else
+                echo "   To verify integrity, first reassemble all parts:"
+                echo "   $(split_open_command "$output" "$(join_target "$output")")"
+                echo "   and then run: $(tar_test_command "$output" "$(join_target "$output")")"
+            fi
         else
             show_command "Verifying archive" verify_archive "$output"
             verify_archive "$output"
@@ -2393,8 +2513,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         echo "✅ Encryption complete"
     fi
 
-    # For 7z, verify after creation (with password if set)
-    if [ "$verify" = true ] && [ "$use_7z" = true ]; then
+    # For 7z, verify after creation (with password if set); a split set was tested by
+    # create_split_archive, through its first part
+    if [ "$verify" = true ] && [ "$use_7z" = true ] && [ -z "$split_size" ]; then
         if have_password; then
             # 7z asks for the password when it reaches encrypted data, and reads it from stdin
             show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"

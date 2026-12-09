@@ -510,7 +510,7 @@ After splitting, the script prints clear instructions for reassembling and extra
 
 - **For tar-based archives:**
   ```bash
-  cat split.tar.gz* > combined.tar.gz
+  cat split.tar.gz split.tar.gz.[a-z][a-z] > combined.tar.gz
   gzip -t combined.tar.gz   # or   tar -tf combined.tar.gz
   # Then extract as usual:
   tar -xzf combined.tar.gz
@@ -522,25 +522,28 @@ After splitting, the script prints clear instructions for reassembling and extra
   ```
 - **For zip archives:**
   ```bash
-  zip -F split.zip --out combined.zip
-  unzip combined.zip
+  7z x split.zip
+  # (Make sure all .z01, .z02, ... parts are present in the same directory)
   ```
+  unzip cannot read a split zip, and joining one with `zip -s 0` or `zip -F` can produce a damaged archive, so use 7z.
 
 #### Verification
 
 - For 7z split archives, if you use the `--verify` flag, fancy-tar will automatically run `7z t` on the first part after creation to verify the whole set.
-- For tar and zip split archives, you should reassemble all parts and then verify the combined archive as shown above.
+- For tar split archives, you should reassemble all parts and then verify the combined archive as shown above. For zip split archives, run `7z t split.zip`.
 
 #### Limitations and Caveats
 
-- Verification (`--verify`) is skipped for split archives. You must reassemble all parts before verifying integrity.
+- Verification (`--verify`) of a split tar or zip archive is not run automatically: the commands to do it are printed (reassemble a tar split first; check a zip set with `7z t`). A split 7z set is tested automatically.
 - If any required tool is missing (`split`, `7z`, or `zip`), the script will print an actionable error message.
 - If the split operation fails, all split parts are cleaned up to avoid confusion.
 - If any part is missing or empty, a warning is printed.
 - For 7z, verification can be performed on the first part (`7z t split.7z.001`).
 - Currently, splitting is performed before encryption. Splitting after encryption is not yet supported for all formats.
 - Every time an archive is split, a `<output>.parts.txt` file is created listing all split parts and their sizes (in bytes). This helps with verification and reassembly.
-- If --hash is used with split archives, a `<output>.parts.sha256` file is created with SHA256 hashes for each part. A warning is printed that these are for individual parts, not the reassembled archive. To verify the full archive, reassemble all parts and hash the combined file.
+- The commands printed and written to the manifest quote the archive name, so they can be pasted as they are into bash or zsh.
+- A tar split of more than 676 parts (GNU split) goes on from `.yz` to `.zaaa`; the printed command includes those parts. macOS split goes up to `.zz` and stops at 676 parts.
+- If --hash is used with split archives, a `<output>.parts.sha256` file is created with SHA256 hashes for each part. A warning is printed that these are for individual parts. To verify a full tar archive, reassemble all parts and hash the combined file; for zip and 7z, check the set with `7z t`.
 
 ### Manifest Generation
 
