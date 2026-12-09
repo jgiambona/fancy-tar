@@ -442,28 +442,98 @@ fi
 rm -rf "$TMP/ca"
 
 # 11c2. Test the summary of a split archive gives the size of all its parts, without errors,
-#       and the parts list names every part (zip's .z01, .z02, ... included)
+#       the parts list names every part (zip's .z01, .z02, ... included), and
+#       --print-filename prints each part's whole name
 for opts in "" --zip --7z; do
-  [ -n "$opts" ] && ! command -v "${opts#--}" >/dev/null 2>&1 && continue
+  if [ -n "$opts" ] && ! command -v "${opts#--}" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped split $opts size test (${opts#--} not installed)"
+    continue
+  fi
   case "$opts" in --zip) ext=zip ;; --7z) ext=7z ;; *) ext=tar.gz ;; esac
   name="size ${ext%%.*}.$ext"
-  size_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K -o "$name" 2>&1 </dev/null) || true
+  size_status=0
+  size_out=$(cd "$TMP" && "$OLDPWD/$SCRIPT" random.bin $opts --split-size=64K --print-filename -o "$name" 2>&1 </dev/null) || size_status=$?
   # Every file of the set, from the name without its last extension (zip's parts drop .zip)
   on_disk=0
   count=0
+  printed=true
   for f in "$TMP/${name%.*}".*; do
     case "$f" in *.parts.txt|*.parts.sha256|*.sha256) continue ;; esac
     on_disk=$((on_disk + $(wc -c < "$f")))
     count=$((count + 1))
+    echo "$size_out" | grep -qxF "${f#"$TMP"/}" || printed=false
   done
   listed=$(awk '{ total += $NF } END { print total + 0 }' "$TMP/$name.parts.txt" 2>/dev/null)
-  if echo "$size_out" | grep -qE 'syntax error|unary operator' || [ "$count" -lt 2 ] \
-    || [ "$listed" != "$on_disk" ] || ! echo "$size_out" | grep -q "Archive size: .* in $count parts"; then
-    echo "❌ Split archive size test failed (${opts:-tar}: $count parts, $on_disk bytes, $listed listed)"
+  # As human_readable_size gives it: kilobytes of 1000 bytes, cut to one decimal
+  expected="$(awk -v kb="$(echo "scale=1; $on_disk / 1000" | bc)" 'BEGIN { printf "%.1f", kb }')KB"
+  if [ "$size_status" -ne 0 ] || echo "$size_out" | grep -qE 'syntax error|unary operator' || [ "$count" -lt 2 ] \
+    || [ "$listed" != "$on_disk" ] || ! echo "$size_out" | grep -qF "Archive size: $expected in $count parts" \
+    || [ "$printed" = false ]; then
+    echo "❌ Split archive size test failed (${opts:-tar}: status $size_status, $count parts, $on_disk bytes, $listed listed, $expected expected)"
     echo "$size_out" | grep -E 'Archive size|error|operator'
     FAILED=1
   fi
 done
+
+# 11c2b. Test human_readable_size prints n/a for what is not a number, and formats whole
+#        and decimal sizes (the progress line passes a speed with decimals)
+eval "$(sed -n '/^human_readable_size() {/,/^}/p' "$SCRIPT")"
+while IFS='|' read -r given expected; do
+  got=$(human_readable_size "$given")
+  if [ "$got" != "$expected" ]; then
+    echo "❌ human_readable_size test failed ('$given': '$got', expected '$expected')"
+    FAILED=1
+  fi
+done <<'EOF'
+|n/a
+abc|n/a
+1.2.3|n/a
+.|n/a
+0|0B
+999|999B
+1000|1.0KB
+1234.567|1.2KB
+.5|0B
+5000000000|5.0GB
+EOF
+
+# 11c3. Test zip parts past .z99 and 7z parts past .999 are listed, hashed and counted, and
+#       that --force with a smaller set replaces them all
+for opts in --zip --7z; do
+  if ! command -v "${opts#--}" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped wide split $opts test (${opts#--} not installed)"
+    continue
+  fi
+  rm -rf "$TMP/wide" && mkdir -p "$TMP/wide"
+  # zip's smallest part is 64K, so 110 of them; 7z takes 1K parts
+  if [ "$opts" = --zip ]; then
+    head -c 7000000 /dev/urandom > "$TMP/wide/in.bin"
+    split=64K first=w.z100 after=w.z01
+  else
+    head -c 1100000 /dev/urandom > "$TMP/wide/in.bin"
+    split=1K first=w.7z.1000 after=w.7z.001
+  fi
+  wide_status=0
+  wide_out=$(cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=$split --hash -o "w.${opts#--}" 2>&1 </dev/null) || wide_status=$?
+  count=$(cd "$TMP/wide" && ls | grep -c '^w\.\(z[0-9]*\|zip\|7z\.[0-9]*\)$') || true
+  if [ "$wide_status" -ne 0 ] || [ ! -e "$TMP/wide/$first" ] \
+    || [ "$(wc -l < "$TMP/wide/w.${opts#--}.parts.txt")" -ne "$count" ] \
+    || [ "$(wc -l < "$TMP/wide/w.${opts#--}.parts.sha256")" -ne "$count" ] \
+    || ! echo "$wide_out" | grep -q "in $count parts"; then
+    echo "❌ Wide split part test failed ($opts: status $wide_status, $count parts)"
+    echo "$wide_out" | grep -E 'Archive size|rror'
+    FAILED=1
+  fi
+  # A set of one part (none numbered) over it, with --force, leaves none of the old parts
+  wide_status=0
+  (cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=100M --force -o "w.${opts#--}" </dev/null >/dev/null 2>&1) || wide_status=$?
+  left=$(cd "$TMP/wide" && ls | grep -c '^w\.\(z[0-9][0-9]*\|7z\.[0-9][0-9]*\)$') || true
+  if [ "$wide_status" -ne 0 ] || [ "$left" -gt 1 ] || [ -e "$TMP/wide/$first" ] || { [ "$opts" = --zip ] && [ -e "$TMP/wide/$after" ]; }; then
+    echo "❌ Wide split replace test failed ($opts: status $wide_status, $left numbered parts left)"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/wide"
 
 # 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
 #      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the

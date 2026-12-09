@@ -260,6 +260,35 @@ pipeline_status() {
     return 1
 }
 
+# Print the numbered parts of a 7z or zip set, NUL-separated and in order: $1 followed by
+# $2 digits (name.7z.001, ...; name.z01, ...), then by one digit more once those run out
+# (name.7z.1000, name.z100, ...), and so on while there are any
+numbered_parts() {
+    local digits="" i f found nullglob_was LC_ALL=C
+    for ((i = 0; i < $2; i++)); do
+        digits="$digits[0-9]"
+    done
+    shopt -q nullglob && nullglob_was=true || nullglob_was=false
+    shopt -s nullglob
+    while :; do
+        found=false
+        for f in "$1"$digits; do
+            found=true
+            printf '%s\0' "$f"
+        done
+        [ "$found" = true ] || break
+        digits="$digits[0-9]"
+    done
+    [ "$nullglob_was" = true ] || shopt -u nullglob
+}
+
+# Print the size in bytes of file $1 (nothing if it cannot be read)
+file_size() {
+    local n
+    n=$(wc -c < "$1" 2>/dev/null) || return 0
+    echo "${n//[!0-9]/}"
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -368,14 +397,14 @@ create_split_archive() {
     fi
     # Add split parts based on archive type
     if [[ "$output" == *.7z ]]; then
-        for f in "$output".???; do
-            [[ "$f" =~ \.([0-9][0-9][0-9])$ ]] && parts+=("$f")
-        done
+        while IFS= read -r -d '' f; do
+            parts+=("$f")
+        done < <(numbered_parts "$output." 3)
     elif [[ "$output" == *.zip ]]; then
         # zip names the parts after the archive without .zip: name.z01, name.z02, ...
-        for f in "${output%.zip}".z??; do
-            [[ "$f" =~ \.z[0-9][0-9]$ ]] && parts+=("$f")
-        done
+        while IFS= read -r -d '' f; do
+            parts+=("$f")
+        done < <(numbered_parts "${output%.zip}.z" 2)
     else
         while IFS= read -r -d '' f; do
             parts+=("$f")
@@ -383,7 +412,7 @@ create_split_archive() {
     fi
     shopt -u nullglob
     for f in "${parts[@]}"; do
-        size=$(ls -l "$f" 2>/dev/null | awk '{print $5}')
+        size=$(file_size "$f")
         if [ ! -s "$f" ]; then
             echo "   ⚠️  $(shown "$f") (empty!)"
         else
@@ -394,8 +423,7 @@ create_split_archive() {
     parts_file="${output}.parts.txt"
     : > "$parts_file"
     for f in "${parts[@]}"; do
-        size=$(ls -l "$f" 2>/dev/null | awk '{print $5}')
-        echo "$(shown "$f") $size" >> "$parts_file"
+        echo "$(shown "$f") $(file_size "$f")" >> "$parts_file"
     done
     echo "ℹ️  Split parts list saved to: $(shown "$parts_file")"
 
@@ -1168,7 +1196,7 @@ human_readable_size() {
 
     # A size that could not be read is not a number: say so rather than feed it to bc
     case "$bytes" in
-        ''|*[!0-9]*) echo "n/a"; return ;;
+        ''|.|*[!0-9.]*|*.*.*) echo "n/a"; return ;;
     esac
 
     # Use bc for floating point arithmetic
@@ -1923,8 +1951,15 @@ existing_names() {
     # list); the tar part pattern would also match name.gz or name.xz
     [ -n "$split_size" ] || [ -e "$name.parts.txt" ] || return 0
     shopt -s nullglob
-    for f in "$name".[a-z][a-z] "$name".[0-9][0-9][0-9] "${name%.zip}".z[0-9][0-9]; do
+    for f in "$name".[a-z][a-z]; do
         echo "$f"
+    done
+    # 7z and zip parts of any width (name.7z.1000, name.z100, ...)
+    for f in "$name".[0-9][0-9][0-9]*; do
+        [[ "${f#"$name".}" =~ ^[0-9]+$ ]] && echo "$f"
+    done
+    for f in "${name%.zip}".z[0-9][0-9]*; do
+        [[ "${f#"${name%.zip}".z}" =~ ^[0-9]+$ ]] && echo "$f"
     done
     # Wider tar parts, of any width: those left by earlier runs need not follow one another
     # (see tar_part_globs)
@@ -2496,11 +2531,12 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$output_is_stream" = true ]; then
         archive_size_human="n/a (not a regular file)"
     elif [ -n "$split_size" ] && [ -f "${output}.parts.txt" ]; then
-        # The parts list gives each part's name, then its size; a name may contain spaces
-        parts_list="${output}.parts.txt"
-        archive_size=$(awk '{ total += $NF } END { print total + 0 }' "$parts_list" 2>/dev/null)
-        parts_count=$(awk 'END { print NR }' "$parts_list" 2>/dev/null)
-        archive_size_human="$(human_readable_size "$archive_size") in ${parts_count:-?} parts"
+        # The parts list gives each part's name, then its size (a name may contain spaces).
+        # A size missing from it makes the total n/a; %.0f keeps a large total in digits.
+        read -r archive_size parts_count < <(awk '$NF !~ /^[0-9]+$/ { bad = 1 } { total += $NF }
+            END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "${output}.parts.txt" 2>/dev/null)
+        archive_size_human="$(human_readable_size "$archive_size") in ${parts_count:-?} part"
+        [ "$parts_count" = 1 ] || archive_size_human="${archive_size_human}s"
     else
         archive_size=$(ls -l "$output" 2>/dev/null | awk '{print $5}')
         archive_size_human=$(human_readable_size $archive_size)
@@ -2700,7 +2736,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             # Output all split part filenames, one per line
             parts_file="${output}.parts.txt"
             if [ -f "$parts_file" ]; then
-                awk '{print $1}' "$parts_file"
+                # Each line is a name, a space and its size; the name may contain spaces
+                sed 's/ [^ ]*$//' "$parts_file"
             else
                 # Fallback: try to glob
                 for f in "$output"*; do
