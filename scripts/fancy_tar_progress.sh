@@ -1900,31 +1900,72 @@ may_replace() {
 
 # What publish_staged has done so far, recorded before each step so that a failure or an
 # interrupt can undo it: final names linked to a staged file, names created as a copy of
-# one, and existing files moved aside (to $stage/.replaced) to be replaced
+# one, and existing files moved aside (to $backup, inside the staging directory)
 linked=()
 copied=()
 replaced=()
+backup=""
 
-# Create $2 as a copy of $1, never writing to an existing name: with noclobber the shell
-# creates a new file exclusively (O_EXCL), which neither follows a symlink nor replaces
-# anything, and the descriptor is checked to be a regular file (noclobber still opens an
-# existing FIFO or device). Returns 2 when $2 could not be created, 1 when writing failed.
+# Create $2 as a copy of $1, never writing to an existing name of any kind: perl creates it
+# exclusively (O_EXCL), which neither follows a symlink nor opens anything already there.
+# Without perl, the shell's noclobber does the same for a new name, and the descriptor is
+# checked to be a regular file (noclobber still opens an existing FIFO or device).
+# Returns 2 when $2 could not be created, 1 when writing it failed.
 copy_new() {
     local src="$1" dest="$2" opened=false status=0
     copied+=("$dest")
-    set -C
-    {
-        if [ -f /dev/fd/3 ]; then
-            opened=true
-            cat "$src" >&3 || status=1
-        fi
-    } 2>/dev/null 3>"$dest"
-    set +C
+    if command -v perl >/dev/null 2>&1; then
+        perl -MFcntl -e '
+            sysopen(my $out, $ARGV[1], O_WRONLY | O_CREAT | O_EXCL) or exit 2;
+            open(my $in, "<", $ARGV[0]) or exit 1;
+            while (1) {
+                my $n = sysread($in, my $buf, 65536);
+                defined $n or exit 1;
+                last if $n == 0;
+                (syswrite($out, $buf) // -1) == $n or exit 1;
+            }
+            close($out) or exit 1;' "$src" "$dest" 2>/dev/null
+        status=$?
+        [ $status -eq 2 ] || opened=true
+    else
+        set -C
+        {
+            if [ -f /dev/fd/3 ]; then
+                opened=true
+                cat "$src" >&3 || status=1
+            fi
+        } 2>/dev/null 3>"$dest"
+        set +C
+    fi
     if [ "$opened" != true ]; then
         copied=("${copied[@]:0:${#copied[@]}-1}")
         return 2
     fi
-    return $status
+    [ $status -eq 0 ] || return 1
+}
+
+# Rename $1 to exactly $2. rename(2) never puts it inside a directory found at $2, as mv
+# does with a directory or a symlink to one; mv is the fallback without perl.
+rename_exact() {
+    if command -v perl >/dev/null 2>&1; then
+        perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
+    else
+        mv "$1" "$2"
+    fi
+}
+
+# Move existing name $1 aside, to be put back if publishing does not complete
+move_aside() {
+    local dest="$1"
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+        echo "Error: '$dest' is a directory."
+        return 1
+    fi
+    replaced+=("$dest")
+    if ! rename_exact "$dest" "$backup/${dest##*/}" 2>/dev/null || [ -e "$dest" ] || [ -L "$dest" ]; then
+        echo "Error: Could not move '$dest' out of the way; not writing over it."
+        return 1
+    fi
 }
 
 # Make staged file $1 available at $2 without writing through whatever is at $2. ln makes
@@ -1943,20 +1984,11 @@ publish_file() {
             echo "Error: '$dest' was created while the archive was being written; not replacing it."
             return 1
         fi
-        # Moved aside, not deleted, so that a failed publish can put it back
-        replaced+=("$dest")
-        if ! mv "$dest" "$stage/.replaced/${dest##*/}" 2>/dev/null || [ -e "$dest" ] || [ -L "$dest" ]; then
-            echo "Error: Could not move '$dest' out of the way; not writing over it."
-            return 1
-        fi
+        move_aside "$dest" || return 1
     fi
     linked+=("$dest")
     if ln -n "$src" "$dest" 2>/dev/null; then
         if [ -L "$dest" ] || [ ! "$src" -ef "$dest" ]; then
-            # A directory created at $dest meanwhile: ln put the link inside it
-            if [ "$dest/${src##*/}" -ef "$src" ]; then
-                rm -f "$dest/${src##*/}"
-            fi
             echo "Error: '$dest' changed while it was being written."
             return 1
         fi
@@ -1976,26 +2008,36 @@ publish_file() {
 }
 
 # Take back what an unfinished publish_staged did: remove the names linked to a staged
-# file (and so still the same file) and the copies this run created, then put back the
-# files moved aside
+# file (and so still the same file, also where ln put the link inside a directory created
+# at the name meanwhile) and the copies this run created, then put back the files moved
+# aside. Signals are ignored meanwhile, and each record is cleared once handled, so it
+# never runs twice over the same names.
 unpublish() {
     local d old
+    trap '' INT TERM HUP
     for d in "${linked[@]}"; do
-        if [ ! -L "$d" ] && [ "$d" -ef "$stage/${d##*/}" ]; then
+        if [ -d "$d" ] && [ ! -L "$d" ]; then
+            if [ "$d/${d##*/}" -ef "$stage/${d##*/}" ]; then
+                rm -f "$d/${d##*/}"
+            fi
+        elif [ ! -L "$d" ] && [ "$d" -ef "$stage/${d##*/}" ]; then
             rm -f "$d"
         fi
     done
+    linked=()
     for d in "${copied[@]}"; do
         if [ -f "$d" ] && [ ! -L "$d" ] && [ -O "$d" ]; then
             rm -f "$d"
         fi
     done
+    copied=()
     for d in "${replaced[@]}"; do
-        old="$stage/.replaced/${d##*/}"
+        old="$backup/${d##*/}"
         if { [ -e "$old" ] || [ -L "$old" ]; } && [ ! -e "$d" ] && [ ! -L "$d" ]; then
-            mv "$old" "$d" || echo "Warning: Could not put back '$d'; it is in '$old'."
+            rename_exact "$old" "$d" || echo "Warning: Could not put back '$d'; it is in '$old'."
         fi
     done
+    replaced=()
 }
 
 # Write the archive through the user's own dangling symlink $1 at the output path (see
@@ -2003,7 +2045,9 @@ unpublish() {
 # neither a link nor a file put there meanwhile is opened.
 publish_through_link() {
     local link="$1" target
-    target=$(readlink "$link") || return 1
+    # Kept whole: command substitution would drop a trailing newline from the name
+    target=$(readlink -n "$link" && echo x) || return 1
+    target="${target%x}"
     [[ "$target" == /* ]] || target="$(dirname "$link")/$target"
     copy_new "$output" "$target"
     case $? in
@@ -2016,11 +2060,10 @@ publish_through_link() {
 }
 
 # Publish every staged file under its final name, all or nothing: the archive goes last,
-# so whoever waits for it finds its .sha256 and manifest already there, and if any step
-# fails the names already published are taken back, the files they replaced put back, and
-# the staged files kept. Once everything is in place, files found before the run that this
-# one did not replace (with --force or Overwrite, such as split parts beyond the new last
-# one) are removed.
+# so whoever waits for it finds its .sha256 and manifest already there. Files found before
+# the run that this one does not replace (with --force or Overwrite, such as split parts
+# beyond the new last one) are moved aside as well. If any step fails, the names already
+# published are taken back, the files moved aside put back, and the staged files kept.
 publish_staged() {
     local f dest
     # Someone able to rename entries in the target directory could have swapped it
@@ -2031,7 +2074,7 @@ publish_staged() {
     shopt -s nullglob
     local staged=("$stage"/* "$stage"/.[!.]* "$stage"/..?*)
     shopt -u nullglob
-    mkdir "$stage/.replaced" || return 1
+    backup=$(mktemp -d "$stage/.replaced.XXXXXX") || return 1
     for f in "${staged[@]}"; do
         if [ "$f" != "$output" ]; then
             publish_file "$f" "$(shown "$f")" || { unpublish; return 1; }
@@ -2046,16 +2089,18 @@ publish_staged() {
             publish_file "$output" "$dest" || { unpublish; return 1; }
         fi
     fi
+    if [ "$replace_existing" = true ]; then
+        for f in "${found_parts[@]}"; do
+            in_list "$f" "${linked[@]}" "${copied[@]}" && continue
+            if [ -e "$f" ] || [ -L "$f" ]; then
+                move_aside "$f" || { unpublish; return 1; }
+            fi
+        done
+    fi
     # Everything is in place: from here on, an interrupt or a failure keeps it
     publishing=false
     keep_stage=false
     rm -rf "$stage"
-    for f in "${found_parts[@]}"; do
-        in_list "$f" "${linked[@]}" "${copied[@]}" && continue
-        if [ "$replace_existing" = true ] && { [ -e "$f" ] || [ -L "$f" ]; }; then
-            rm -f "$f" || echo "Warning: Could not remove the old '$f'."
-        fi
-    done
 }
 
 # Show tree view if requested
@@ -2112,7 +2157,7 @@ cleanup_on_exit() {
     if [ "$publishing" = true ]; then
         unpublish
         # Interrupted: the staged files go too, unless a replaced file could not be put back
-        if [ ! -d "$stage/.replaced" ] || rmdir "$stage/.replaced" 2>/dev/null; then
+        if [ -z "$backup" ] || rmdir "$backup" 2>/dev/null; then
             keep_stage=false
         fi
     fi

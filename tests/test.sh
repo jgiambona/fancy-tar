@@ -586,6 +586,7 @@ mkdir -p "$race_dir"
 cat > "$race_dir/gzip" <<EOF
 #!/bin/bash
 [ -n "\$PLANT" ] && rm -f "\$PLANT" && $(printf '%q' "$(command -v ln)") -s "$target" "\$PLANT"
+[ -n "\$PLANT_FIFO" ] && mkfifo "\$PLANT_FIFO"
 [ -n "\$GZIP_FAIL" ] && exit 1
 exec $(printf '%q' "$(command -v gzip)") "\$@"
 EOF
@@ -774,11 +775,54 @@ if [ "$own_status" -eq 0 ] || [ -e "$target" ]; then
 fi
 rm -rf "$TMP/own"
 
+# ...nor a FIFO put there, which would make the run wait for a reader (perl bounds the run)
+if command -v perl >/dev/null 2>&1; then
+  rm -rf "$TMP/own" && mkdir -p "$TMP/own"
+  ln -s own-target "$TMP/own/o.tar.gz"
+  own_status=0
+  PATH="$race_dir:$PATH" PLANT_FIFO="$PWD/$TMP/own/own-target" perl -e 'alarm 60; exec @ARGV' \
+    $SCRIPT "$TMP/sample.txt" --use=gzip -o "$TMP/own/o.tar.gz" </dev/null >/dev/null 2>&1 || own_status=$?
+  if [ "$own_status" -eq 0 ] || [ "$own_status" -eq 142 ]; then
+    echo "❌ Own symlink target test failed: opened a FIFO planted at the target (status $own_status)"
+    FAILED=1
+  fi
+  rm -rf "$TMP/own"
+fi
+
+# The target of that symlink is taken whole, even when its name ends in a line break
+rm -rf "$TMP/own" && mkdir -p "$TMP/own"
+ln -s "own-target"$'\n' "$TMP/own/o.tar.gz"
+if ! $SCRIPT "$TMP/sample.txt" -o "$TMP/own/o.tar.gz" </dev/null >/dev/null 2>&1 \
+  || [ ! -f "$TMP/own/own-target"$'\n' ] || [ -e "$TMP/own/own-target" ]; then
+  echo "❌ Own symlink target test failed: target name ending in a line break"
+  FAILED=1
+fi
+rm -rf "$TMP/own"
+
+# With --force, a file found before the run that cannot be moved aside (here a directory at
+# a name the run does not write) fails the run, and what it replaced is put back
+rm -rf "$TMP/back" && mkdir -p "$TMP/back/b.tar.gz.sha256"
+echo old > "$TMP/back/b.tar.gz"
+back_status=0
+$SCRIPT "$TMP/sample.txt" --force -o "$TMP/back/b.tar.gz" </dev/null >/dev/null 2>&1 || back_status=$?
+if [ "$back_status" -eq 0 ] || [ "$(cat "$TMP/back/b.tar.gz")" != old ] || [ ! -d "$TMP/back/b.tar.gz.sha256" ]; then
+  echo "❌ Unremovable old file test failed"
+  FAILED=1
+fi
+rm -rf "$TMP/back"
+
 # A hidden output name is staged and published like any other
 rm -rf "$TMP/hidden" && mkdir -p "$TMP/hidden"
 if ! $SCRIPT "$TMP/sample.txt" --hash -o "$TMP/hidden/.h.tar.gz" </dev/null >/dev/null 2>&1 \
   || [ ! -f "$TMP/hidden/.h.tar.gz" ] || [ ! -f "$TMP/hidden/.h.tar.gz.sha256" ]; then
   echo "❌ Hidden output name test failed"
+  FAILED=1
+fi
+# ...including names like the directory that holds replaced files while publishing
+echo old > "$TMP/hidden/.replaced"
+if ! $SCRIPT "$TMP/sample.txt" --force -o "$TMP/hidden/.replaced" </dev/null >/dev/null 2>&1 \
+  || ! tar -tzf "$TMP/hidden/.replaced" >/dev/null 2>&1; then
+  echo "❌ Hidden output name test failed (.replaced)"
   FAILED=1
 fi
 
