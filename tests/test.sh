@@ -1626,6 +1626,27 @@ else
       echo "$rc_out" | tail -3
       FAILED=1
     fi
+    # Without --split-size, gpg gets each argument as given: an output name with spaces,
+    # quotes and $( ) is encrypted under exactly that name, and a recipient is a name only
+    rm -rf "$TMP/se" && mkdir -p "$TMP/se"
+    odd_name='r $(touch gpg-ran) "q" x.tar'
+    rc_status=0
+    rc_out=$(cd "$TMP/se" && GNUPGHOME="$gnupg_own" "$script_path" "$OLDPWD/$TMP/se-in.txt" --encrypt=gpg \
+      --recipient "$own_id" -o "$odd_name" 2>&1 </dev/null) || rc_status=$?
+    if [ "$rc_status" -ne 0 ] || [ -e "$TMP/se/gpg-ran" ] || [ ! -s "$TMP/se/$odd_name.gpg" ] \
+      || ! GNUPGHOME="$gnupg_own" gpg --batch -d "$TMP/se/$odd_name.gpg" 2>/dev/null | tar -tf - | grep -q se-in.txt; then
+      echo "❌ gpg recipient argument test failed (status $rc_status)"
+      echo "$rc_out" | tail -3
+      FAILED=1
+    fi
+    rm -rf "$TMP/se" && mkdir -p "$TMP/se"
+    rc_status=0
+    rc_out=$(cd "$TMP/se" && GNUPGHOME="$gnupg_own" "$script_path" "$OLDPWD/$TMP/se-in.txt" --encrypt=gpg \
+      --recipient 'nobody$(touch gpg-ran)' -o r.tar 2>&1 </dev/null) || rc_status=$?
+    if [ "$rc_status" -ne 2 ] || [ -e "$TMP/se/gpg-ran" ]; then
+      echo "❌ gpg recipient argument test failed (unknown recipient: status $rc_status)"
+      FAILED=1
+    fi
     rm -rf "$TMP/se" && mkdir -p "$TMP/se"
     rc_status=0
     rc_out=$(GNUPGHOME="$gnupg_own" $SCRIPT "$TMP/se-in.txt" --encrypt=gpg --recipient "$other_id" \
