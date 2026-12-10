@@ -1101,7 +1101,7 @@ write_manifest() {
         echo "Archive Tree View:" > "$built" || wrote=false
         local f
         for f in "${m_path[@]}"; do
-            indent=$(echo "$f" | awk -F'/' '{print NF-1}')
+            indent=$(printf '%s\n' "$f" | awk -F'/' '{print NF-1}')
             printf '%*s' $((indent*2)) '' >> "$built" || wrote=false
             echo "- $(basename -- "$f")" >> "$built" || wrote=false
         done
@@ -1110,7 +1110,7 @@ write_manifest() {
     else
         echo "Archive File List:" > "$built" || wrote=false
         for f in "${m_path[@]}"; do
-            echo "$f" >> "$built" || wrote=false
+            printf '%s\n' "$f" >> "$built" || wrote=false
         done
         echo >> "$built" || wrote=false
         echo "(Compressed/uncompressed sizes not shown in text view)" >> "$built" || wrote=false
@@ -1861,22 +1861,22 @@ filter_files() {
         if [ -d "$resolved_source" ]; then
             if [ "$no_recurse" = true ]; then
                 # Only files in current directory
-                find "$resolved_source" -maxdepth 1 -type f | while read -r file; do
+                find "$resolved_source" -maxdepth 1 -type f | while IFS= read -r file; do
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
-                        echo "${file#"$current_dir"/}" >> "$all_files_list"
+                        printf '%s\n' "${file#"$current_dir"/}" >> "$all_files_list"
                     else
-                        echo "$file" >> "$all_files_list"
+                        printf '%s\n' "$file" >> "$all_files_list"
                     fi
                 done
             else
                 # All files recursively
-                find "$resolved_source" -type f | while read -r file; do
+                find "$resolved_source" -type f | while IFS= read -r file; do
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
-                        echo "${file#"$current_dir"/}" >> "$all_files_list"
+                        printf '%s\n' "${file#"$current_dir"/}" >> "$all_files_list"
                     else
-                        echo "$file" >> "$all_files_list"
+                        printf '%s\n' "$file" >> "$all_files_list"
                     fi
                 done
             fi
@@ -1902,18 +1902,22 @@ filter_files() {
             
             # Expand glob patterns if any
             if [[ "$line" == *"*"* || "$line" == *"?"* ]]; then
-                # Handle glob patterns
+                # The line is one pattern: with IFS empty it is expanded as a path, not
+                # split at spaces first (input dir/*.txt is not "input" and "dir/*.txt")
+                files_from_ifs=$IFS
+                IFS=
                 for file in $line; do
                     if [ -f "$file" ]; then
                         # Use the original file path as provided
-                        echo "$file" >> "$all_files_list"
+                        printf '%s\n' "$file" >> "$all_files_list"
                     fi
                 done
+                IFS=$files_from_ifs
             else
                 # Direct file path
                 if [ -f "$line" ]; then
                     # Use the original file path as provided
-                    echo "$line" >> "$all_files_list"
+                    printf '%s\n' "$line" >> "$all_files_list"
                 fi
             fi
         done < "$files_from"
@@ -1942,7 +1946,7 @@ filter_files() {
                 fi
             done < "$exclude_list"
             if [ "$excluded" = false ]; then
-                echo "$file" >> "$temp_list"
+                printf '%s\n' "$file" >> "$temp_list"
             fi
         done < "$all_files_list"
         
@@ -1972,7 +1976,7 @@ filter_files() {
                 fi
             done < "$include_list"
             if [ "$included" = true ]; then
-                echo "$file" >> "$temp_list"
+                printf '%s\n' "$file" >> "$temp_list"
             fi
         done < "$all_files_list"
         
@@ -2118,8 +2122,8 @@ create_archive() {
     fi
 }
 
-# Check if input files exist
-if [ ${#input_files[@]} -eq 0 ]; then
+# Check if input files exist (--files-from gives the list instead)
+if [ ${#input_files[@]} -eq 0 ] && [ -z "$files_from" ]; then
     echo "Error: No input files specified."
     exit 2
 fi
