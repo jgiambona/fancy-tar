@@ -2458,7 +2458,7 @@ for odir_fmt in tar zip 7z; do
     zip) [ -n "$(missing_for zip)" ] && continue; odir_opts=(--zip) ;;
     7z) [ -n "$(missing_for 7z)" ] && continue; odir_opts=(--7z) ;;
   esac
-  odir_names=(somedir/ "$odir/somedir/" newdir/)
+  odir_names=(somedir/ "$odir/somedir/" newdir/ newdir/.)
   [ "$odir_fmt" = tar ] && odir_names+=(somedir "$odir/somedir")
   for odir_name in "${odir_names[@]}"; do
     odir_status=0
@@ -2480,6 +2480,23 @@ for odir_fmt in tar zip 7z; do
     rm -f "$odir/somedir.$odir_fmt"
   fi
 done
+# A default name (no -o) that is a directory is still renamed, and --force does not move a
+# file into a directory found at a name it would replace
+mkdir -p "$odir/indir" "$odir/indir.tar" "$odir/out.tar.sha256"
+echo in > "$odir/indir/in.txt"
+odir_status=0
+(cd "$odir" && "$script_path" indir -n --no-prompt </dev/null >/dev/null 2>&1) || odir_status=$?
+if [ "$odir_status" -ne 0 ] || [ ! -s "$odir/indir_1.tar" ] || [ -n "$(ls -A "$odir/indir.tar")" ]; then
+  echo "❌ Directory at the default name test failed (status $odir_status)"
+  FAILED=1
+fi
+odir_status=0
+odir_out=$(cd "$odir" && "$script_path" f.txt -o out.tar --hash --force 2>&1 </dev/null) || odir_status=$?
+if [ "$odir_status" -ne 2 ] || ! echo "$odir_out" | grep -qF "Cannot overwrite 'out.tar.sha256': it is a directory" \
+  || [ -e "$odir/out.tar" ] || [ -n "$(ls -A "$odir/out.tar.sha256")" ]; then
+  echo "❌ --force over a directory test failed (status $odir_status)"
+  FAILED=1
+fi
 rm -rf "$odir"
 
 # Final cleanup

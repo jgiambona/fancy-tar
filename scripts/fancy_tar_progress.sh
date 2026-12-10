@@ -14,7 +14,7 @@ show_help() {
   echo "Usage: fancy-tar [options] <files...>"
   echo ""
   echo "Options:"
-  echo "  -o, --output <file>    Specify output file name"
+  echo "  -o, --output <file>    Specify output file name (a file, not a directory)"
   echo "  -n                     Do not use gzip compression"
   echo "  -s                     Use slower but better compression"
   echo "  -x                     Open the output folder when done"
@@ -726,6 +726,7 @@ get_compression_display() {
 
 # Default values
 output=""
+output_given=false
 input_files=()
 use_zip=false
 use_7z=false
@@ -1157,6 +1158,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -o|--output)
+            output_given=true
             # A value starting with - is most likely a forgotten name followed by an option
             if [[ -z "$2" || "$2" == -* ]]; then
                 echo "Error: $1 requires a file name (write ./-name for one starting with -)"
@@ -1538,23 +1540,39 @@ if [ "$use_7z" = true ]; then
 elif [ "$use_zip" = true ]; then
     added_ext=".zip"
 fi
-# -o names the archive file, not a directory to put it in: a name ending in / would get a
-# hidden archive inside (somedir/.zip), and an existing directory one renamed beside it
-# (somedir_1). Checked after the extension is added, so --zip -o somedir is somedir.zip.
-if [ "$output_is_stream" != true ] && [[ "$output" == */ ]]; then
+# -o names the archive file, not a directory to put it in: a name ending in / (or in /. or
+# /..) would get a hidden archive inside (somedir/.zip), and an existing directory one
+# renamed beside it (somedir_1). Checked after the extension is added, so --zip -o somedir
+# is somedir.zip. A default name (no -o) that is a directory is renamed as before.
+refuse_directory_output() {
+    local dir="$output" ext="$added_ext"
+    while [[ "$dir" == */ ]]; do
+        dir="${dir%/}"
+    done
+    if [ -z "$ext" ]; then
+        case "$compression_tool" in
+            pigz|gzip) ext=".tar.gz" ;;
+            bzip2|pbzip2|lbzip2) ext=".tar.bz2" ;;
+            xz|pxz) ext=".tar.xz" ;;
+            *) ext=".tar" ;;
+        esac
+    fi
     echo "Error: The output must be a file name, not a directory: '$output'."
-    echo "       Name the archive inside it, such as '${output%/}/archive$added_ext'."
+    echo "       Name the archive inside it, such as '$dir/archive$ext'."
     exit 2
+}
+if [ "$output_given" = true ] && [ "$output_is_stream" != true ]; then
+    case "$output" in
+        */|.|..|*/.|*/..) refuse_directory_output ;;
+    esac
 fi
 if [ -n "$added_ext" ] && [ "$output_is_stream" != true ] && [[ "$(basename -- "$output")" != *.* ]]; then
     output="${output}${added_ext}"
     refuse_status_output
     classify_output
 fi
-if [ "$output_is_stream" != true ] && [ -d "$output" ]; then
-    echo "Error: The output must be a file name, not a directory: '$output'."
-    echo "       Name the archive inside it, such as '${output%/}/archive$added_ext'."
-    exit 2
+if [ "$output_given" = true ] && [ "$output_is_stream" != true ] && [ -d "$output" ]; then
+    refuse_directory_output
 fi
 
 if [ "$output_is_stream" = true ]; then
@@ -2604,6 +2622,17 @@ if [ ${#found_parts[@]} -gt 0 ]; then
                 ;;
         esac
     fi
+fi
+
+# Overwriting replaces each name found with a file; a directory there (out.tar.gpg/, say)
+# would take the new file inside it instead
+if [ "$replace_existing" = true ]; then
+    for f in "${found_parts[@]}"; do
+        if [ -d "$f" ]; then
+            echo "Error: Cannot overwrite '$f': it is a directory."
+            exit 2
+        fi
+    done
 fi
 
 # Build the archive, and every file written beside it, in a new private directory next to
