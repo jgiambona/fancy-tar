@@ -1288,6 +1288,60 @@ gpg|--encrypt=gpg|pw-gpg.tar.gz|printf '%s\n' "$PW" | gpg --batch $(gpg --dump-o
 zip|--zip|pw.zip|unzip -P "$PW" -t "$ARCHIVE"
 EOF
 
+# Every part of an encrypted split archive is encrypted (gpg and openssl once encrypted only
+# the first part, and a split 7z got no password), and the joined parts open with the
+# password and no other. Nothing is compressed, so a part left unencrypted would show the
+# text, which follows a random file so that it lands in a later part.
+head -c 150000 /dev/urandom > "$TMP/split-enc.bin"
+for i in $(seq 1 300); do echo "plain-marker-$i"; done > "$TMP/split-enc.txt"
+while IFS='|' read -r tool opts written joined check; do
+  if [ -n "$(missing_for "$tool")" ]; then
+    echo "ℹ️  Skipped split $tool encryption test (not installed:$(missing_for "$tool"))"
+    continue
+  fi
+  rm -rf "$TMP/se" && mkdir -p "$TMP/se"
+  se_status=0
+  se_out=$(GNUPGHOME="$gnupg_enc" $SCRIPT "$TMP/split-enc.bin" "$TMP/split-enc.txt" $opts --split-size=40K \
+    --key-file "$TMP/key.txt" -o "$TMP/se/$written" 2>&1 </dev/null) || se_status=$?
+  se_parts=$(ls "$TMP/se" | grep -cv '\.parts\.txt$' || true)
+  se_plain=$(cd "$TMP/se" && LC_ALL=C grep -la 'plain-marker' -- * 2>/dev/null | grep -v '\.parts\.txt$' || true)
+  if [ "$joined" != "-" ]; then
+    (cd "$TMP/se" && LC_ALL=C cat "$written" "$written".[a-z][a-z] > "$joined")
+  else
+    joined="$written.001"
+  fi
+  if [ "$se_status" -ne 0 ] || [ "$se_parts" -lt 4 ] || [ -n "$se_plain" ] \
+    || opens_with "$check" "se/$joined" "wrong-$secret" || ! opens_with "$check" "se/$joined" "$secret"; then
+    echo "❌ Split $tool encryption test failed (status $se_status, $se_parts parts, plaintext in: $se_plain)"
+    echo "$se_out" | grep -E 'Error|rror:' | head -3
+    FAILED=1
+  fi
+done <<'EOF'
+openssl|--encrypt=openssl|s.tar|joined|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tf - | grep -q split-enc.txt
+gpg|--encrypt=gpg|s.tar|joined|printf '%s\n' "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -d "$ARCHIVE" | tar -tf - | grep -q split-enc.txt
+7z|--7z --compression=0 --verify|s.7z|-|7z t -p"$PW" "$ARCHIVE"
+EOF
+rm -rf "$TMP/se" "$TMP/split-enc.bin" "$TMP/split-enc.txt"
+# A split zip cannot be encrypted (zip -s takes a password only on its command line, and
+# gpg or openssl afterwards would encrypt one part), and --manifest cannot read an encrypted
+# split tar: each is refused before anything is written
+while IFS='|' read -r opts message; do
+  rm -rf "$TMP/se" && mkdir -p "$TMP/se"
+  se_status=0
+  se_out=$($SCRIPT "$TMP/sample.txt" $opts --split-size=40K -o "$TMP/se/r.out" 2>&1 </dev/null) || se_status=$?
+  if [ "$se_status" -ne 2 ] || ! echo "$se_out" | grep -qF -- "$message" || [ -n "$(ls -A "$TMP/se")" ]; then
+    echo "❌ Refused split encryption test failed ($opts: status $se_status)"
+    echo "$se_out" | tail -2
+    FAILED=1
+  fi
+done <<EOF
+--zip --key-file $TMP/key.txt|A split zip archive cannot be encrypted
+--zip --encrypt=openssl --key-file $TMP/key.txt|A split zip archive cannot be encrypted
+--zip --encrypt=gpg|A split zip archive cannot be encrypted
+--encrypt=openssl --key-file $TMP/key.txt --manifest txt|--manifest cannot be used with --split-size and --encrypt=openssl
+EOF
+rm -rf "$TMP/se"
+
 # With a terminal, p7zip reads the password from it instead of the pipe: run under a pty
 # (with a watchdog, since that used to hang) and check the archive takes the key file's password
 if ! command -v perl >/dev/null 2>&1 || ! command -v script >/dev/null 2>&1; then

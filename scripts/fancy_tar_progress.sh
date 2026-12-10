@@ -313,6 +313,64 @@ parts_total() {
         END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "$1" 2>/dev/null
 }
 
+# Fill the array named $1 with the command that encrypts a split tar archive on a pipe, as
+# --encrypt asks (gpg reads a password on file descriptor 3, or encrypts for --recipient;
+# openssl reads it on file descriptor 3), or leave it empty
+split_encrypt_command() {
+    local -a cmd=( )
+    case "$encrypt_method" in
+        gpg)
+            if [ ${#recipients[@]} -gt 0 ]; then
+                cmd=(gpg --batch --encrypt)
+                local r
+                for r in "${recipients[@]}"; do
+                    cmd+=(--recipient "$r")
+                done
+            else
+                cmd=(gpg --symmetric --cipher-algo AES256 --batch --passphrase-fd 3)
+                if gpg --dump-options 2>/dev/null | grep -qx -- '--pinentry-mode'; then
+                    cmd+=(--pinentry-mode loopback)
+                fi
+            fi
+            cmd+=(--output -)
+            ;;
+        openssl)
+            cmd=(openssl enc -aes-256-cbc -salt -pbkdf2 -pass fd:3)
+            ;;
+    esac
+    eval "$1=(\"\${cmd[@]}\")"
+}
+
+# Compress stdin to stdout with command $1 (a command and its options), or copy it
+split_compress() {
+    if [ -n "$1" ]; then
+        $1
+    else
+        cat
+    fi
+}
+
+# Encrypt stdin to stdout with the command given (from split_encrypt_command), the password
+# on file descriptor 3, or copy it when no command is given
+split_encrypt() {
+    if [ $# -eq 0 ]; then
+        cat
+    elif [ "$1" = gpg ] && [ ${#recipients[@]} -gt 0 ]; then
+        "$@"
+    else
+        "$@" 3< <(feed_password)
+    fi
+}
+
+# Print the command that decrypts joined split archive $1 into file $2, as --encrypt
+# encrypted it, or nothing when it is not encrypted
+decrypt_command() {
+    case "$encrypt_method" in
+        gpg) echo "gpg --decrypt --output $(paste_quote "$2") $(paste_quote "$1")" ;;
+        openssl) echo "openssl enc -d -aes-256-cbc -pbkdf2 -in $(paste_quote "$1") -out $(paste_quote "$2")" ;;
+    esac
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -368,6 +426,13 @@ create_split_archive() {
         if zip -s "$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
+    elif [[ "$output" == *.7z ]] && have_password; then
+        # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
+        # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -p -v"$split_size" "$output" "${input_files[@]}"
+        if feed_password 2 | "${no_terminal[@]}" 7z a -sae -t7z -p -v"$split_size" "$output" "${input_files[@]}"; then
+            split_success=true
+        fi
     elif [[ "$output" == *.7z ]]; then
         show_command "Creating split 7z archive" 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"
         if 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"; then
@@ -382,15 +447,21 @@ create_split_archive() {
         elif [[ "$output" == *.xz ]]; then
             compression_cmd="xz -c"
         fi
-        if [ -n "$compression_cmd" ]; then
-            show_command "Creating split tar archive with compression" tar -cf - -- "${input_files[@]}" "|" $compression_cmd "|" split -b "$split_size" - "$output."
-            ( tar -cf - -- "${input_files[@]}" | $compression_cmd | split -b "$split_size" - "$output."
-              pipeline_status "tar ${compression_cmd%% *} split" "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
-        else
-            show_command "Creating split tar archive without compression" tar -cf - -- "${input_files[@]}" "|" split -b "$split_size" - "$output."
-            ( tar -cf - -- "${input_files[@]}" | split -b "$split_size" - "$output."
-              pipeline_status "tar split" "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
-        fi
+        # Encrypt the stream before it is split, so that every part is encrypted (encrypting
+        # the first part afterwards would leave the rest readable). The password goes to gpg
+        # or openssl on file descriptor 3, as stdin carries the archive.
+        local encrypt_cmd=( )
+        split_encrypt_command encrypt_cmd
+        local shown_stages=( tar -cf - -- "${input_files[@]}" )
+        [ -n "$compression_cmd" ] && shown_stages+=( "|" $compression_cmd )
+        [ ${#encrypt_cmd[@]} -gt 0 ] && shown_stages+=( "|" "${encrypt_cmd[@]}" )
+        shown_stages+=( "|" split -b "$split_size" - "$output." )
+        show_command "Creating split tar archive" "${shown_stages[@]}"
+        ( tar -cf - -- "${input_files[@]}" | split_compress "$compression_cmd" \
+            | split_encrypt "${encrypt_cmd[@]}" | split -b "$split_size" - "$output."
+          pipeline_status "tar ${compression_cmd%% *}${compression_cmd:+ }${encrypt_cmd[0]}${encrypt_cmd[0]:+ }split" \
+            "${PIPESTATUS[0]}" ${compression_cmd:+"${PIPESTATUS[1]}"} \
+            ${encrypt_cmd[0]:+"${PIPESTATUS[2]}"} "${PIPESTATUS[3]}" ) && pipe_status=0 || pipe_status=$?
         case "$pipe_status" in
             0|3) split_success=true ;;
         esac
@@ -493,6 +564,9 @@ create_split_archive() {
         if ! command -v 7z >/dev/null 2>&1; then
             echo "   7z is not installed here: install 7-Zip (p7zip) wherever you extract it."
         fi
+    elif [ -n "$(decrypt_command x y)" ]; then
+        echo "   $(decrypt_command "$(join_target "$output")" "$(join_target "$output").decrypted")"
+        echo "   $(tar_test_command "$output" "$(join_target "$output").decrypted")"
     else
         echo "   $(tar_test_command "$output" "$(join_target "$output")")"
     fi
@@ -503,7 +577,12 @@ create_split_archive() {
         first_part="${output}.001"
         if [ -f "$first_part" ]; then
             echo "🔍 Verifying 7z split archive using: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
-            if 7z t -spd "$first_part"; then
+            if have_password; then
+                "${no_terminal[@]}" 7z t -spd "$first_part" < <(feed_password)
+            else
+                7z t -spd "$first_part" </dev/null
+            fi
+            if [ $? -eq 0 ]; then
                 echo "✅ 7z split archive verified successfully."
             else
                 echo "❌ 7z split archive verification failed."
@@ -1895,6 +1974,23 @@ if [ -n "$(password_problem "$password" "$password_limited")" ]; then
     exit 2
 fi
 
+# A split zip is made by zip -s, which takes a password only on its command line (visible to
+# other users), and gpg or openssl afterwards would encrypt only its last part: refuse
+# rather than write parts that are not protected. A split 7z or tar is encrypted whole.
+if [ -n "$split_size" ] && [ "$use_zip" = true ] && [ "$use_7z" != true ] \
+    && { have_password || [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
+    echo "Error: A split zip archive cannot be encrypted. Use --7z with --split-size for a"
+    echo "       password-protected split archive."
+    exit 2
+fi
+# The manifest is read from the archive, and an encrypted split tar is never written
+# unencrypted
+if [ -n "$split_size" ] && [ -n "$manifest_format" ] \
+    && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
+    echo "Error: --manifest cannot be used with --split-size and --encrypt=$encrypt_method."
+    exit 2
+fi
+
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
 # in a new session with no controlling terminal. Ctrl-C then no longer reaches it, so
@@ -2491,6 +2587,12 @@ if [ -n "$DEBUG" ]; then
 fi
 
 if [ -n "$split_size" ]; then
+    # The parts are encrypted as they are written, by a command run in the background, so
+    # the password is asked for first
+    if ! have_password && { [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
+        || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }; }; then
+        prompt_password
+    fi
     split_output_file=$(mktemp)
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
     archive_pid=$!
@@ -2584,6 +2686,10 @@ if [ "$tar_built" = true ] && [ "${archive_status:-1}" -eq 3 ]; then
     tar_warned=true
     archive_status=0
 fi
+if [ -n "$split_size" ] && [[ "$output" == *.7z ]] && have_password && [ "${archive_status:-1}" -eq 0 ] \
+    && ! refuse_if_empty_password "$output.001"; then
+    archive_status=1
+fi
 if [ "$password_via_7z" = true ] && [ "${archive_status:-1}" -eq 0 ] \
     && ! refuse_if_empty_password "$output"; then
     archive_status=1
@@ -2654,15 +2760,23 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             else
                 echo "   To verify integrity, first reassemble all parts:"
                 echo "   $(split_open_command "$output" "$(join_target "$output")")"
-                echo "   and then run: $(tar_test_command "$output" "$(join_target "$output")")"
+                if [ -n "$(decrypt_command x y)" ]; then
+                    echo "   then decrypt them: $(decrypt_command "$(join_target "$output")" "$(join_target "$output").decrypted")"
+                    echo "   and then run: $(tar_test_command "$output" "$(join_target "$output").decrypted")"
+                else
+                    echo "   and then run: $(tar_test_command "$output" "$(join_target "$output")")"
+                fi
             fi
         else
             verify_with_kind
         fi
     fi
 
-    # Handle encryption if requested
-    if [ -n "$encrypt_method" ]; then
+    # Handle encryption if requested. A split archive's parts were encrypted as they were
+    # written (create_split_archive).
+    if [ -n "$encrypt_method" ] && [ -n "$split_size" ]; then
+        echo "🔒 Every part is encrypted ($encryption_display)"
+    elif [ -n "$encrypt_method" ]; then
         echo "🔒 Encrypting archive..."
         if [ "$encrypt_method" = "gpg" ]; then
             # Store original output name

@@ -517,7 +517,14 @@ After splitting, the script prints clear instructions for reassembling and extra
   # Then extract as usual:
   tar -xzf combined.tar.gz
   ```
-- **For 7z archives:**
+- **For an encrypted tar archive** (`--encrypt=gpg` or `--encrypt=openssl`): every part is encrypted, so decrypt the joined parts first, as the printed commands show:
+  ```bash
+  cat split.tar.gz split.tar.gz.[a-z][a-z] > combined.tar.gz
+  gpg --decrypt --output combined.tar.gz.decrypted combined.tar.gz
+  # or: openssl enc -d -aes-256-cbc -pbkdf2 -in combined.tar.gz -out combined.tar.gz.decrypted
+  tar -xzf combined.tar.gz.decrypted
+  ```
+- **For 7z archives** (with `--password`, every part is encrypted and 7z asks for it):
   ```bash
   7z x split.7z.001
   # (Make sure all .7z.0* parts are present in the same directory)
@@ -541,7 +548,7 @@ After splitting, the script prints clear instructions for reassembling and extra
 - If the split operation fails, all split parts are cleaned up to avoid confusion.
 - If any part is missing or empty, a warning is printed.
 - For 7z, verification can be performed on the first part (`7z t split.7z.001`).
-- Currently, splitting is performed before encryption. Splitting after encryption is not yet supported for all formats.
+- A split archive is encrypted as a whole before it is split, so every part is encrypted: a tar with `--encrypt=gpg` or `--encrypt=openssl`, and a 7z with a password. A split zip cannot be encrypted (zip takes a password only on its command line, where other users can see it): use `--7z` instead. `--manifest` cannot be used with an encrypted split tar.
 - Every time an archive is split, a `<output>.parts.txt` file is created listing all split parts and their sizes (in bytes). This helps with verification and reassembly.
 - The commands printed and written to the manifest quote the archive name, so they can be pasted as they are into bash or zsh.
 - A tar split of more than 676 parts (GNU split) goes on from `.yz` to `.zaaa`; the printed command includes those parts. macOS split goes up to `.zz` and stops at 676 parts.
