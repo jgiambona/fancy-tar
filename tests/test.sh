@@ -2550,6 +2550,30 @@ if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |k.txt|" ]; then
   FAILED=1
 fi
 rm -rf "$ff"
+# File names holding backslashes: a\e.txt and a\\e.txt are two files, each archived under
+# its own name with its own content (GNU tar read a backslash in a name as an escape, and
+# stored the second as a hard link to the first), plain and split, with a manifest
+bs="$PWD/$TMP/bs"
+rm -rf "$bs" && mkdir -p "$bs/in" "$bs/out"
+printf one > "$bs/in/a\\e.txt"
+printf two > "$bs/in/a\\\\e.txt"
+for bs_case in plain split; do
+  bs_opts=()
+  [ "$bs_case" = split ] && bs_opts=(--split-size=64K)
+  rm -rf "$bs/out" "$bs"/b.tar* && mkdir -p "$bs/out"
+  bs_status=0
+  (cd "$bs" && "$script_path" in -n "${bs_opts[@]}" -o b.tar --manifest csvhash </dev/null >/dev/null 2>&1) || bs_status=$?
+  (cd "$bs" && cat b.tar $([ "$bs_case" = split ] && echo b.tar.[a-z][a-z]) 2>/dev/null | tar -xf - -C out) 2>/dev/null
+  bs_one=$(cat "$bs/out/in/a\\e.txt" 2>/dev/null)
+  bs_two=$(cat "$bs/out/in/a\\\\e.txt" 2>/dev/null)
+  bs_hash=$(printf two | shasum -a 256 2>/dev/null | awk '{print $1}')
+  if [ "$bs_status" -ne 0 ] || [ "$bs_one" != one ] || [ "$bs_two" != two ] \
+    || ! grep -qF "$bs_hash" "$bs/b.tar.csv"; then
+    echo "❌ Backslash name test failed ($bs_case: status $bs_status, contents '$bs_one' '$bs_two')"
+    FAILED=1
+  fi
+done
+rm -rf "$bs"
 
 # Final cleanup
 cleanup

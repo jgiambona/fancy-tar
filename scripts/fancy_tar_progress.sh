@@ -489,12 +489,12 @@ create_split_archive() {
         # or openssl on file descriptor 3, as stdin carries the archive.
         local encrypt_cmd=( )
         split_encrypt_command encrypt_cmd
-        local shown_stages=( tar -cf - -- "${input_files[@]}" )
+        local shown_stages=( tar -cf - "${tar_create_opts[@]}" -- "${input_files[@]}" )
         [ -n "$compression_cmd" ] && shown_stages+=( "|" $compression_cmd )
         [ ${#encrypt_cmd[@]} -gt 0 ] && shown_stages+=( "|" "${encrypt_cmd[@]}" )
         shown_stages+=( "|" split -b "$split_size" - "$output." )
         show_command "Creating split tar archive" "${shown_stages[@]}"
-        ( tar -cf - -- "${input_files[@]}" | split_compress "$compression_cmd" \
+        ( tar -cf - "${tar_create_opts[@]}" -- "${input_files[@]}" | split_compress "$compression_cmd" \
             | split_encrypt "${encrypt_cmd[@]}" | split -b "$split_size" - "$output."
           pipeline_status "tar ${compression_cmd%% *}${compression_cmd:+ }${encrypt_cmd[0]}${encrypt_cmd[0]:+ }split" \
             "${PIPESTATUS[0]}" ${compression_cmd:+"${PIPESTATUS[1]}"} \
@@ -727,6 +727,10 @@ get_compression_display() {
 # Default values
 output=""
 output_given=false
+# GNU tar reads a backslash in a file name given to it as an escape (--unquote, its
+# default), so d\\e.txt would be stored as d\e.txt; bsdtar takes names as they are
+tar_create_opts=()
+tar --version 2>/dev/null | grep -q 'GNU tar' && tar_create_opts=(--no-unquote)
 input_files=()
 use_zip=false
 use_7z=false
@@ -2088,7 +2092,7 @@ create_archive() {
         # Use pv for progress monitoring. tar writes to the pipe (-f -), not to $TAPE or
         # its built-in default device. "--" ends the options, so a file named like one
         # (-v.txt) is archived.
-        local pipe_args=(-c -f - -- "${filtered_files[@]}")
+        local pipe_args=(-c -f - "${tar_create_opts[@]}" -- "${filtered_files[@]}")
         if [ -n "$compression_tool" ]; then
             show_command "Creating tar archive with compression and progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" "|" "$compression_tool" ">" "$output"
             if [ -n "$DEBUG" ]; then
@@ -2123,7 +2127,7 @@ create_archive() {
                     ;;
             esac
         fi
-        tar_args+=("-f" "$output" -- "${filtered_files[@]}")
+        tar_args+=("-f" "$output" "${tar_create_opts[@]}" -- "${filtered_files[@]}")
         
         show_command "Creating tar archive" "tar" "${tar_args[@]}"
         if [ -n "$DEBUG" ]; then
