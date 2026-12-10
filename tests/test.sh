@@ -1731,6 +1731,8 @@ a.tar.d/backup|a.tar.d/backup_1
 my.dir/x.tar.gz|my.dir/x_1.tar.gz
 .hidden|.hidden_1
 outdir/|outdir_1
+outdir2//|outdir2_1
+v1.2.tar.gz|v1.2_1.tar.gz
 EOF
 
 # No run left a staging directory behind
