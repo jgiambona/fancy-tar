@@ -394,7 +394,6 @@ ext7.tar|
 ext7.7Z|
 ext7z.zip|--zip --password=pw
 ext7s.zip|--split-size=100K
-ext7slash.7z/|
 EOF
   if [ "$(cat "$TMP/dotout")" != old ]; then
     echo "❌ --7z output ending in a dot changed the file without the dot"
@@ -2332,22 +2331,11 @@ fi
 # extension, and a name with no extension gets the number at its end
 mkdir -p "$TMP/ren/my.dir" "$TMP/ren/a.tar.d"
 while IFS='|' read -r taken expected; do
-  # A name ending in / is an existing directory; any other, an existing file
-  if [[ "$taken" == */ ]]; then
-    mkdir -p "$TMP/ren/$taken"
-    echo old > "$TMP/ren/${taken}keep"
-  else
-    echo old > "$TMP/ren/$taken"
-  fi
+  # (-o naming a directory is refused: see the directory output test)
+  echo old > "$TMP/ren/$taken"
   ren_status=0
   ren_out=$(cd "$TMP/ren" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" -o "$taken" 2>&1 </dev/null) || ren_status=$?
-  if [[ "$taken" == */ ]]; then
-    # Nothing was written inside the directory
-    ren_kept=$(ls -A "$TMP/ren/$taken")
-    [ "$ren_kept" = keep ] && ren_kept=old
-  else
-    ren_kept=$(cat "$TMP/ren/$taken")
-  fi
+  ren_kept=$(cat "$TMP/ren/$taken")
   if [ "$ren_status" -ne 0 ] || [ ! -f "$TMP/ren/$expected" ] || [ "$ren_kept" != old ] \
     || ! echo "$ren_out" | grep -qF "Output file exists, using: $expected"; then
     echo "❌ Rename test failed ($taken: expected $expected)"
@@ -2360,8 +2348,6 @@ my.dir/backup|my.dir/backup_1
 a.tar.d/backup|a.tar.d/backup_1
 my.dir/x.tar.gz|my.dir/x_1.tar.gz
 .hidden|.hidden_1
-outdir/|outdir_1
-outdir2//|outdir2_1
 v1.2.tar.gz|v1.2_1.tar.gz
 EOF
 
@@ -2445,6 +2431,70 @@ if [ "$dash_status" -ne 2 ] || ! echo "$dash_out" | grep -qF -- "-o requires a f
   FAILED=1
 fi
 rm -rf "$dash"
+
+# -o naming a directory (an existing one, or any name ending in /) is refused and nothing is
+# written, rather than a hidden archive inside it (somedir/.zip) or a renamed one beside it;
+# with --zip or --7z, -o somedir is somedir.zip or somedir.7z beside the directory
+odir="$PWD/$TMP/odir"
+rm -rf "$odir" && mkdir -p "$odir/somedir"
+echo odir > "$odir/f.txt"
+for odir_fmt in tar zip 7z; do
+  odir_opts=()
+  case "$odir_fmt" in
+    zip) [ -n "$(missing_for zip)" ] && continue; odir_opts=(--zip) ;;
+    7z) [ -n "$(missing_for 7z)" ] && continue; odir_opts=(--7z) ;;
+  esac
+  odir_names=(somedir/ "$odir/somedir/" newdir/ newdir/.)
+  [ "$odir_fmt" = tar ] && odir_names+=(somedir "$odir/somedir")
+  for odir_name in "${odir_names[@]}"; do
+    odir_status=0
+    odir_out=$(cd "$odir" && "$script_path" f.txt "${odir_opts[@]}" -o "$odir_name" 2>&1 </dev/null) || odir_status=$?
+    if [ "$odir_status" -ne 2 ] || ! echo "$odir_out" | grep -qF "must be a file name, not a directory" \
+      || [ -n "$(ls -A "$odir/somedir")" ] || [ "$(cd "$odir" && ls -A | tr '\n' ' ')" != "f.txt somedir " ]; then
+      echo "❌ Directory output test failed ($odir_fmt -o $odir_name: status $odir_status)"
+      echo "$odir_out" | tail -2
+      FAILED=1
+    fi
+  done
+  if [ "$odir_fmt" != tar ]; then
+    odir_status=0
+    (cd "$odir" && "$script_path" f.txt "${odir_opts[@]}" -o somedir </dev/null >/dev/null 2>&1) || odir_status=$?
+    if [ "$odir_status" -ne 0 ] || [ ! -s "$odir/somedir.$odir_fmt" ] || [ -n "$(ls -A "$odir/somedir")" ]; then
+      echo "❌ Directory output test failed ($odir_fmt -o somedir should write somedir.$odir_fmt: status $odir_status)"
+      FAILED=1
+    fi
+    rm -f "$odir/somedir.$odir_fmt"
+  fi
+done
+# A default name (no -o) that is a directory is still renamed, and --force does not move a
+# file into a directory found at a name it would replace
+mkdir -p "$odir/indir" "$odir/indir.tar" "$odir/out.tar.sha256"
+echo in > "$odir/indir/in.txt"
+odir_status=0
+(cd "$odir" && "$script_path" indir -n --no-prompt </dev/null >/dev/null 2>&1) || odir_status=$?
+if [ "$odir_status" -ne 0 ] || [ ! -s "$odir/indir_1.tar" ] || [ -n "$(ls -A "$odir/indir.tar")" ]; then
+  echo "❌ Directory at the default name test failed (status $odir_status)"
+  FAILED=1
+fi
+odir_status=0
+odir_out=$(cd "$odir" && "$script_path" f.txt -o out.tar --hash --force 2>&1 </dev/null) || odir_status=$?
+if [ "$odir_status" -ne 2 ] || ! echo "$odir_out" | grep -qF "Cannot overwrite 'out.tar.sha256': it is a directory" \
+  || [ -e "$odir/out.tar" ] || [ -n "$(ls -A "$odir/out.tar.sha256")" ]; then
+  echo "❌ --force over a directory test failed (status $odir_status)"
+  FAILED=1
+fi
+# A symlink to a directory there is replaced, as any file is, and the directory is untouched
+rm -rf "$odir/out.tar.sha256"
+mkdir -p "$odir/linked"
+ln -s linked "$odir/out.tar.sha256"
+odir_status=0
+(cd "$odir" && "$script_path" f.txt -n -o out.tar --hash --force </dev/null >/dev/null 2>&1) || odir_status=$?
+if [ "$odir_status" -ne 0 ] || [ -L "$odir/out.tar.sha256" ] || [ ! -s "$odir/out.tar.sha256" ] \
+  || [ -n "$(ls -A "$odir/linked")" ]; then
+  echo "❌ --force over a symlink to a directory test failed (status $odir_status)"
+  FAILED=1
+fi
+rm -rf "$odir"
 
 # Final cleanup
 cleanup
