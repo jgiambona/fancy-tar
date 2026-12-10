@@ -131,7 +131,7 @@ Exclude files matching the given pattern (can be used multiple times)
 Include only files matching the given pattern (can be used multiple times)
 .TP
 .B \-\-files-from <file>
-Read list of files to include from a file (one per line; supports glob patterns)
+Read list of files to include from a file (one per line; supports glob patterns). Directories in the list are skipped with a warning, not walked, and input arguments given as well are ignored.
 .TP
 .B \-\-verbose
 Show each file being processed with file count display [001/234]. When not used, only the progress bar is shown (default behavior).

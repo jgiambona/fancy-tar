@@ -2496,6 +2496,61 @@ if [ "$odir_status" -ne 0 ] || [ -L "$odir/out.tar.sha256" ] || [ ! -s "$odir/ou
 fi
 rm -rf "$odir"
 
+# --files-from, with no input arguments (as the README shows it): a line is one pattern, so
+# "list dir/*.txt" is not split into a file "list" and "dir/*.txt"; a listed file named -n
+# is kept (echo would print nothing for it). Archiving a directory as . keeps -n and a name
+# with spaces at both ends, with and without --exclude.
+ff="$PWD/$TMP/ff"
+rm -rf "$ff" && mkdir -p "$ff/list dir" "$ff/tree"
+echo a > "$ff/list dir/a.txt"
+echo b > "$ff/list dir/b c.txt"
+echo decoy > "$ff/list"
+echo n > "$ff/-n"
+printf '%s\n' 'list dir/*.txt' '-n' '# a comment' > "$ff/files.txt"
+echo n > "$ff/tree/-n"
+echo s > "$ff/tree/ sp "
+echo k > "$ff/tree/k.txt"
+ff_status=0
+(cd "$ff" && "$script_path" --files-from files.txt -o out.tar </dev/null >/dev/null 2>&1) || ff_status=$?
+ff_list=$(tar -tf "$ff/out.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' '|')
+if [ "$ff_status" -ne 0 ] || [ "$ff_list" != "-n|list dir/a.txt|list dir/b c.txt|" ]; then
+  echo "❌ --files-from test failed (status $ff_status, archived: $ff_list)"
+  FAILED=1
+fi
+for ff_opts in "" "--exclude nothing-matches"; do
+  ff_status=0
+  (cd "$ff/tree" && "$script_path" . $ff_opts -o ../tree.tar </dev/null >/dev/null 2>&1) || ff_status=$?
+  ff_list=$(tar -tf "$ff/tree.tar" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '|')
+  if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |-n|k.txt|" ]; then
+    echo "❌ Directory walk name test failed (${ff_opts:-no options}: status $ff_status, archived: $ff_list)"
+    FAILED=1
+  fi
+  rm -f "$ff/tree.tar"
+done
+# A list with CRLF line ends and no newline after its last line, a [12] pattern, and a
+# directory (skipped, with a warning); --exclude=-n excludes the file named -n
+echo c1 > "$ff/f1.c"
+echo c2 > "$ff/f2.c"
+echo literal > "$ff/g[1].c"
+echo g1 > "$ff/g1.c"
+printf 'f[12].c\r\ng[1].c\r\ntree\r\nlist dir/a.txt' > "$ff/crlf.txt"
+ff_status=0
+ff_out=$(cd "$ff" && "$script_path" --files-from crlf.txt -o crlf.tar 2>&1 </dev/null) || ff_status=$?
+ff_list=$(tar -tf "$ff/crlf.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' '|')
+if [ "$ff_status" -ne 0 ] || [ "$ff_list" != "f1.c|f2.c|g[1].c|list dir/a.txt|" ] \
+  || ! echo "$ff_out" | grep -qF "Skipped 'tree' from --files-from: not a file"; then
+  echo "❌ --files-from CRLF list test failed (status $ff_status, archived: $ff_list)"
+  FAILED=1
+fi
+ff_status=0
+(cd "$ff/tree" && "$script_path" . --exclude=-n -o ../ex.tar </dev/null >/dev/null 2>&1) || ff_status=$?
+ff_list=$(tar -tf "$ff/ex.tar" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '|')
+if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |k.txt|" ]; then
+  echo "❌ --exclude=-n test failed (status $ff_status, archived: $ff_list)"
+  FAILED=1
+fi
+rm -rf "$ff"
+
 # Final cleanup
 cleanup
 echo
