@@ -2497,6 +2497,17 @@ if [ "$odir_status" -ne 2 ] || ! echo "$odir_out" | grep -qF "Cannot overwrite '
   echo "❌ --force over a directory test failed (status $odir_status)"
   FAILED=1
 fi
+# A symlink to a directory there is replaced, as any file is, and the directory is untouched
+rm -rf "$odir/out.tar.sha256"
+mkdir -p "$odir/linked"
+ln -s linked "$odir/out.tar.sha256"
+odir_status=0
+(cd "$odir" && "$script_path" f.txt -n -o out.tar --hash --force </dev/null >/dev/null 2>&1) || odir_status=$?
+if [ "$odir_status" -ne 0 ] || [ -L "$odir/out.tar.sha256" ] || [ ! -s "$odir/out.tar.sha256" ] \
+  || [ -n "$(ls -A "$odir/linked")" ]; then
+  echo "❌ --force over a symlink to a directory test failed (status $odir_status)"
+  FAILED=1
+fi
 rm -rf "$odir"
 
 # Final cleanup

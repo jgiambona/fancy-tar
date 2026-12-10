@@ -2625,10 +2625,11 @@ if [ ${#found_parts[@]} -gt 0 ]; then
 fi
 
 # Overwriting replaces each name found with a file; a directory there (out.tar.gpg/, say)
-# would take the new file inside it instead
+# would take the new file inside it instead. A symlink, even to a directory, is itself
+# moved aside when publishing, so it is replaced as any file is.
 if [ "$replace_existing" = true ]; then
     for f in "${found_parts[@]}"; do
-        if [ -d "$f" ]; then
+        if [ -d "$f" ] && [ ! -L "$f" ]; then
             echo "Error: Cannot overwrite '$f': it is a directory."
             exit 2
         fi
