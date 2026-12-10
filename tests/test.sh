@@ -629,8 +629,8 @@ fi
 printf '#!/bin/bash\n[ -n "$MV_FAIL_AA" ] && [[ "$1" == *.aa ]] && exit 1\nexec %q "$@"\n' "$(command -v mv)" > "$shim_tar_dir/bin/mv"
 printf '#!/bin/bash\ncat\n[ -n "$PV_FAIL" ] && exit 1\nexit 0\n' > "$shim_tar_dir/pv/pv"
 chmod +x "$shim_tar_dir"/bin/* "$shim_tar_dir/pv/pv"
-# Without pv, tar is given -f after the file list, which only GNU tar accepts (issue #15)
-tar --version 2>/dev/null | grep -q 'GNU tar' && plain_ok=true || plain_ok=false
+# GNU tar runs gzip for -z; bsdtar compresses within itself, so a failing gzip cannot reach it
+tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true || gnu_tar=false
 plain_path="$shim_tar_dir/bin:$(path_without pv)"
 # Print the archive's one file (random.bin) to stdout: the parts joined when split, and
 # decompressed when the name ends in .gz. Run it with pipefail, so a damaged archive fails.
@@ -642,7 +642,7 @@ archive_content() {
 # whole) or fail (status 2, nothing kept)|on failure, the command the message blames
 while IFS='|' read -r case_name case_env mode ext opt expect blame; do
   [ -z "$case_name" ] && continue
-  [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
+  [ "$case_name" = gzip-fail-plain ] && [ "$gnu_tar" = false ] && continue
   case_path="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH"
   [ "$mode" = plain ] && case_path="$plain_path"
   out="$TMP/pipe-$case_name.$ext"
@@ -751,7 +751,6 @@ if [ "$(id -u)" -ne 0 ]; then
   echo open > "$TMP/unreadable/open.txt"
   chmod 000 "$TMP/unreadable/locked.txt"
   for mode in pv plain split; do
-    [ "$mode" = plain ] && [ "$plain_ok" = false ] && continue
     case_path="$shim_tar_dir/pv:$PATH"
     [ "$mode" = plain ] && case_path="$(path_without pv)"
     extra=()
@@ -769,7 +768,58 @@ if [ "$(id -u)" -ne 0 ]; then
 else
   echo "ℹ️  Skipped unreadable input test (root reads every file)"
 fi
-[ "$plain_ok" = false ] && echo "ℹ️  Skipped tar status tests without pv (tar is not GNU tar, see issue #15)"
+
+# 11d2. Test archives are made, and nothing goes to the terminal, without pv, where tar
+#       compresses and writes the file itself
+nopv_path="$(path_without pv)"
+# (compression follows the options, not the name: -n for none)
+# The archive is decompressed with the tool its name says, giving a tar ("ustar" at byte 257);
+# bsdtar would list it whatever its compression.
+for ext in tar.gz tar.bz2 tar.xz tar; do
+  case "$ext" in
+    tar.bz2) dec=(bzip2 -dc); comp=(--use=bzip2) ;;
+    tar.xz) dec=(xz -dc); comp=(--use=xz) ;;
+    tar.gz) dec=(gzip -dc); comp=(--use=gzip) ;;
+    *) dec=(cat); comp=(-n) ;;
+  esac
+  nopv_status=0
+  nopv_out=$(PATH="$nopv_path" $SCRIPT "$TMP/sample.txt" "${comp[@]}" -o "$TMP/nopv.$ext" 2>&1 </dev/null) || nopv_status=$?
+  # The console output is text; an archive written to it would not be
+  if [ "$nopv_status" -ne 0 ] || ! "${dec[@]}" < "$TMP/nopv.$ext" 2>/dev/null | tar -tf - 2>/dev/null | grep -q sample.txt \
+    || [ "$("${dec[@]}" < "$TMP/nopv.$ext" 2>/dev/null | dd bs=1 skip=257 count=5 2>/dev/null)" != ustar ] \
+    || [ "$(printf '%s' "$nopv_out" | LC_ALL=C tr -d '[:print:][:space:]\200-\377' | wc -c)" -ne 0 ]; then
+    echo "❌ Archive without pv test failed ($ext: status $nopv_status)"
+    FAILED=1
+  fi
+done
+
+# 11d3. Test a file named like an option (-v.txt) is archived, not read as one, with pv,
+#       without pv and split. Archiving "." passes find's names without a directory.
+mkdir -p "$TMP/dash-in"
+echo v > "$TMP/dash-in/-v.txt"
+dash_out="$PWD/$TMP/dash-out"
+dash_script="$PWD/$SCRIPT"
+for mode in pv plain split; do
+  rm -rf "$dash_out" && mkdir -p "$dash_out"
+  case_path="$shim_tar_dir/pv:$PATH"
+  extra=()
+  [ "$mode" = plain ] && case_path="$nopv_path"
+  [ "$mode" = split ] && extra=(--split-size=1K)
+  dash_status=0
+  [ "$mode" = split ] || extra=(--manifest csvhash)
+  (cd "$TMP/dash-in" && PATH="$case_path" "$dash_script" . "${extra[@]}" -o "$dash_out/d.tar.gz" </dev/null >/dev/null 2>&1) || dash_status=$?
+  # A split archive smaller than a part is one part, listed in d.tar.gz.parts.txt
+  listed=$(if [ "$mode" = split ]; then sed 's/ [^ ]*$//' "$dash_out/d.tar.gz.parts.txt" | while IFS= read -r part; do cat "$part"; done
+    else cat "$dash_out/d.tar.gz"; fi 2>/dev/null | tar -tzf - 2>/dev/null | sed 's|^\./||')
+  # Its manifest row has its size and SHA256 ("v" and a newline)
+  row=$( [ "$mode" = split ] || awk -F, '$1 ~ /-v\.txt$/ { print $3 "," $NF }' "$dash_out/d.tar.gz.csv" 2>/dev/null || true)
+  if [ "$dash_status" -ne 0 ] || [ "$listed" != "-v.txt" ] \
+    || { [ "$mode" != split ] && [ "$row" != "2,73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d" ]; }; then
+    echo "❌ Option-like file name test failed ($mode: status $dash_status, listed '$listed', row '$row')"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/dash-in" "$dash_out"
 
 # 11e. Test the desktop notification gets the archive name as an argument, never inside
 #      the AppleScript it runs. An osascript shim records its arguments; notify-send is hidden.
@@ -854,6 +904,197 @@ bzip2-named-gz|--use=bzip2|v.tar.gz
 zip-password|--zip --key-file KEYFILE|v.zip
 EOF
 rm -rf "$TMP/check" "$TMP/check-key.txt"
+# A zip or 7z manifest lists exactly the archived files, names with spaces whole, whatever
+# the output is named: the listing follows the format built, not the name
+mkdir -p "$TMP/man-in/sub"
+echo a > "$TMP/man-in/a.txt"
+echo b > "$TMP/man-in/sub/b c.txt"
+printf 'pw\n' > "$TMP/man-key"
+script_path="$PWD/$SCRIPT"
+# The CSV row of a.txt gives its path and size (2 bytes), with GNU tar or bsdtar
+while IFS='|' read -r case_name tool opts name; do
+  command -v "$tool" >/dev/null 2>&1 || continue
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  case_status=0
+  (cd "$TMP" && "$script_path" man-in --manifest txt $opts -o "check/$name" </dev/null >/dev/null 2>&1 \
+    && "$script_path" man-in --manifest csv $opts -o "check/c-$name" </dev/null >/dev/null 2>&1) || case_status=$?
+  listed=$(grep -E '^man-in/' "$TMP/check/$name.txt" 2>/dev/null | sort | tr '\n' '|')
+  row=$(awk -F, '$1 == "man-in/a.txt" { print $1 "," $3 }' "$TMP/check/c-$name.csv" 2>/dev/null || true)
+  if [ "$case_status" -ne 0 ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ] || [ "$row" != "man-in/a.txt,2" ]; then
+    echo "❌ Manifest listing test failed ($case_name: status $case_status, listed '$listed', row '$row')"
+    FAILED=1
+  fi
+done <<'EOF'
+tar|tar|-n|m.tar
+tar-gz-named-zip|tar||m.zip
+zip|zip|--zip|m.zip
+zip-named-tar|zip|--zip|m.tar
+zip-password|7z|--zip --key-file man-key|p.zip
+7z|7z|--7z|m.7z
+7z-named-bak|7z|--7z|m.bak
+EOF
+# csvhash gives a password zip's or 7z's files no hash (they cannot be read without it),
+# and a zip's files their SHA256 (a.txt holds "a" and a newline)
+while IFS='|' read -r case_name opts expect; do
+  command -v 7z >/dev/null 2>&1 || continue
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  case_status=0
+  (cd "$TMP" && "$script_path" man-in --manifest csvhash $opts -o check/h.out </dev/null >/dev/null 2>&1) || case_status=$?
+  hash=$(awk -F, '$1 == "man-in/a.txt" { print $NF }' "$TMP"/check/*.csv 2>/dev/null || true)
+  if [ "$case_status" -ne 0 ] || ! printf '%s\n' "$hash" | grep -qxE "$expect"; then
+    echo "❌ csvhash test failed ($case_name: status $case_status, hash '$hash')"
+    FAILED=1
+  fi
+done <<'EOF'
+zip|--zip|87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7
+zip-password|--zip --key-file man-key|N/A \(encrypted\)
+7z-password|--7z --key-file man-key|N/A \(encrypted\)
+EOF
+# With both --zip and --7z a 7z is built; --verify and the manifest treat it as one
+if command -v 7z >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  case_status=0
+  (cd "$TMP" && "$script_path" man-in --zip --7z --verify --manifest txt -o check/b.7z </dev/null >/dev/null 2>&1) || case_status=$?
+  listed=$(grep -E '^man-in/' "$TMP/check/b.7z.txt" 2>/dev/null | sort | tr '\n' '|' || true)
+  if [ "$case_status" -ne 0 ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ]; then
+    echo "❌ --zip --7z test failed (status $case_status, listed '$listed')"
+    FAILED=1
+  fi
+fi
+# A csvhash manifest of a password zip, under --debug, does not trace the password
+if command -v 7z >/dev/null 2>&1; then
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  printf 'Mark3rPassw0rd\n' > "$TMP/man-key"
+  mkdir -p "$TMP/dbg-csvhash"
+  debug_out=$(cd "$TMP" && TMPDIR="$PWD/dbg-csvhash" "$script_path" man-in --debug --zip --key-file man-key --manifest csvhash -o check/d.zip 2>&1 </dev/null || true)
+  debug_logs=("$TMP"/dbg-csvhash/fancy-tar-debug.*)
+  if echo "$debug_out" | grep -q Mark3rPassw0rd || ! echo "$debug_out" | grep -q '^+ ' \
+    || [ ! -d "${debug_logs[0]}" ] || grep -rqF Mark3rPassw0rd "$TMP/dbg-csvhash" \
+    || ! grep -q 'N/A (encrypted)' "$TMP/check/d.zip.csv" 2>/dev/null; then
+    echo "❌ csvhash --debug password test failed"
+    FAILED=1
+  fi
+  rm -rf "$TMP/dbg-csvhash"
+fi
+# csvhash takes a 7z member's name literally (-spd): a*.txt is not also ab.txt
+if command -v 7z >/dev/null 2>&1; then
+  rm -rf "$TMP/check" "$TMP/star-in" && mkdir -p "$TMP/check" "$TMP/star-in"
+  echo star > "$TMP/star-in/a*.txt"
+  echo ab > "$TMP/star-in/ab.txt"
+  (cd "$TMP" && "$script_path" star-in --7z --manifest csvhash -o check/s.7z </dev/null >/dev/null 2>&1) || true
+  hash=$(awk -F, '$1 == "star-in/a*.txt" { print $NF }' "$TMP/check/s.7z.csv" 2>/dev/null || true)
+  if [ "$hash" != 685b39f996eaa6f3918c4245da42279cec0d5500a44ceafffa930ee91007e74a ]; then
+    echo "❌ csvhash 7z wildcard name test failed (hash '$hash')"
+    FAILED=1
+  fi
+  rm -rf "$TMP/check" "$TMP/star-in"
+fi
+rm -rf "$TMP/check" "$TMP/man-in" "$TMP/man-key"
+
+# A manifest that cannot be written (here, tar fails to list the archive) stops the run with
+# exit 2 before anything is written
+list_dir="$PWD/$TMP/shims-list"
+mkdir -p "$list_dir"
+cat > "$list_dir/tar" <<EOF
+#!/bin/bash
+for a in "\$@"; do [ "\$a" = -tf ] && exit 2; done
+exec $(printf '%q' "$(command -v tar)") "\$@"
+EOF
+chmod +x "$list_dir/tar"
+rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+case_status=0
+case_out=$(PATH="$list_dir:$PATH" $SCRIPT "$TMP/sample.txt" --manifest txt -o "$TMP/check/m.tar.gz" 2>&1 </dev/null) || case_status=$?
+if [ "$case_status" -ne 2 ] || ! echo "$case_out" | grep -q "Could not write the manifest" \
+  || echo "$case_out" | grep -q "Manifest written" || [ -n "$(ls -A "$TMP/check")" ]; then
+  echo "❌ Manifest failure test failed (status $case_status)"
+  echo "$case_out" | tail -4
+  FAILED=1
+fi
+rm -rf "$TMP/check"
+# The same for a zip that cannot be listed (no unzip) and a 7z (7z l fails), and for a split
+# parts list that cannot be written (a split shim leaves a directory in its place)
+if command -v 7z >/dev/null 2>&1; then
+  printf '#!/bin/bash\n[ "$1" = l ] && exit 2\nexec %q "$@"\n' "$(command -v 7z)" > "$list_dir/7z"
+fi
+mkdir -p "$list_dir/split"
+printf '#!/bin/bash\n%q "$@" || exit\nmkdir "${@: -1}parts.txt"\n' "$(command -v split)" > "$list_dir/split/split"
+chmod +x "$list_dir/split/split"
+[ -f "$list_dir/7z" ] && chmod +x "$list_dir/7z"
+while IFS='|' read -r case_name tool case_path opts message; do
+  command -v "$tool" >/dev/null 2>&1 || continue
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  case_status=0
+  case_out=$(PATH="$case_path" $SCRIPT "$TMP/random.bin" $opts -o "$TMP/check/m.out" 2>&1 </dev/null) || case_status=$?
+  if [ "$case_status" -ne 2 ] || ! echo "$case_out" | grep -q "$message" \
+    || echo "$case_out" | grep -qE 'Manifest written|Archive created successfully' || [ -n "$(ls -A "$TMP/check")" ]; then
+    echo "❌ Listing failure test failed ($case_name: status $case_status)"
+    echo "$case_out" | tail -4
+    FAILED=1
+  fi
+done <<EOF
+zip|zip|$(path_without unzip)|--zip --manifest txt|Could not list
+7z|7z|$list_dir:$PATH|--7z --manifest csv|Could not list
+parts-list|split|$list_dir/split:$PATH|--split-size=50K|Could not write the split parts list
+EOF
+rm -rf "$TMP/check"
+# write_manifest fails when the manifest cannot be written (here, its name is a directory)
+mkdir -p "$TMP/man-dir" "$TMP/man-src"
+echo a > "$TMP/man-src/a.txt"
+tar -cf "$TMP/man.tar" -C "$TMP" man-src
+man_status=0
+(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
+  write_manifest "$TMP/man.tar" txt "$TMP/man-dir") 2>/dev/null || man_status=$?
+if [ "$man_status" -eq 0 ] || [ -n "$(ls -A "$TMP/man-dir")" ]; then
+  echo "❌ write_manifest write failure test failed"
+  FAILED=1
+fi
+# ... and when a write fails partway, as on a full disk: a file size limit (512 bytes, with
+# SIGXFSZ ignored so a write fails instead of the shell stopping), where the system enforces it
+# Short names keep the archive's listing (about 100 bytes) under the limit; the csvhash
+# rows, each with a 64-character hash, go past it
+mkdir -p "$TMP/man-src"
+for i in $(seq 1 15); do echo "$i" > "$TMP/man-src/f$i.txt"; done
+tar -cf "$TMP/man.tar" -C "$TMP" man-src
+# (probed with short appends by the shell, as write_manifest writes: macOS lets those pass it)
+limit_works=$( (trap '' XFSZ; ulimit -f 1; for i in $(seq 1 100); do echo "line $i of the limit probe" >> "$TMP/limit-probe" || exit 1; done) 2>/dev/null && echo no || echo yes)
+if [ "$limit_works" = yes ]; then
+  man_status=0
+  (eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
+    trap '' XFSZ; ulimit -f 1; write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.txt") > "$TMP/man-status.txt" 2>/dev/null || man_status=$?
+  # (failing at the writes, not at listing the archive)
+  if [ "$man_status" -eq 0 ] || grep -q "Could not list" "$TMP/man-status.txt"; then
+    echo "❌ write_manifest partial write test failed"
+    FAILED=1
+  fi
+else
+  echo "ℹ️  Skipped manifest partial write test (the file size limit is not enforced here)"
+fi
+rm -rf "$TMP/man-dir" "$TMP/man-src" "$TMP/man.tar" "$TMP/man-out.txt" "$TMP/limit-probe" "$TMP/man-status.txt"
+# A file that cannot be read back gets "N/A (unreadable)", not the hash of nothing, and a warning
+mkdir -p "$TMP/man-src"
+echo a > "$TMP/man-src/a.txt"
+tar -cf "$TMP/man.tar" -C "$TMP" man-src
+unread_out=$(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
+  shown() { echo "$1"; }
+  tar() { if [ "$1" = -xOf ]; then return 2; fi; command tar "$@"; }
+  write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.csv" 2>&1 || true)
+if ! grep -q 'man-src/a.txt,.*,N/A (unreadable)$' "$TMP/man-out.csv" 2>/dev/null || ! echo "$unread_out" | grep -q 'could not be read back'; then
+  echo "❌ csvhash unreadable file test failed"
+  FAILED=1
+fi
+rm -rf "$TMP/man-src" "$TMP/man.tar" "$TMP/man-out.csv"
+# write_parts_list fails when the list cannot be written (here, its name is a directory)
+eval "$(sed -n '/^write_parts_list() {/,/^}/p; /^file_size() {/,/^}/p' "$SCRIPT")"
+shown() { echo "$1"; }
+mkdir -p "$TMP/parts-dir"
+if write_parts_list "$TMP/parts-dir" "$TMP/random.bin" 2>/dev/null \
+  || ! write_parts_list "$TMP/parts-ok" "$TMP/random.bin" || [ "$(cat "$TMP/parts-ok")" != "$TMP/random.bin 200000" ]; then
+  echo "❌ write_parts_list test failed"
+  FAILED=1
+fi
+unset -f shown
+rm -rf "$TMP/parts-dir" "$TMP/parts-ok"
+
 # The prompt needs a terminal: script gives it one, and passes it the answer. Input sent
 # before the prompt may be discarded, so the answer is repeated until the run ends.
 if ! command -v script >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
@@ -1463,6 +1704,41 @@ if [ -n "$leftover" ]; then
   echo "❌ Staging directory left behind: $leftover"
   FAILED=1
 fi
+
+# update_version.sh updates every version, the README's included, on a copy of the files,
+# with BSD or GNU sed, keeps the script executable, and fails when one is left behind
+uv="$TMP/update-version"
+{
+  mkdir -p "$uv/debian" "$uv/docs" "$uv/scripts"
+  cp VERSION README.md fancy-tar.spec "$uv/"
+  cp debian/changelog "$uv/debian/"
+  cp docs/fancy-tar.1 "$uv/docs/"
+  cp scripts/fancy_tar_progress.sh scripts/update_version.sh "$uv/scripts/"
+  echo 9.9.9 > "$uv/VERSION"
+  printf '# Future\n\n## [Unreleased]\n- next\n' > "$uv/docs/FUTURE.md"
+  uv_status=0
+  uv_out=$(cd "$uv" && bash scripts/update_version.sh 2>&1 </dev/null) || uv_status=$?
+  if [ "$uv_status" -ne 0 ] || ! grep -q 'badge/version-9.9.9-' "$uv/README.md" \
+    || ! grep -q 'download/v9.9.9/fancy-tar_9.9.9-1_all.deb' "$uv/README.md" \
+    || grep -oE 'fancy-tar[-_][0-9]+\.[0-9]+\.[0-9]+' "$uv/README.md" | grep -qv '9\.9\.9$' \
+    || grep -oE 'download/v[0-9.]+/' "$uv/README.md" | grep -qv '^download/v9\.9\.9/$' \
+    || ! grep -qx '^VERSION="9.9.9"' "$uv/scripts/fancy_tar_progress.sh" || [ ! -x "$uv/scripts/fancy_tar_progress.sh" ] \
+    || [ "$(sed -n 3p "$uv/docs/FUTURE.md")" != "## [Unreleased]" ] || [ -n "$(sed -n 4p "$uv/docs/FUTURE.md")" ] \
+    || ! sed -n 5p "$uv/docs/FUTURE.md" | grep -qE '^## \[9\.9\.9\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+    echo "❌ update_version.sh test failed (status $uv_status)"
+    echo "$uv_out" | tail -8
+    FAILED=1
+  fi
+  # A version the script cannot update (here the README badge, removed) fails it
+  grep -v 'badge/version-' "$uv/README.md" > "$uv/README.new" && mv "$uv/README.new" "$uv/README.md"
+  uv_status=0
+  uv_out=$(cd "$uv" && bash scripts/update_version.sh 2>&1 </dev/null) || uv_status=$?
+  if [ "$uv_status" -eq 0 ] || ! echo "$uv_out" | grep -q 'README.md: expected 9.9.9, found not found'; then
+    echo "❌ update_version.sh missed-update test failed"
+    FAILED=1
+  fi
+}
+rm -rf "$uv"
 
 # Final cleanup
 cleanup
