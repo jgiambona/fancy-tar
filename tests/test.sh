@@ -394,7 +394,6 @@ ext7.tar|
 ext7.7Z|
 ext7z.zip|--zip --password=pw
 ext7s.zip|--split-size=100K
-ext7slash.7z/|
 EOF
   if [ "$(cat "$TMP/dotout")" != old ]; then
     echo "❌ --7z output ending in a dot changed the file without the dot"
@@ -2332,22 +2331,11 @@ fi
 # extension, and a name with no extension gets the number at its end
 mkdir -p "$TMP/ren/my.dir" "$TMP/ren/a.tar.d"
 while IFS='|' read -r taken expected; do
-  # A name ending in / is an existing directory; any other, an existing file
-  if [[ "$taken" == */ ]]; then
-    mkdir -p "$TMP/ren/$taken"
-    echo old > "$TMP/ren/${taken}keep"
-  else
-    echo old > "$TMP/ren/$taken"
-  fi
+  # (-o naming a directory is refused: see the directory output test)
+  echo old > "$TMP/ren/$taken"
   ren_status=0
   ren_out=$(cd "$TMP/ren" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" -o "$taken" 2>&1 </dev/null) || ren_status=$?
-  if [[ "$taken" == */ ]]; then
-    # Nothing was written inside the directory
-    ren_kept=$(ls -A "$TMP/ren/$taken")
-    [ "$ren_kept" = keep ] && ren_kept=old
-  else
-    ren_kept=$(cat "$TMP/ren/$taken")
-  fi
+  ren_kept=$(cat "$TMP/ren/$taken")
   if [ "$ren_status" -ne 0 ] || [ ! -f "$TMP/ren/$expected" ] || [ "$ren_kept" != old ] \
     || ! echo "$ren_out" | grep -qF "Output file exists, using: $expected"; then
     echo "❌ Rename test failed ($taken: expected $expected)"
@@ -2360,8 +2348,6 @@ my.dir/backup|my.dir/backup_1
 a.tar.d/backup|a.tar.d/backup_1
 my.dir/x.tar.gz|my.dir/x_1.tar.gz
 .hidden|.hidden_1
-outdir/|outdir_1
-outdir2//|outdir2_1
 v1.2.tar.gz|v1.2_1.tar.gz
 EOF
 
