@@ -1848,6 +1848,18 @@ if [ -z "$(missing_for zip)" ]; then
     echo "❌ Password not received by 7z test failed (pipefail, many files)"
     FAILED=1
   fi
+  # An archive of only empty files has nothing encrypted but its headers: written without
+  # the password (empty or plain headers), its names would list without one
+  mkdir -p "$TMP/nopw-empty"
+  : > "$TMP/nopw-empty/empty.txt"
+  nopw_status=0
+  PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/nopw-empty" --7z --key-file "$TMP/key.txt" -o "$TMP/nopw-empty.7z" \
+    </dev/null >/dev/null 2>&1 || nopw_status=$?
+  if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/nopw-empty.7z" ]; then
+    echo "❌ Password not received by 7z test failed (only empty files)"
+    FAILED=1
+  fi
+  rm -rf "$TMP/nopw-empty"
 fi
 
 # An archive whose files are all empty has nothing encrypted for that check to test, and
@@ -1874,8 +1886,8 @@ if [ -z "$(missing_for 7z)" ] && command -v perl >/dev/null 2>&1; then
   mkdir -p "$slow_dir"
   cat > "$slow_dir/7z" <<EOF
 #!/bin/bash
-# The empty-password check runs "7z t -p", --verify runs "7z t"
-if [ "\$1" = t ] && { { [ "\$STALL" = check ] && [ "\$2" = -p ]; } || { [ "\$STALL" = verify ] && [ "\$2" != -p ]; }; }; then
+# The empty-password check lists a 7z with the password ("7z l", no -p), --verify runs "7z t"
+if { [ "\$STALL" = check ] && [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; } || { [ "\$STALL" = verify ] && [ "\$1" = t ] && [ "\$2" != -p ]; }; then
   touch "\$MARK"
   sleep 20
 fi
