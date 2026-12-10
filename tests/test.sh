@@ -2637,6 +2637,40 @@ if [ -z "$(missing_for 7z)" ]; then
 fi
 rm -rf "$ch"
 
+# Names with double quotes, a single quote, or spaces at either end, in a directory given
+# as input, reach every format whole: each file is archived under its own name with its own
+# content, and the manifest lists it
+qn="$PWD/$TMP/qn"
+for qn_fmt in tar zip 7z; do
+  qn_opts=()
+  case "$qn_fmt" in
+    zip) [ -n "$(missing_for zip)" ] && continue; qn_opts=(--zip) ;;
+    7z) [ -n "$(missing_for 7z)" ] && continue; qn_opts=(--7z) ;;
+  esac
+  rm -rf "$qn" && mkdir -p "$qn/in" "$qn/out"
+  printf q > "$qn/in/\"quoted\""
+  printf a > "$qn/in/it's"
+  printf t > "$qn/in/spaced "
+  printf l > "$qn/in/ lead"
+  qn_status=0
+  (cd "$qn" && "$script_path" in -n "${qn_opts[@]}" -o "o.$qn_fmt" --manifest txt </dev/null >/dev/null 2>&1) || qn_status=$?
+  case "$qn_fmt" in
+    tar) tar -xf "$qn/o.tar" -C "$qn/out" 2>/dev/null ;;
+    zip) (cd "$qn/out" && unzip -q ../o.zip) </dev/null >/dev/null 2>&1 ;;
+    7z) (cd "$qn/out" && 7z x -y ../o.7z) </dev/null >/dev/null 2>&1 ;;
+  esac
+  qn_got=""
+  for qn_name in '"quoted"' "it's" 'spaced ' ' lead'; do
+    qn_got+="$(cat "$qn/out/in/$qn_name" 2>/dev/null)"
+    grep -qxF "in/$qn_name" "$qn/o.$qn_fmt.txt" 2>/dev/null || qn_got+="-"
+  done
+  if [ "$qn_status" -ne 0 ] || [ "$qn_got" != qatl ]; then
+    echo "❌ Quoted and spaced name test failed ($qn_fmt: status $qn_status, got '$qn_got')"
+    FAILED=1
+  fi
+done
+rm -rf "$qn"
+
 # Final cleanup
 cleanup
 echo
