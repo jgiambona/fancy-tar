@@ -1156,6 +1156,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -o|--output)
+            # A value starting with - is most likely a forgotten name followed by an option
+            if [[ -z "$2" || "$2" == -* ]]; then
+                echo "Error: $1 requires a file name (write ./-name for one starting with -)"
+                exit 2
+            fi
             output="$2"
             shift 2
             ;;
@@ -1426,6 +1431,11 @@ if [ -z "$output" ]; then
                 *) output="${base_name}.tar" ;;
             esac
         fi
+        # A name taken from an input such as ./-in.txt would be read as an option by the
+        # tools it reaches (mktemp, tar, mv and others); ./ keeps it a name
+        if [[ "$output" == -* ]]; then
+            output="./$output"
+        fi
         echo "ℹ️  No output file specified, using '$output' as the archive name."
     else
         if [ "$use_7z" = true ]; then
@@ -1442,12 +1452,6 @@ if [ -z "$output" ]; then
             esac
         fi
     fi
-fi
-
-# A relative name starting with - (given, or taken from an input name) would be read as
-# an option by the tools it reaches (mktemp, tar, mv and others); ./ keeps it a name
-if [[ "$output" == -* ]]; then
-    output="./$output"
 fi
 
 # Debug output for compression tool
@@ -1649,7 +1653,7 @@ calculate_total_size() {
     local total=0
     for file in "${FILTERED_FILES[@]}"; do
         # For filtered files, use ls directly since they're already individual files
-        size=$(ls -l "$file" 2>/dev/null | awk '{print $5}')
+        size=$(ls -l -- "$file" 2>/dev/null | awk '{print $5}')
         total=$((total + size))
     done
     
@@ -1964,7 +1968,7 @@ create_archive() {
     # Get total size for progress indicator
     local total_size=0
     for file in "${filtered_files[@]}"; do
-        size=$(ls -l "$file" 2>/dev/null | awk '{print $5}')
+        size=$(ls -l -- "$file" 2>/dev/null | awk '{print $5}')
         total_size=$((total_size + size))
     done
     
@@ -1978,7 +1982,7 @@ create_archive() {
         file_counter=$((file_counter + 1))
         
         if [ "$verbose" = true ]; then
-            printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "$(basename -- "$file")" "$(human_readable_size $(ls -l "$file" 2>/dev/null | awk '{print $5}'))"
+            printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "$(basename -- "$file")" "$(human_readable_size $(ls -l -- "$file" 2>/dev/null | awk '{print $5}'))"
         fi
         
         if [ -n "$DEBUG" ]; then
