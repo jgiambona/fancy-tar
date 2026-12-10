@@ -973,6 +973,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --password=*)
             password="${1#*=}"
+            if [ -z "$password" ]; then
+                echo "Error: --password requires a value"
+                exit 2
+            fi
             shift
             ;;
         --password)
@@ -1894,16 +1898,21 @@ prompt_password() {
         prompt_limited=true
     fi
     if [ ! -t 0 ]; then
-        # Checked before anything is written (refuse_unpromptable_password); kept here so
-        # that no path can encrypt with a password nobody chose
+        # Checked before anything is written (see needs_password_prompt); kept here so that
+        # no path can encrypt with a password nobody chose
         echo "Error: Encryption needs a password, and there is no terminal to ask for it on."
         echo "       Give it with --password or --key-file."
         exit 2
     else
         while true; do
-            read -s -p "Enter encryption password: " pass1
-            echo
-            read -s -p "Confirm password: " pass2
+            # End of input (Ctrl-D, or a closed terminal) stops the run, rather than asking
+            # again for ever
+            if ! read -s -p "Enter encryption password: " pass1 \
+                || { echo; ! read -s -p "Confirm password: " pass2; }; then
+                echo
+                echo "Error: No password entered."
+                exit 2
+            fi
             echo
             if [ "$pass1" != "$pass2" ]; then
                 echo "Passwords do not match. Please try again."
@@ -1920,6 +1929,13 @@ prompt_password() {
     if [ "$trace_was_on" = true ]; then
         set -x
     fi
+}
+
+# True when the encryption asked for takes a password, which is prompted for when none was
+# given: 7z, openssl, and gpg without --recipient
+needs_password_prompt() {
+    [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
+        || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }
 }
 
 # Print why password $1 cannot be used, or nothing when it can. The tools read it from a
@@ -1989,15 +2005,6 @@ if [ -n "$key_file" ]; then
     read_key_file "$key_file"
 fi
 
-# Encryption with no password given asks for one, which needs a terminal: refuse now,
-# before anything is written, rather than when the archive is about to be encrypted
-if ! have_password && [ ! -t 0 ] && { [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
-    || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }; }; then
-    echo "Error: --encrypt needs a password, and there is no terminal to ask for it on. Give it"
-    echo "       with --password or --key-file."
-    exit 2
-fi
-
 password_limited=false
 if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
     password_limited=true
@@ -2030,6 +2037,14 @@ fi
 if [ -n "$split_size" ] && [ -n "$manifest_format" ] \
     && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
     echo "Error: --manifest cannot be used with --split-size and --encrypt=$encrypt_method."
+    exit 2
+fi
+
+# Encryption with no password given asks for one, which needs a terminal: refuse now,
+# before anything is written, rather than when the archive is about to be encrypted
+if ! have_password && [ ! -t 0 ] && needs_password_prompt; then
+    echo "Error: --encrypt needs a password, and there is no terminal to ask for it on. Give it"
+    echo "       with --password or --key-file."
     exit 2
 fi
 
@@ -2644,8 +2659,7 @@ fi
 if [ -n "$split_size" ]; then
     # The parts are encrypted as they are written, by a command run in the background, so
     # the password is asked for first
-    if ! have_password && { [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
-        || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }; }; then
+    if ! have_password && needs_password_prompt; then
         prompt_password
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that

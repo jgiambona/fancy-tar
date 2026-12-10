@@ -1457,10 +1457,22 @@ gpg|o.tar.gz|--encrypt=gpg
 gpg|o.tar.gz|--encrypt
 7z|o.7z|--7z --encrypt
 gpg|o.zip|--zip --encrypt
-openssl|o.tar.gz|--encrypt=openssl --password=
 openssl|o.tar.gz|--encrypt=openssl --split-size=1K
 7z|o.7z|--7z --encrypt --split-size=1K
 EOF
+rm -rf "$TMP/nopw"
+# --password= with nothing after it is refused, as --password "" is (it once wrote a zip or
+# 7z with no password, and exited 0)
+for opts in "--zip --password=" "--7z --password=" "--encrypt=openssl --password="; do
+  rm -rf "$TMP/nopw" && mkdir -p "$TMP/nopw"
+  nopw_status=0
+  nopw_out=$($SCRIPT "$TMP/sample.txt" $opts -o "$TMP/nopw/o.out" 2>&1 </dev/null) || nopw_status=$?
+  if [ "$nopw_status" -ne 2 ] || ! echo "$nopw_out" | grep -qF -- "--password requires a value" \
+    || [ -n "$(ls -A "$TMP/nopw")" ]; then
+    echo "❌ Empty --password= test failed ($opts: status $nopw_status)"
+    FAILED=1
+  fi
+done
 rm -rf "$TMP/nopw"
 
 # With a terminal, p7zip reads the password from it instead of the pipe: run under a pty
@@ -1541,6 +1553,19 @@ else
     if [ "$(cat "$TMP/emptypw.status" 2>/dev/null)" != 0 ] || ! grep -q "cannot be empty" "$TMP/emptypw.out" 2>/dev/null \
       || ! opens_with "$ossl_check" emptypw.tar.gz "$secret" || opens_with "$ossl_check" emptypw.tar.gz ""; then
       echo "❌ Empty password at the prompt test failed (status $(cat "$TMP/emptypw.status" 2>/dev/null))"
+      FAILED=1
+    fi
+    # End of input at the prompt stops the run (it once asked again for ever)
+    run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" --encrypt=openssl -o "$TMP/eofpw.tar.gz") > $(printf '%q' "$TMP/eofpw.out") 2>&1; echo \$? > $(printf '%q' "$TMP/eofpw.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    { sleep 2; } | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    if [ "$(cat "$TMP/eofpw.status" 2>/dev/null)" != 2 ] || ! grep -q "No password entered" "$TMP/eofpw.out" 2>/dev/null \
+      || [ -e "$TMP/eofpw.tar.gz" ]; then
+      echo "❌ End of input at the password prompt test failed (status $(cat "$TMP/eofpw.status" 2>/dev/null))"
       FAILED=1
     fi
   fi
