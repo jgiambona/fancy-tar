@@ -3113,8 +3113,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 done
                 gpg_args+=(--output "$gpg_output" "$original_output")
                 show_command "Encrypting with GPG public key(s)" gpg "${gpg_args[@]}"
-                # shellcheck disable=SC2068
-                if ! eval gpg ${gpg_args[@]}; then
+                if ! gpg "${gpg_args[@]}"; then
                     echo "Error: Failed to encrypt with GPG public key(s)"
                     exit 2
                 fi
