@@ -841,11 +841,27 @@ write_manifest() {
         # A 7z with a password has encrypted headers (-mhe=on): 7z reads the password from
         # stdin, kept off the terminal
         if have_password; then
-            # Read into memory (a file could be cut short by a file-size limit, with 7z still
-            # exiting 0). The substitution is a subshell, whose detached_pid cleanup_progress
-            # does not see, so it stops 7z itself on Ctrl-C.
-            listing=$(trap '[ -n "$detached_pid" ] && kill -TERM -"$detached_pid" 2>/dev/null; exit 130' INT TERM
-                wait_untied 7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
+            # Read into memory, not a file (a file-size limit would cut a file short while 7z
+            # still exits 0), and in this shell, not a command substitution (whose wait holds
+            # back a signal's trap until 7z finishes): 7z writes to a FIFO, which read takes
+            # whole, and cleanup_progress stops it (detached_pid) on a signal. read takes a
+            # pipe a byte at a time, about 7s for a listing of 100,000 files. Without a helper
+            # to keep 7z off the terminal, 7z runs in the foreground, where signals reach it.
+            local fifo="$tempdir/listing.fifo"
+            if [ ${#no_terminal[@]} -eq 0 ]; then
+                listing=$(7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
+            elif mkfifo "$fifo"; then
+                "${no_terminal[@]}" 7z l -slt -spd "$read" < <(feed_password) > "$fifo" 2>/dev/null &
+                detached_pid=$!
+                IFS= read -r -d '' listing < "$fifo"
+                wait "$detached_pid" || listed=false
+                detached_pid=""
+                while [[ "$listing" == *$'\n' ]]; do
+                    listing=${listing%$'\n'}
+                done
+            else
+                listed=false
+            fi
         else
             listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
         fi
@@ -2336,8 +2352,9 @@ refuse_if_empty_password() {
     # Listings are read whole, not piped to grep -q, which could stop them early under
     # pipefail. A bare -p gives 7z an empty password (stdin is empty), off the terminal.
     local listing errors status
-    # By what was built, not the name (--zip may have another name; --7z wins over --zip)
-    if [ "$use_7z" = true ]; then
+    # A 7z: --7z (which wins over --zip), or a split set named .7z, which
+    # create_split_archive builds as 7z without --7z (a password zip is always named .zip)
+    if [ "$use_7z" = true ] || [[ "$1" == *.7z.001 ]]; then
         # A 7z's headers are encrypted with the password (-mhe=on). If they open with an empty
         # one, 7z did not get it (it encrypted them with the empty password, or not at all),
         # whatever the archive holds, even only empty files. Only 7z's refusal to open it (status

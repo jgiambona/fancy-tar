@@ -1914,17 +1914,24 @@ fi
 exec $(printf '%q' "$(command -v 7z)") "\$@"
 EOF
   chmod +x "$slow_dir/7z"
-  for stall in check verify manifest; do
+  # manifest-term sends SIGTERM to fancy-tar alone, not its group (a command substitution
+  # would hold the trap back until 7z finished)
+  for stall_case in check verify manifest manifest-term; do
+    stall=${stall_case%-term}
     rm -f "$TMP/in-test" "$TMP/in-test.check"
     int_opts=--verify
     [ "$stall" = manifest ] && int_opts="--manifest txt"
     PATH="$slow_dir:$PATH" STALL="$stall" MARK="$PWD/$TMP/in-test" perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' \
-      $SCRIPT "$TMP/sample.txt" --7z $int_opts --key-file "$TMP/key.txt" -o "$TMP/int-$stall.7z" \
+      $SCRIPT "$TMP/sample.txt" --7z $int_opts --key-file "$TMP/key.txt" -o "$TMP/int-$stall_case.7z" \
       </dev/null >"$TMP/int.out" 2>&1 &
     int_pid=$!
     for i in $(seq 1 100); do [ -e "$TMP/in-test" ] && break; sleep 0.1; done
     int_start=$SECONDS
-    kill -INT -"$int_pid" 2>/dev/null || true
+    if [ "$stall_case" = manifest-term ]; then
+      kill -TERM "$int_pid" 2>/dev/null || true
+    else
+      kill -INT -"$int_pid" 2>/dev/null || true
+    fi
     int_status=0
     wait "$int_pid" || int_status=$?
     int_took=$((SECONDS - int_start))
@@ -1932,9 +1939,9 @@ EOF
     # The shim sleeps 20s: a run that waited for it did not stop at once
     if [ ! -e "$TMP/in-test" ] || [ "$int_status" -eq 0 ] || [ "$int_took" -ge 10 ] \
       || grep -q "Archive created successfully" "$TMP/int.out" \
-      || pgrep -f "$TMP/int-$stall.7z" >/dev/null 2>&1; then
-      echo "❌ Ctrl-C during 7z $stall test failed (status $int_status, took ${int_took}s)"
-      pkill -f "$TMP/int-$stall.7z" 2>/dev/null || true
+      || pgrep -f "$TMP/int-$stall_case.7z" >/dev/null 2>&1; then
+      echo "❌ Ctrl-C during 7z $stall_case test failed (status $int_status, took ${int_took}s)"
+      pkill -f "$TMP/int-$stall_case.7z" 2>/dev/null || true
       FAILED=1
     fi
   done
