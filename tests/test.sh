@@ -2643,10 +2643,19 @@ rm -rf "$ch"
 qn="$PWD/$TMP/qn"
 for qn_fmt in tar zip 7z; do
   qn_opts=()
+  qn_tools=""
   case "$qn_fmt" in
-    zip) [ -n "$(missing_for zip)" ] && continue; qn_opts=(--zip) ;;
-    7z) [ -n "$(missing_for 7z)" ] && continue; qn_opts=(--7z) ;;
+    zip) qn_tools="zip unzip"; qn_opts=(--zip) ;;
+    7z) qn_tools="7z"; qn_opts=(--7z) ;;
   esac
+  qn_missing=""
+  for qn_tool in $qn_tools; do
+    command -v "$qn_tool" >/dev/null 2>&1 || qn_missing="$qn_missing $qn_tool"
+  done
+  if [ -n "$qn_missing" ]; then
+    echo "ℹ️  Skipped quoted and spaced name test for $qn_fmt (not installed:$qn_missing)"
+    continue
+  fi
   rm -rf "$qn" && mkdir -p "$qn/in" "$qn/out"
   printf q > "$qn/in/\"quoted\""
   printf a > "$qn/in/it's"
@@ -2654,14 +2663,16 @@ for qn_fmt in tar zip 7z; do
   printf l > "$qn/in/ lead"
   qn_status=0
   (cd "$qn" && "$script_path" in -n "${qn_opts[@]}" -o "o.$qn_fmt" --manifest txt </dev/null >/dev/null 2>&1) || qn_status=$?
+  # (|| true: under set -e a failed extraction or a missing file would end the suite
+  # rather than be reported below)
   case "$qn_fmt" in
-    tar) tar -xf "$qn/o.tar" -C "$qn/out" 2>/dev/null ;;
-    zip) (cd "$qn/out" && unzip -q ../o.zip) </dev/null >/dev/null 2>&1 ;;
-    7z) (cd "$qn/out" && 7z x -y ../o.7z) </dev/null >/dev/null 2>&1 ;;
+    tar) tar -xf "$qn/o.tar" -C "$qn/out" 2>/dev/null || true ;;
+    zip) (cd "$qn/out" && unzip -q ../o.zip) </dev/null >/dev/null 2>&1 || true ;;
+    7z) (cd "$qn/out" && 7z x -y ../o.7z) </dev/null >/dev/null 2>&1 || true ;;
   esac
   qn_got=""
   for qn_name in '"quoted"' "it's" 'spaced ' ' lead'; do
-    qn_got+="$(cat "$qn/out/in/$qn_name" 2>/dev/null)"
+    qn_got+="$(cat "$qn/out/in/$qn_name" 2>/dev/null || true)"
     grep -qxF "in/$qn_name" "$qn/o.$qn_fmt.txt" 2>/dev/null || qn_got+="-"
   done
   if [ "$qn_status" -ne 0 ] || [ "$qn_got" != qatl ]; then
