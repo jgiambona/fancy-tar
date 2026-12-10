@@ -1509,14 +1509,17 @@ fi
 # --7z writes a 7z archive, so its name must say so: under another name (out.zip, out.tar)
 # the file would not open with the tools its name points to. A name without an extension
 # has had .7z added above. This is the test the split code, the part names and the printed
-# commands go by (a lowercase .7z), so they all agree with --7z.
-if [ "$use_7z" = true ] && [[ "$output" != *.7z ]]; then
+# commands go by (a lowercase .7z), so they all agree with --7z. With --encrypt=gpg (--zip;
+# --7z encrypts with 7z) the name may end in .gpg, the file gpg writes from the archive.
+archive_name="$output"
+[ "$encrypt_method" = gpg ] && archive_name="${output%.gpg}"
+if [ "$use_7z" = true ] && [[ "$archive_name" != *.7z ]]; then
     echo "Error: --7z writes a 7z archive, so the output name must end in .7z: '$output'"
     exit 2
 fi
 # The same for --zip (unless --7z, which takes precedence, is given too): a .zip name, as
 # the split code, verify_kind and the part names go by the name too
-if [ "$use_zip" = true ] && [ "$use_7z" != true ] && [[ "$output" != *.zip ]]; then
+if [ "$use_zip" = true ] && [ "$use_7z" != true ] && [[ "$archive_name" != *.zip ]]; then
     echo "Error: --zip writes a zip archive, so the output name must end in .zip: '$output'"
     exit 2
 fi
@@ -1538,8 +1541,12 @@ get_next_filename() {
     file="${base##*/}"
 
     # .tar.* counts as one extension; a name with no dot after its first character (backup,
-    # .backup) has none
-    if [[ "$file" == ?*.tar.* ]]; then
+    # .backup) has none, except .zip and .7z, which --zip and --7z take as a name ending in
+    # their extension (it becomes _1.zip, not .zip_1)
+    if [ "$file" = .zip ] || [ "$file" = .7z ]; then
+        main_name=""
+        ext="$file"
+    elif [[ "$file" == ?*.tar.* ]]; then
         main_name="${file%.tar.*}"
         ext=".tar.${file##*.tar.}"
     elif [[ "$file" == ?*.* ]]; then
