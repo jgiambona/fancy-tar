@@ -197,7 +197,7 @@ tar_split_parts() {
 # Print the file name the printed commands join tar split $1 into: combined_archive, unless
 # that is the archive's own name, however it is spelled (the join would empty its first part)
 join_target() {
-    if [ "$(basename "$(shown "$1")")" = combined_archive ]; then
+    if [ "$(basename -- "$(shown "$1")")" = combined_archive ]; then
         echo combined_archive.joined
     else
         echo combined_archive
@@ -762,7 +762,7 @@ write_manifest() {
     local split_parts_file="${archive}.parts.txt"
     local tempdir built wrote=true unreadable=0
     # Work next to the archive (in the private staging directory, in a run), or in TMPDIR
-    tempdir=$(mktemp -d "$(dirname "$archive")/.manifest.XXXXXX" 2>/dev/null) \
+    tempdir=$(mktemp -d "$(dirname -- "$archive")/.manifest.XXXXXX" 2>/dev/null) \
         || tempdir=$(mktemp -d) || return 1
     # The manifest is built in tempdir and copied to $manifest_file in one write. A failed
     # write to either (a full disk, say) fails the function.
@@ -1101,7 +1101,7 @@ write_manifest() {
         for f in "${m_path[@]}"; do
             indent=$(echo "$f" | awk -F'/' '{print NF-1}')
             printf '%*s' $((indent*2)) '' >> "$built" || wrote=false
-            echo "- $(basename "$f")" >> "$built" || wrote=false
+            echo "- $(basename -- "$f")" >> "$built" || wrote=false
         done
         echo >> "$built" || wrote=false
         echo "(Compressed/uncompressed sizes not shown in tree view)" >> "$built" || wrote=false
@@ -1391,14 +1391,14 @@ if [ -z "$output" ]; then
         input_name="${input_name%/}"
         if [ -d "$input_name" ]; then
             # Directory: use full directory name (even if it contains dots)
-            base_name="$(basename "$input_name")"
+            base_name="$(basename -- "$input_name")"
             # Handle special case where basename returns "." (current directory)
             if [ "$base_name" = "." ]; then
-                base_name="$(basename "$(pwd)")"
+                base_name="$(basename -- "$(pwd)")"
             fi
         else
             # File or symlink
-            file_base="$(basename "$input_name")"
+            file_base="$(basename -- "$input_name")"
             if [[ "$file_base" == .* && "$file_base" != *.* ]]; then
                 # Hidden file with no extension: use full name
                 base_name="$file_base"
@@ -1442,6 +1442,12 @@ if [ -z "$output" ]; then
             esac
         fi
     fi
+fi
+
+# A relative name starting with - (given, or taken from an input name) would be read as
+# an option by the tools it reaches (mktemp, tar, mv and others); ./ keeps it a name
+if [[ "$output" == -* ]]; then
+    output="./$output"
 fi
 
 # Debug output for compression tool
@@ -1509,7 +1515,7 @@ if [ "$use_7z" = true ]; then
 elif [ "$use_zip" = true ]; then
     added_ext=".zip"
 fi
-if [ -n "$added_ext" ] && [ "$output_is_stream" != true ] && [[ "$(basename "$output")" != *.* ]]; then
+if [ -n "$added_ext" ] && [ "$output_is_stream" != true ] && [[ "$(basename -- "$output")" != *.* ]]; then
     output="${output}${added_ext}"
     refuse_status_output
     classify_output
@@ -1876,7 +1882,7 @@ filter_files() {
             local excluded=false
             while IFS= read -r pattern; do
                 # Use glob matching for exclude
-                if [[ $(basename "$file") == $pattern ]]; then
+                if [[ $(basename -- "$file") == $pattern ]]; then
                     excluded=true
                     break
                 fi
@@ -1906,7 +1912,7 @@ filter_files() {
             local included=false
             while IFS= read -r pattern; do
                 # Use glob matching for include
-                if [[ $(basename "$file") == $pattern ]]; then
+                if [[ $(basename -- "$file") == $pattern ]]; then
                     included=true
                     break
                 fi
@@ -1972,7 +1978,7 @@ create_archive() {
         file_counter=$((file_counter + 1))
         
         if [ "$verbose" = true ]; then
-            printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "$(basename "$file")" "$(human_readable_size $(ls -l "$file" 2>/dev/null | awk '{print $5}'))"
+            printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "$(basename -- "$file")" "$(human_readable_size $(ls -l "$file" 2>/dev/null | awk '{print $5}'))"
         fi
         
         if [ -n "$DEBUG" ]; then
@@ -2365,7 +2371,7 @@ refuse_if_empty_password() {
         # Both listings run through wait_untied in this shell, so that Ctrl-C stops them, into
         # a file beside the archive (in the private staging directory, removed on any exit)
         local error_file
-        error_file=$(mktemp "$(dirname "$1")/.check.XXXXXX") || return 1
+        error_file=$(mktemp "$(dirname -- "$1")/.check.XXXXXX") || return 1
         status=0
         wait_untied 7z l -slt -spd -p "$1" </dev/null >"$error_file" 2>&1 || status=$?
         errors=$(cat "$error_file")
@@ -2580,7 +2586,7 @@ stage=""
 keep_stage=false
 publishing=false
 if [ "$output_is_stream" != true ]; then
-    stage_parent=$(dirname "$output")
+    stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
         echo "Error: Cannot create a working directory in '$stage_parent'."
         exit 2
@@ -2591,7 +2597,7 @@ if [ "$output_is_stream" != true ]; then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    output="$stage/$(basename "$output")"
+    output="$stage/$(basename -- "$output")"
 fi
 
 # The name staged file $1 gets once published, for messages and file contents
@@ -2778,7 +2784,7 @@ publish_through_link() {
     # Kept whole: command substitution would drop a trailing newline from the name
     target=$(readlink -n "$link" && echo x) || return 1
     target="${target%x}"
-    [[ "$target" == /* ]] || target="$(dirname "$link")/$target"
+    [[ "$target" == /* ]] || target="$(dirname -- "$link")/$target"
     copy_new "$output" "$target"
     case $? in
         0) ;;
@@ -2845,7 +2851,7 @@ if [ "$show_tree" = true ]; then
                 find "$file" -type f | sed 's/[^/]*\//  /g'
             fi
         else
-            echo "  $(basename "$file")"
+            echo "  $(basename -- "$file")"
         fi
     done
     echo
@@ -3310,7 +3316,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
 
     # Open the output folder if requested (a stream target has no folder worth opening)
     if [ "$open_after" = true ] && [ "$output_is_stream" != true ]; then
-        output_dir="$(dirname "$output")"
+        output_dir="$(dirname -- "$output")"
         if command -v open >/dev/null 2>&1; then
             open "$output_dir"
         elif command -v xdg-open >/dev/null 2>&1; then

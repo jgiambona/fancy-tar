@@ -2383,6 +2383,31 @@ uv="$TMP/update-version"
 }
 rm -rf "$uv"
 
+# Names starting with -: an output under a directory named -dir, with the files written
+# beside it, and the default name taken from an input named -in.txt (-in.tar.gz and so on)
+dash="$PWD/$TMP/dash"
+rm -rf "$dash" && mkdir -p "$dash/-dir"
+echo dash-content > "$dash/-in.txt"
+for dash_fmt in tar zip 7z; do
+  dash_opts=()
+  case "$dash_fmt" in
+    zip) [ -n "$(missing_for zip)" ] && continue; dash_opts=(--zip) ;;
+    7z) [ -n "$(missing_for 7z)" ] && continue; dash_opts=(--7z) ;;
+  esac
+  dash_status=0
+  dash_out=$(cd "$dash" && "$script_path" ./-in.txt "${dash_opts[@]}" -o "-dir/a.$dash_fmt" --manifest txt --hash --verify \
+    2>&1 </dev/null) || dash_status=$?
+  dash_default=$([ "$dash_fmt" = tar ] && echo -in.tar.gz || echo "-in.$dash_fmt")
+  [ "$dash_status" -eq 0 ] && { (cd "$dash" && "$script_path" ./-in.txt "${dash_opts[@]}" </dev/null >/dev/null 2>&1) || dash_status=$?; }
+  if [ "$dash_status" -ne 0 ] || [ ! -s "$dash/-dir/a.$dash_fmt" ] || ! grep -q -- '-in.txt' "$dash/-dir/a.$dash_fmt.txt" \
+    || [ ! -s "$dash/-dir/a.$dash_fmt.sha256" ] || [ ! -s "$dash/$dash_default" ]; then
+    echo "❌ Leading-dash name test failed ($dash_fmt, status $dash_status)"
+    echo "$dash_out" | tail -3
+    FAILED=1
+  fi
+done
+rm -rf "$dash"
+
 # Final cleanup
 cleanup
 echo
