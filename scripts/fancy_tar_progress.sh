@@ -1037,6 +1037,11 @@ write_manifest() {
                                 printf -v c "\\${name:k+1:3}"
                                 quoted+="$c"
                                 k=$((k + 3))
+                            elif [[ "${name:k+1:1}" == [abfnrtv] ]]; then
+                                # And a tab, newline and the like as \t, \n...
+                                printf -v c "\\${name:k+1:1}"
+                                quoted+="$c"
+                                k=$((k + 1))
                             else
                                 # \\ (a backslash), kept as the escape it is
                                 quoted+="$c${name:k+1:1}"
@@ -1059,13 +1064,14 @@ write_manifest() {
                 esac
             done
             unzip -p "$read" "$quoted"
-        elif [[ "$name" == [-@]* ]]; then
-            # A list file, as 7z reads the name as a switch or a list file otherwise. 7z trims
-            # spaces and quotes there, so such a name would read another member ("-a " as
-            # "-a"): it is left unread, and so marked unreadable, rather than hashed wrongly
-            if [[ "$name" =~ [[:space:]]$ || "$name" == *'"'* ]]; then
-                return 1
-            fi
+        elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
+            # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
+            # a name starting with -). A list file would trim a space at its end ("-a " read
+            # as "-a"). An @name ending in a space: p7zip reads nothing after --, and the
+            # member is then marked unreadable rather than hashed as "@name".
+            7z e -so -spd "$read" -- "$name" </dev/null
+        elif [[ "$name" == @* ]]; then
+            # A list file, as 7z reads @name as one (p7zip takes no @name after --)
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
             7z e -so -spd -scsUTF-8 "$read" "@$tempdir/member.lst" </dev/null
         else

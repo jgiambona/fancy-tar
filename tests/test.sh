@@ -2590,18 +2590,22 @@ done
 rm -rf "$bs"
 
 # csvhash gives each member its own content's hash, also for names a tool would read as
-# something else: a control character (which bsdtar lists as \ooo, the pattern for the name
-# "ooo"), a zip member named -x or -d (unzip options), and a 7z member starting with - with a
-# space at its end (7z's list file trims it, reading "-a"): that one is marked unreadable
+# something else: a control character or a tab (which bsdtar lists as \001 or \t, patterns
+# for the names "001" and "t"), a zip member named -x or -d (unzip options), and 7z members
+# starting with - or @ with a space at their end (a list file trims it): "-a " has its own
+# hash, and "@b " its own or none (p7zip cannot read it), never that of "@b"
 ch="$PWD/$TMP/ch"
 rm -rf "$ch" && mkdir -p "$ch/t" "$ch/z" "$ch/s"
 ch_hash() { printf %s "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}'; }
 printf one > "$ch/t/$(printf 'a\001b')"
 printf two > "$ch/t/a001b"
+printf tab > "$ch/t/$(printf 'c\td')"
+printf ctd > "$ch/t/ctd"
 ch_status=0
 (cd "$ch/t" && "$script_path" . -n -o ../t.tar --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
 if [ "$ch_status" -ne 0 ] || [ "$(grep -c "$(ch_hash one)" "$ch/t.tar.csv")" != 1 ] \
-  || [ "$(grep -c "$(ch_hash two)" "$ch/t.tar.csv")" != 1 ]; then
+  || [ "$(grep -c "$(ch_hash two)" "$ch/t.tar.csv")" != 1 ] || [ "$(grep -c "$(ch_hash tab)" "$ch/t.tar.csv")" != 1 ] \
+  || [ "$(grep -c "$(ch_hash ctd)" "$ch/t.tar.csv")" != 1 ]; then
   echo "❌ csvhash control character name test failed (status $ch_status)"
   FAILED=1
 fi
@@ -2620,10 +2624,13 @@ fi
 if [ -z "$(missing_for 7z)" ]; then
   printf aa > "$ch/s/-a"
   printf sp > "$ch/s/-a "
+  printf bb > "$ch/s/@b"
+  printf bs > "$ch/s/@b "
   ch_status=0
-  (cd "$ch/s" && "$script_path" ./-a "./-a " --7z -o ../s.7z --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
+  (cd "$ch/s" && "$script_path" ./-a "./-a " ./@b "./@b " --7z -o ../s.7z --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
   if [ "$ch_status" -ne 0 ] || [ "$(grep -c "$(ch_hash aa)" "$ch/s.7z.csv")" != 1 ] \
-    || ! grep -q '^-a ,.*N/A (unreadable)$' "$ch/s.7z.csv"; then
+    || [ "$(grep -c "$(ch_hash sp)" "$ch/s.7z.csv")" != 1 ] || [ "$(grep -c "$(ch_hash bb)" "$ch/s.7z.csv")" != 1 ] \
+    || ! grep -qE '^@b ,.*('"$(ch_hash bs)"'|N/A \(unreadable\))$' "$ch/s.7z.csv"; then
     echo "❌ csvhash 7z trimmed name test failed (status $ch_status)"
     FAILED=1
   fi
