@@ -1591,11 +1591,12 @@ SH
 fi
 rm -rf "$TMP/se" "$TMP/se-bin" "$TMP/se-rand.bin"
 
-# A split tar for --recipient: every part is encrypted to the key, and the joined parts
+# --recipient (also unsplit, with names that hold spaces, quotes and $( )), and a split tar
+# for --recipient: every part is encrypted to the key, and the joined parts
 # decrypt with it. A key that is not trusted is refused before anything is written (gpg in
 # batch mode cannot ask whether to use it).
 if ! command -v gpg >/dev/null 2>&1; then
-  echo "ℹ️  Skipped split gpg recipient test (not installed: gpg)"
+  echo "ℹ️  Skipped gpg recipient tests, split and not (not installed: gpg)"
 else
   gnupg_own=$(mktemp -d)
   gnupg_other=$(mktemp -d)
@@ -1633,8 +1634,10 @@ else
     rc_status=0
     rc_out=$(cd "$TMP/se" && GNUPGHOME="$gnupg_own" "$script_path" "$OLDPWD/$TMP/se-in.txt" --encrypt=gpg \
       --recipient "$own_id" -o "$odd_name" 2>&1 </dev/null) || rc_status=$?
+    # Decrypted to a file: GNU tar detects the compression of a file, not of a pipe
+    GNUPGHOME="$gnupg_own" gpg --batch -o "$TMP/se/odd-plain" -d "$TMP/se/$odd_name.gpg" >/dev/null 2>&1 || true
     if [ "$rc_status" -ne 0 ] || [ -e "$TMP/se/gpg-ran" ] || [ ! -s "$TMP/se/$odd_name.gpg" ] \
-      || ! GNUPGHOME="$gnupg_own" gpg --batch -d "$TMP/se/$odd_name.gpg" 2>/dev/null | tar -tf - | grep -q se-in.txt; then
+      || ! tar -tf "$TMP/se/odd-plain" 2>/dev/null | grep -q se-in.txt; then
       echo "❌ gpg recipient argument test failed (status $rc_status)"
       echo "$rc_out" | tail -3
       FAILED=1
@@ -1643,7 +1646,8 @@ else
     rc_status=0
     rc_out=$(cd "$TMP/se" && GNUPGHOME="$gnupg_own" "$script_path" "$OLDPWD/$TMP/se-in.txt" --encrypt=gpg \
       --recipient 'nobody$(touch gpg-ran)' -o r.tar 2>&1 </dev/null) || rc_status=$?
-    if [ "$rc_status" -ne 2 ] || [ -e "$TMP/se/gpg-ran" ]; then
+    if [ "$rc_status" -ne 2 ] || [ -e "$TMP/se/gpg-ran" ] \
+      || ! echo "$rc_out" | grep -qF "Failed to encrypt with GPG public key(s)"; then
       echo "❌ gpg recipient argument test failed (unknown recipient: status $rc_status)"
       FAILED=1
     fi
