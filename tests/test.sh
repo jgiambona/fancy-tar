@@ -340,6 +340,41 @@ EOF
     echo "❌ --7z output ending in a dot changed the file without the dot"
     FAILED=1
   fi
+  # --zip refuses a name that does not end in .zip the same way (also split, where the
+  # name picked 7z or tar volumes, and with a password); with --7z as well, --7z decides
+  echo old > "$TMP/zdotout"
+  while IFS='|' read -r name opts; do
+    ext_status=0
+    ext_out=$($SCRIPT "$TMP/sample.txt" --zip $opts -o "$TMP/$name" </dev/null 2>&1) || ext_status=$?
+    if [ "$ext_status" -ne 2 ] || [ -e "$TMP/$name" ] || [ -n "$(ls "$TMP/$name".* 2>/dev/null)" ] \
+      || [ -n "$(ls -d "$TMP"/.fancy-tar.* 2>/dev/null)" ] \
+      || ! echo "$ext_out" | grep -qF "Error: --zip writes a zip archive, so the output name must end in .zip: '$TMP/$name'"; then
+      echo "❌ --zip non-.zip name test failed ($name $opts: status $ext_status)"
+      echo "$ext_out" | tail -2
+      FAILED=1
+    fi
+  done <<'EOF'
+zdotout.|
+extz.tar|
+extz.7z|--split-size=100K
+extz.tar.gz|--split-size=100K
+extz.ZIP|
+extzp.7z|--password=pw
+EOF
+  if [ "$(cat "$TMP/zdotout")" != old ]; then
+    echo "❌ --zip output ending in a dot changed the file without the dot"
+    FAILED=1
+  fi
+  # --zip with a .zip name, or none, still writes a zip
+  rm -f "$TMP/zok.zip" "$TMP/zbare.zip"
+  zok_status=0
+  $SCRIPT "$TMP/sample.txt" --zip -o "$TMP/zok.zip" </dev/null >/dev/null 2>&1 || zok_status=$?
+  $SCRIPT "$TMP/sample.txt" --zip -o "$TMP/zbare" </dev/null >/dev/null 2>&1 || zok_status=$?
+  if [ "$zok_status" -ne 0 ] || ! unzip -tq "$TMP/zok.zip" >/dev/null 2>&1 || ! unzip -tq "$TMP/zbare.zip" >/dev/null 2>&1; then
+    echo "❌ --zip .zip name test failed (status $zok_status)"
+    FAILED=1
+  fi
+  rm -f "$TMP/zok.zip" "$TMP/zbare.zip"
   # A name that is only .7z ends in .7z, so it is written
   bare_status=0
   (cd "$TMP" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" --7z -o .7z </dev/null >/dev/null 2>&1) || bare_status=$?
@@ -770,7 +805,6 @@ gnu-warn-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|tar|-n|keep
 gnu-warn-plain|TAR_FLAVOUR=gnu TAR_EXIT=1|plain|tar.gz||keep
 gnu-warn-split|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar.gz||keep
 gnu-warn-split-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar||keep
-gnu-warn-split-zip-option|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar|--zip|keep
 gnu-fatal-pv|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar.gz||fail|tar
 gnu-fatal-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar|-n|fail|tar
 gnu-fatal-plain|TAR_FLAVOUR=gnu TAR_EXIT=2|plain|tar.gz||fail|tar

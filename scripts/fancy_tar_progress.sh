@@ -29,7 +29,8 @@ show_help() {
   echo "  --key-file <file>     Read encryption password from file (if supported)"
   echo "  --verify              Verify the archive after creation"
   echo "  --split-size=<size>   Split the archive into smaller parts (e.g., 100M, 1G)"
-  echo "  --zip                 Create a .zip archive (with optional password)"
+  echo "  --zip                 Create a .zip archive (with optional password); the output"
+  echo "                        name must end in .zip (.zip is added to one without an extension)"
   echo "  --7z                  Create a .7z archive (with optional password); the output"
   echo "                        name must end in .7z (.7z is added to one without an extension)"
   echo "                       • Uses AES-256 encryption when password is provided"
@@ -1473,7 +1474,7 @@ classify_output
 # zip adds .zip to a name without an extension, so do the same for zip and 7z, and check and
 # report the file really written (7z takes precedence when both are given; a stream target
 # keeps its name). Every "7z a" gets -sae, so 7z writes exactly the name checked here: its
-# own naming would drop a trailing dot (a --zip name; --7z refuses one below).
+# own naming would drop a trailing dot (--7z and --zip refuse one below).
 added_ext=""
 if [ "$use_7z" = true ]; then
     added_ext=".7z"
@@ -1511,6 +1512,12 @@ fi
 # commands go by (a lowercase .7z), so they all agree with --7z.
 if [ "$use_7z" = true ] && [[ "$output" != *.7z ]]; then
     echo "Error: --7z writes a 7z archive, so the output name must end in .7z: '$output'"
+    exit 2
+fi
+# The same for --zip (unless --7z, which takes precedence, is given too): a .zip name, as
+# the split code, verify_kind and the part names go by the name too
+if [ "$use_zip" = true ] && [ "$use_7z" != true ] && [[ "$output" != *.zip ]]; then
+    echo "Error: --zip writes a zip archive, so the output name must end in .zip: '$output'"
     exit 2
 fi
 
