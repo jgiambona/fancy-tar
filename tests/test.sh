@@ -1016,8 +1016,12 @@ while IFS='|' read -r case_name tool opts name; do
     && "$script_path" man-in --manifest csv $opts -o "check/c-$name" </dev/null >/dev/null 2>&1) || case_status=$?
   listed=$(grep -E '^man-in/' "$TMP/check/$name.txt" 2>/dev/null | sort | tr '\n' '|')
   row=$(awk -F, '$1 == "man-in/a.txt" { print $1 "," $3 }' "$TMP/check/c-$name.csv" 2>/dev/null || true)
-  if [ "$case_status" -ne 0 ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ] || [ "$row" != "man-in/a.txt,2" ]; then
-    echo "❌ Manifest listing test failed ($case_name: status $case_status, listed '$listed', row '$row')"
+  # The name with a space has its own size and type too (a solid 7z gave most files no packed
+  # size, and zip names with spaces were split, so their rows were blank)
+  row2=$(awk -F, '$1 == "man-in/sub/b c.txt" { print $3 "," $5 }' "$TMP/check/c-$name.csv" 2>/dev/null || true)
+  if [ "$case_status" -ne 0 ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ] || [ "$row" != "man-in/a.txt,2" ] \
+    || [ "$row2" != "2,file" ]; then
+    echo "❌ Manifest listing test failed ($case_name: status $case_status, listed '$listed', rows '$row' '$row2')"
     FAILED=1
   fi
 done <<'EOF'
@@ -1073,19 +1077,49 @@ if command -v 7z >/dev/null 2>&1; then
   fi
   rm -rf "$TMP/dbg-csvhash"
 fi
-# csvhash takes a 7z member's name literally (-spd): a*.txt is not also ab.txt
-if command -v 7z >/dev/null 2>&1; then
+# csvhash takes a member's name literally: a*.txt is not also ab.txt, and its row has its
+# own size
+for star_opts in --7z --zip ""; do
+  [ "$star_opts" = --7z ] && ! command -v 7z >/dev/null 2>&1 && continue
+  [ "$star_opts" = --zip ] && ! command -v zip >/dev/null 2>&1 && continue
   rm -rf "$TMP/check" "$TMP/star-in" && mkdir -p "$TMP/check" "$TMP/star-in"
   echo star > "$TMP/star-in/a*.txt"
   echo ab > "$TMP/star-in/ab.txt"
-  (cd "$TMP" && "$script_path" star-in --7z --manifest csvhash -o check/s.7z </dev/null >/dev/null 2>&1) || true
-  hash=$(awk -F, '$1 == "star-in/a*.txt" { print $NF }' "$TMP/check/s.7z.csv" 2>/dev/null || true)
-  if [ "$hash" != 685b39f996eaa6f3918c4245da42279cec0d5500a44ceafffa930ee91007e74a ]; then
-    echo "❌ csvhash 7z wildcard name test failed (hash '$hash')"
+  star_name=s.tar
+  [ "$star_opts" = --7z ] && star_name=s.7z
+  [ "$star_opts" = --zip ] && star_name=s.zip
+  (cd "$TMP" && "$script_path" star-in $star_opts --manifest csvhash -o "check/$star_name" </dev/null >/dev/null 2>&1) || true
+  row=$(awk -F, '$1 == "star-in/a*.txt" { print $3 "," $NF }' "$TMP/check/$star_name.csv" 2>/dev/null || true)
+  if [ "$row" != 5,685b39f996eaa6f3918c4245da42279cec0d5500a44ceafffa930ee91007e74a ]; then
+    echo "❌ csvhash wildcard name test failed (${star_opts:-tar}: row '$row')"
     FAILED=1
   fi
   rm -rf "$TMP/check" "$TMP/star-in"
+done
+# A hard link in a tar has its target's size and hash, and the type hardlink (it was read
+# back as empty: size 0, the hash of nothing)
+rm -rf "$TMP/check" "$TMP/hl-in" && mkdir -p "$TMP/check" "$TMP/hl-in"
+echo hello > "$TMP/hl-in/f1"
+ln "$TMP/hl-in/f1" "$TMP/hl-in/f2"
+(cd "$TMP" && "$script_path" hl-in --manifest csvhash -o check/h.tar </dev/null >/dev/null 2>&1) || true
+hl_rows=$(awk -F, '$1 ~ /^hl-in\/f[12]$/ { print $3 "," $5 "," $NF }' "$TMP/check/h.tar.csv" 2>/dev/null | sort | tr '\n' '|')
+hello_hash=5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
+if [ "$hl_rows" != "6,file,$hello_hash|6,hardlink,$hello_hash|" ]; then
+  echo "❌ csvhash hard link test failed (rows '$hl_rows')"
+  FAILED=1
 fi
+rm -rf "$TMP/check" "$TMP/hl-in"
+# A file given twice, as a and ./a, is archived twice; each row has its hash, not the hash
+# of both copies (bsdtar matches ./a for a)
+rm -rf "$TMP/check" "$TMP/dup-in" && mkdir -p "$TMP/check" "$TMP/dup-in"
+echo hello > "$TMP/dup-in/a"
+(cd "$TMP/dup-in" && "$script_path" a ./a --manifest csvhash -o ../check/d.tar </dev/null >/dev/null 2>&1) || true
+dup_rows=$(awk -F, 'NR > 1 { print $NF }' "$TMP/check/d.tar.csv" 2>/dev/null | sort -u | tr '\n' '|')
+if [ "$dup_rows" != "$hello_hash|" ]; then
+  echo "❌ csvhash duplicate member test failed (hashes '$dup_rows')"
+  FAILED=1
+fi
+rm -rf "$TMP/check" "$TMP/dup-in"
 rm -rf "$TMP/check" "$TMP/man-in" "$TMP/man-key"
 
 # A manifest that cannot be written (here, tar fails to list the archive) stops the run with
@@ -1094,7 +1128,7 @@ list_dir="$PWD/$TMP/shims-list"
 mkdir -p "$list_dir"
 cat > "$list_dir/tar" <<EOF
 #!/bin/bash
-for a in "\$@"; do [ "\$a" = -tf ] && exit 2; done
+for a in "\$@"; do case "\$a" in -t|-tf) exit 2 ;; esac; done
 exec $(printf '%q' "$(command -v tar)") "\$@"
 EOF
 chmod +x "$list_dir/tar"
@@ -1175,13 +1209,129 @@ echo a > "$TMP/man-src/a.txt"
 tar -cf "$TMP/man.tar" -C "$TMP" man-src
 unread_out=$(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
   shown() { echo "$1"; }
-  tar() { if [ "$1" = -xOf ]; then return 2; fi; command tar "$@"; }
+  tar() { if [[ "$1" == -xO* ]]; then return 2; fi; command tar "$@"; }
   write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.csv" 2>&1 || true)
 if ! grep -q 'man-src/a.txt,.*,N/A (unreadable)$' "$TMP/man-out.csv" 2>/dev/null || ! echo "$unread_out" | grep -q 'could not be read back'; then
   echo "❌ csvhash unreadable file test failed"
   FAILED=1
 fi
 rm -rf "$TMP/man-src" "$TMP/man.tar" "$TMP/man-out.csv"
+# A split archive's manifest lists the whole set, not what its first part gives: z.txt comes
+# after a file larger than a part, so it is only in a later part
+rm -rf "$TMP/check" "$TMP/sp-in" && mkdir -p "$TMP/check" "$TMP/sp-in"
+head -c 150000 /dev/urandom > "$TMP/sp-in/a.bin"
+echo z > "$TMP/sp-in/z.txt"
+sp_hash() { { sha256sum 2>/dev/null || shasum -a 256; } < "$1" | awk '{print $1}'; }
+while IFS='|' read -r sp_tool sp_opts sp_name; do
+  if ! command -v "$sp_tool" >/dev/null 2>&1 || { [ "$sp_tool" = zip ] && ! command -v 7z >/dev/null 2>&1; }; then
+    echo "ℹ️  Skipped split manifest test ($sp_name: $sp_tool not installed)"
+    continue
+  fi
+  sp_status=0
+  (cd "$TMP" && "$script_path" sp-in/a.bin sp-in/z.txt $sp_opts --split-size=64K --manifest csvhash -o "check/$sp_name" \
+    </dev/null >/dev/null 2>&1) || sp_status=$?
+  sp_rows=$(awk -F, '$1 ~ /^sp-in\// { print $1 "," $3 "," $NF }' "$TMP/check/$sp_name.csv" 2>/dev/null | sort | tr '\n' '|')
+  if [ "$sp_status" -ne 0 ] \
+    || [ "$sp_rows" != "sp-in/a.bin,150000,$(sp_hash "$TMP/sp-in/a.bin")|sp-in/z.txt,2,$(sp_hash "$TMP/sp-in/z.txt")|" ]; then
+    echo "❌ Split manifest test failed ($sp_name: status $sp_status, rows '$sp_rows')"
+    FAILED=1
+  fi
+done <<'EOF'
+tar||s.tar.gz
+7z|--7z|s.7z
+zip|--zip|s.zip
+EOF
+# A split tar whose middle part cannot be read is not listed without it: uncompressed, with
+# parts that hold whole entries, the stream is still a valid tar, and those files would be
+# missing from the manifest with no error
+if [ "$(id -u)" -eq 0 ]; then
+  echo "ℹ️  Skipped split manifest unreadable part test (root reads every file)"
+else
+  rm -rf "$TMP/mid-in" && mkdir -p "$TMP/mid-in"
+  for mid_i in 1 2 3 4 5 6; do head -c 300 /dev/zero | tr '\0' "$mid_i" > "$TMP/mid-in/f$mid_i"; done
+  (cd "$TMP" && "$script_path" mid-in --split-size=1K -o check/mid.tar </dev/null >/dev/null 2>&1) || true
+  if [ ! -e "$TMP/check/mid.tar.ab" ]; then
+    echo "❌ Split manifest unreadable part test failed (no part mid.tar.ab)"
+    FAILED=1
+  else
+    chmod 000 "$TMP/check/mid.tar.ab"
+    mid_status=0
+    (eval "$(sed -n '/^[a-z_0-9]*() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=1K; password=""
+      write_manifest "$TMP/check/mid.tar" csv "$TMP/check/mid.csv") >/dev/null 2>&1 || mid_status=$?
+    chmod 644 "$TMP/check/mid.tar.ab"
+    if [ "$mid_status" -eq 0 ]; then
+      echo "❌ Split manifest unreadable part test failed (status 0)"
+      FAILED=1
+    fi
+  fi
+  rm -rf "$TMP/mid-in"
+fi
+rm -rf "$TMP/check" "$TMP/sp-in"
+# 7z and zip take names starting with - or @ as files, not a switch or a list file, when
+# they build an archive (split or not, and a password zip), and the manifest lists them and
+# hashes them (-v.txt holds "v" and a newline)
+if command -v 7z >/dev/null 2>&1; then
+  rm -rf "$TMP/check" "$TMP/at-in" && mkdir -p "$TMP/check" "$TMP/at-in"
+  echo v > "$TMP/at-in/-v.txt"
+  echo a > "$TMP/at-in/@at.txt"
+  while IFS='|' read -r at_opts at_name; do
+    at_status=0
+    # "." gives the names as found, -v.txt and @at.txt
+    (cd "$TMP/at-in" && "$script_path" . $at_opts --manifest csvhash -o "../check/$at_name" </dev/null >/dev/null 2>&1) \
+      || at_status=$?
+    at_listed=$(awk -F, 'NF >= 9 && $1 ~ /[-@]/ && $1 != "Path" { print $1 }' "$TMP/check/$at_name.csv" 2>/dev/null | sort | tr '\n' '|')
+    at_hash=$(awk -F, '$1 ~ /-v\.txt$/ { print $NF }' "$TMP/check/$at_name.csv" 2>/dev/null)
+    case "$at_opts" in *password*) at_want="N/A (encrypted)" ;; *) at_want=73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d ;; esac
+    if [ "$at_status" -ne 0 ] || [ "$at_listed" != '-v.txt|@at.txt|' ] || [ "$at_hash" != "$at_want" ]; then
+      echo "❌ 7z and zip option-like name test failed ($at_opts: status $at_status, listed '$at_listed', hash '$at_hash')"
+      FAILED=1
+    fi
+  done <<'EOF'
+--7z|n.7z
+--7z --split-size=1K|ns.7z
+--zip --password=pw|nz.zip
+--zip|nzp.zip
+--zip --split-size=64K|nzs.zip
+EOF
+  rm -rf "$TMP/check" "$TMP/at-in"
+fi
+# From a directory reached through a symlink, paths stay relative: 7z stored bare names
+# (a/same.txt and b/same.txt collided, and the run failed) and tar absolute paths
+rm -rf "$TMP/check" "$TMP/sym-real" "$TMP/sym-link" && mkdir -p "$TMP/check" "$TMP/sym-real/a" "$TMP/sym-real/b"
+echo 1 > "$TMP/sym-real/a/same.txt"
+echo 2 > "$TMP/sym-real/b/same.txt"
+ln -s "$PWD/$TMP/sym-real" "$TMP/sym-link"
+while IFS='|' read -r sym_tool sym_opts sym_name sym_list; do
+  command -v "$sym_tool" >/dev/null 2>&1 || continue
+  sym_status=0
+  (cd "$TMP/sym-link" && "$script_path" a b $sym_opts -o "$PWD/../check/$sym_name" </dev/null >/dev/null 2>&1) || sym_status=$?
+  sym_listed=$(cd "$TMP/check" && eval "$sym_list" 2>/dev/null | sort | tr '\n' '|')
+  if [ "$sym_status" -ne 0 ] || [ "$sym_listed" != 'a/same.txt|b/same.txt|' ]; then
+    echo "❌ Symlinked working directory test failed ($sym_name: status $sym_status, listed '$sym_listed')"
+    FAILED=1
+  fi
+done <<'EOF'
+7z|--7z|s.7z|7z l -slt s.7z | sed -n 's/^Path = //p' | grep -v '^s\.7z$'
+tar||s.tar|tar -tf s.tar
+EOF
+# Absolute paths outside the working directory with the same base name: 7z keeps their
+# directories (-spf2) instead of storing two bare same.txt, which fails the run
+if command -v 7z >/dev/null 2>&1; then
+  for abs_opts in "--7z" "--7z --split-size=1K"; do
+    rm -f "$TMP/check"/abs.7z*
+    abs_status=0
+    (cd "$TMP/check" && "$script_path" "$PWD/../sym-real/a" "$PWD/../sym-real/b" $abs_opts -o abs.7z </dev/null >/dev/null 2>&1) \
+      || abs_status=$?
+    abs_read="$TMP/check/abs.7z"
+    [ -e "$abs_read" ] || abs_read="$TMP/check/abs.7z.001"
+    abs_listed=$(7z l -slt "$abs_read" 2>/dev/null | sed -n 's/^Path = //p' | grep -E '/(a|b)/same\.txt$' | sed 's|.*/\([ab]/same\.txt\)$|\1|' | sort | tr '\n' '|')
+    if [ "$abs_status" -ne 0 ] || [ "$abs_listed" != 'a/same.txt|b/same.txt|' ]; then
+      echo "❌ 7z absolute path test failed ($abs_opts: status $abs_status, listed '$abs_listed')"
+      FAILED=1
+    fi
+  done
+fi
+rm -rf "$TMP/check" "$TMP/sym-real" "$TMP/sym-link"
 # write_parts_list fails when the list cannot be written (here, its name is a directory)
 eval "$(sed -n '/^write_parts_list() {/,/^}/p; /^file_size() {/,/^}/p' "$SCRIPT")"
 shown() { echo "$1"; }
