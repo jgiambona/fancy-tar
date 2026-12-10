@@ -997,6 +997,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --key-file=*)
             key_file="${1#*=}"
+            if [ -z "$key_file" ]; then
+                echo "Error: --key-file requires a file path"
+                exit 2
+            fi
             shift
             ;;
         --verify)
@@ -1898,10 +1902,10 @@ prompt_password() {
         prompt_limited=true
     fi
     if [ ! -t 0 ]; then
-        # Checked before anything is written (see needs_password_prompt); kept here so that
-        # no path can encrypt with a password nobody chose
-        echo "Error: Encryption needs a password, and there is no terminal to ask for it on."
-        echo "       Give it with --password or --key-file."
+        # Reached before anything is written (see needs_password_prompt), and from every
+        # later prompt, so that no path can encrypt with a password nobody chose
+        echo "Error: --encrypt needs a password, and there is no terminal to ask for it on. Give it"
+        echo "       with --password or --key-file."
         exit 2
     else
         while true; do
@@ -2043,9 +2047,7 @@ fi
 # Encryption with no password given asks for one, which needs a terminal: refuse now,
 # before anything is written, rather than when the archive is about to be encrypted
 if ! have_password && [ ! -t 0 ] && needs_password_prompt; then
-    echo "Error: --encrypt needs a password, and there is no terminal to ask for it on. Give it"
-    echo "       with --password or --key-file."
-    exit 2
+    prompt_password
 fi
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and

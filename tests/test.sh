@@ -1445,8 +1445,9 @@ while IFS='|' read -r tool written opts; do
   rm -rf "$TMP/nopw" && mkdir -p "$TMP/nopw"
   nopw_status=0
   nopw_out=$($SCRIPT "$TMP/sample.txt" $opts -o "$TMP/nopw/$written" 2>&1 </dev/null) || nopw_status=$?
+  # Refused before any work: nothing is archived, then thrown away
   if [ "$nopw_status" -ne 2 ] || ! echo "$nopw_out" | grep -qF -- "--encrypt needs a password, and there is no terminal" \
-    || [ -n "$(ls -A "$TMP/nopw")" ] || ls -d "$TMP"/nopw/.fancy-tar.* >/dev/null 2>&1; then
+    || echo "$nopw_out" | grep -q "Archiving files" || [ -n "$(ls -A "$TMP/nopw")" ] || ls -d "$TMP"/nopw/.fancy-tar.* >/dev/null 2>&1; then
     echo "❌ No-terminal password test failed ($opts: status $nopw_status)"
     echo "$nopw_out" | tail -2
     FAILED=1
@@ -1461,15 +1462,15 @@ openssl|o.tar.gz|--encrypt=openssl --split-size=1K
 7z|o.7z|--7z --encrypt --split-size=1K
 EOF
 rm -rf "$TMP/nopw"
-# --password= with nothing after it is refused, as --password "" is (it once wrote a zip or
-# 7z with no password, and exited 0)
-for opts in "--zip --password=" "--7z --password=" "--encrypt=openssl --password="; do
+# --password= or --key-file= with nothing after it is refused, as --password "" is (it once
+# wrote a zip or 7z with no password, and exited 0)
+for opts in "--zip --password=" "--7z --password=" "--encrypt=openssl --password=" "--zip --key-file=" "--7z --key-file="; do
   rm -rf "$TMP/nopw" && mkdir -p "$TMP/nopw"
   nopw_status=0
   nopw_out=$($SCRIPT "$TMP/sample.txt" $opts -o "$TMP/nopw/o.out" 2>&1 </dev/null) || nopw_status=$?
-  if [ "$nopw_status" -ne 2 ] || ! echo "$nopw_out" | grep -qF -- "--password requires a value" \
+  if [ "$nopw_status" -ne 2 ] || ! echo "$nopw_out" | grep -qE -- "--password requires a value|--key-file requires a file path" \
     || [ -n "$(ls -A "$TMP/nopw")" ]; then
-    echo "❌ Empty --password= test failed ($opts: status $nopw_status)"
+    echo "❌ Empty --password= or --key-file= test failed ($opts: status $nopw_status)"
     FAILED=1
   fi
 done
