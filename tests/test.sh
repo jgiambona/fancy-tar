@@ -1566,6 +1566,30 @@ done <<EOF
 --encrypt=openssl --key-file $TMP/key.txt -o $TMP/se/named.7z|A split 7z archive is encrypted by 7z, not --encrypt=openssl
 EOF
 rm -rf "$TMP/se"
+# --recipient is gpg public-key encryption: anywhere else it is refused before anything is
+# written, rather than dropped (leaving an archive not encrypted for anyone)
+mkdir -p "$TMP/se"
+while IFS='|' read -r rc_ext opts message; do
+  [ "$rc_ext" = 7z ] && [ -n "$(missing_for 7z)" ] && continue
+  rc_status=0
+  rc_out=$($SCRIPT "$TMP/sample.txt" --recipient nobody@example.invalid $opts -o "$TMP/se/r.$rc_ext" 2>&1 </dev/null) || rc_status=$?
+  if [ "$rc_status" -ne 2 ] || ! echo "$rc_out" | grep -qF -- "$message" || [ -n "$(ls -A "$TMP/se")" ]; then
+    echo "❌ Refused --recipient test failed ($opts: status $rc_status)"
+    echo "$rc_out" | tail -2
+    FAILED=1
+  fi
+done <<EOF
+7z|--7z|--recipient cannot be used with --7z
+7z|--7z --encrypt=gpg|--recipient cannot be used with --7z
+7z|--7z --key-file $TMP/key.txt|--recipient cannot be used with --7z
+tar||--recipient is used only with --encrypt=gpg
+zip|--zip|--recipient is used only with --encrypt=gpg
+tar|--encrypt=openssl --key-file $TMP/key.txt|--recipient is used only with --encrypt=gpg
+tar|--key-file $TMP/key.txt|--recipient is used only with --encrypt=gpg
+tar|--encrypt=gpg --key-file $TMP/key.txt|--recipient encrypts for gpg keys, not a password
+zip|--zip --encrypt=gpg --password=pw|--recipient encrypts for gpg keys, not a password
+EOF
+rm -rf "$TMP/se"
 # A failing gpg or openssl fails the run (its status is not lost in the pipeline), and a
 # split 7z that 7z wrote without the password (as p7zip does when it reads the terminal
 # instead of the pipe) is refused by the check of its first volume

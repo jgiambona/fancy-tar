@@ -79,7 +79,7 @@ Encrypt archive. Behavior varies by format:
   • zip: Create zip, then encrypt with GPG (.zip.gpg)
 .TP
 .B \-\-recipient <id>
-Recipient ID for GPG public key encryption (can be specified multiple times for multiple recipients)
+Recipient ID for GPG public key encryption (can be specified multiple times for multiple recipients). Used only with \-\-encrypt=gpg (or \-\-encrypt), and refused with \-\-7z, which encrypts with a password, and with \-\-password or \-\-key-file, which it would not use.
 .TP
 .B \-\-password <pass>
 Password for encryption. The value is visible to other local users (for example with ps) while fancy-tar runs; prefer the interactive prompt or \-\-key-file. Behavior varies by format:

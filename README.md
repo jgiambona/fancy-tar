@@ -222,7 +222,7 @@ ftar [options] <files/directories>
 - `--no-recurse`          Do not include directory contents (shallow archive)
 - `--hash`                Output SHA256 hash file alongside the archive
 - `--encrypt[=method]`    Encrypt archive with gpg (default) or openssl
-- `--recipient <id>`      Recipient ID for GPG public key encryption (can be specified multiple times)
+- `--recipient <id>`      Recipient ID for GPG public key encryption (can be specified multiple times; needs `--encrypt=gpg`; refused with `--7z`, `--password` or `--key-file`)
 - `--password <pass>`     Password to use for encryption (if supported)
 - `--key-file <file>`     Read encryption password from file (if supported)
 - `--verify`              Verify the archive after creation (skipped for split archives; see below)
@@ -262,7 +262,7 @@ Some options are only available with certain compression methods. The table belo
 | <a name="opt-hash"></a><kbd>--hash</kbd>                      |    ✅      | ✅   | ✅   |
 | <a name="opt-encrypt"></a><kbd>--encrypt[=gpg\|openssl]</kbd>     |    ✅      | ❌   | ❌   |
 | <a name="opt-encrypt7z"></a><kbd>--encrypt</kbd> (7z/zip password) |    ❌      | ✅   | ✅   |
-| <a name="opt-recipient"></a><kbd>--recipient</kbd>                 |    ✅ (multiple)      | ❌   | ❌   |
+| <a name="opt-recipient"></a><kbd>--recipient</kbd>                 |    ✅ (multiple)      | ✅   | ❌   |
 | <a name="opt-password"></a><kbd>--password</kbd>¹                  |    ✅      | ✅   | ✅   |
 | <a name="opt-key-file"></a><kbd>--key-file</kbd>²                  |    ✅      | ✅   | ✅   |
 | <a name="opt-verify"></a><kbd>--verify</kbd>                    |    ✅      | ✅   | ✅   |
