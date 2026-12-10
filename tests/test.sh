@@ -1860,6 +1860,20 @@ if [ -z "$(missing_for zip)" ]; then
     FAILED=1
   fi
   rm -rf "$TMP/nopw-empty"
+  # 7z given another password than the user's writes an archive the user cannot open: the
+  # check lists it with the user's, which fails
+  other_dir="$PWD/$TMP/shims-other"
+  mkdir -p "$other_dir"
+  printf '#!/bin/bash\nif [ "$1" = a ]; then printf "other\\nother\\n" | %q "$@"; exit; fi\nexec %q "$@"\n' \
+    "$(command -v 7z)" "$(command -v 7z)" > "$other_dir/7z"
+  chmod +x "$other_dir/7z"
+  nopw_status=0
+  PATH="$other_dir:$PATH" $SCRIPT "$TMP/sample.txt" --7z --password=pw -o "$TMP/nopw-other.7z" </dev/null >/dev/null 2>&1 \
+    || nopw_status=$?
+  if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/nopw-other.7z" ]; then
+    echo "❌ Password not received by 7z test failed (another password)"
+    FAILED=1
+  fi
 fi
 
 # An archive whose files are all empty has nothing encrypted for that check to test, and
@@ -1877,7 +1891,8 @@ if [ -z "$(missing_for zip)" ]; then
   done
 fi
 
-# Ctrl-C while 7z tests the archive (the empty-password check, then --verify) stops the run
+# Ctrl-C while 7z tests or lists the archive (the empty-password check, --verify, and the
+# manifest's listing, which runs in a subshell) stops the run
 # and that 7z at once, though 7z runs without a terminal. A shim stalls the chosen test and
 # marks when it starts. SIGINT goes to the whole process group, as from a terminal; perl
 # undoes the SIGINT-ignore that background jobs get, and gives the run its own group.
@@ -1886,18 +1901,25 @@ if [ -z "$(missing_for 7z)" ] && command -v perl >/dev/null 2>&1; then
   mkdir -p "$slow_dir"
   cat > "$slow_dir/7z" <<EOF
 #!/bin/bash
-# The empty-password check lists a 7z with the password ("7z l", no -p), --verify runs "7z t"
-if { [ "\$STALL" = check ] && [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; } || { [ "\$STALL" = verify ] && [ "\$1" = t ] && [ "\$2" != -p ]; }; then
+# The empty-password check lists a 7z with the password ("7z l", no -p), then the manifest
+# does; --verify runs "7z t"
+if [ "\$1" = l ] && [[ " \$* " != *" -p "* ]] && [ "\$STALL" = manifest ] && [ ! -e "\$MARK.check" ]; then
+  touch "\$MARK.check"
+elif { [ "\$STALL" = check ] && [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; } \
+  || { [ "\$STALL" = manifest ] && [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; } \
+  || { [ "\$STALL" = verify ] && [ "\$1" = t ] && [ "\$2" != -p ]; }; then
   touch "\$MARK"
   sleep 20
 fi
 exec $(printf '%q' "$(command -v 7z)") "\$@"
 EOF
   chmod +x "$slow_dir/7z"
-  for stall in check verify; do
-    rm -f "$TMP/in-test"
+  for stall in check verify manifest; do
+    rm -f "$TMP/in-test" "$TMP/in-test.check"
+    int_opts=--verify
+    [ "$stall" = manifest ] && int_opts="--manifest txt"
     PATH="$slow_dir:$PATH" STALL="$stall" MARK="$PWD/$TMP/in-test" perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' \
-      $SCRIPT "$TMP/sample.txt" --7z --verify --key-file "$TMP/key.txt" -o "$TMP/int-$stall.7z" \
+      $SCRIPT "$TMP/sample.txt" --7z $int_opts --key-file "$TMP/key.txt" -o "$TMP/int-$stall.7z" \
       </dev/null >"$TMP/int.out" 2>&1 &
     int_pid=$!
     for i in $(seq 1 100); do [ -e "$TMP/in-test" ] && break; sleep 0.1; done

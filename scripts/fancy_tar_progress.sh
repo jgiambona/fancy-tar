@@ -698,6 +698,7 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
   run_test "ZIP with password" --zip --password=self-test "$TMPFILE3"
   run_test "7z archive" --7z "$TMPFILE1"
   run_test "7z with password" "$TMPFILE2" --7z --password=self-test
+  run_test "7z with password and manifest" "$TMPFILE2" --7z --password=self-test --manifest txt
   run_test "Hash generation" --hash "$TMPFILE2"
   run_test "OpenSSL encryption" --encrypt=openssl --password=self-test "$TMPFILE1"
   run_test "GPG symmetric encryption" --encrypt=gpg --password=self-test "$TMPFILE1"
@@ -840,9 +841,11 @@ write_manifest() {
         # A 7z with a password has encrypted headers (-mhe=on): 7z reads the password from
         # stdin, kept off the terminal
         if have_password; then
-            # Through wait_untied in this shell, so that Ctrl-C stops it, into a file
-            wait_untied 7z l -slt -spd "$read" < <(feed_password) > "$tempdir/listing" 2>/dev/null \
-                && listing=$(cat "$tempdir/listing") || listed=false
+            # Read into memory (a file could be cut short by a file-size limit, with 7z still
+            # exiting 0). The substitution is a subshell, whose detached_pid cleanup_progress
+            # does not see, so it stops 7z itself on Ctrl-C.
+            listing=$(trap '[ -n "$detached_pid" ] && kill -TERM -"$detached_pid" 2>/dev/null; exit 130' INT TERM
+                wait_untied 7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
         else
             listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
         fi
@@ -2333,7 +2336,8 @@ refuse_if_empty_password() {
     # Listings are read whole, not piped to grep -q, which could stop them early under
     # pipefail. A bare -p gives 7z an empty password (stdin is empty), off the terminal.
     local listing errors status
-    if [[ "$1" != *.zip ]]; then
+    # By what was built, not the name (--zip may have another name; --7z wins over --zip)
+    if [ "$use_7z" = true ]; then
         # A 7z's headers are encrypted with the password (-mhe=on). If they open with an empty
         # one, 7z did not get it (it encrypted them with the empty password, or not at all),
         # whatever the archive holds, even only empty files. Only 7z's refusal to open it (status
@@ -2342,9 +2346,9 @@ refuse_if_empty_password() {
         # failure (a usage error, status 7) proves nothing. 7z prints its reason on stdout or
         # stderr, so the ERROR lines of both are kept.
         # Both listings run through wait_untied in this shell, so that Ctrl-C stops them, into
-        # a file
+        # a file beside the archive (in the private staging directory, removed on any exit)
         local error_file
-        error_file=$(mktemp) || return 1
+        error_file=$(mktemp "$(dirname "$1")/.check.XXXXXX") || return 1
         status=0
         wait_untied 7z l -slt -spd -p "$1" </dev/null >"$error_file" 2>&1 || status=$?
         errors=$(cat "$error_file")
