@@ -465,8 +465,8 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && seven_zip_names "${input_files[@]}" && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
-        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -p -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
+        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
@@ -837,7 +837,14 @@ write_manifest() {
         # is the archive). A solid 7z gives most files no packed size. Fields are separated
         # by \037 (unit separator): a tab is whitespace to read, which would merge the empty
         # fields.
-        if listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null); then
+        # A 7z with a password has encrypted headers (-mhe=on): 7z reads the password from
+        # stdin, kept off the terminal
+        if have_password; then
+            listing=$("${no_terminal[@]}" 7z l -slt -spd "$read" 2>/dev/null < <(feed_password)) || listed=false
+        else
+            listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
+        fi
+        if [ "$listed" = true ]; then
             local size packed modified attr folder
             while IFS=$'\037' read -r size packed modified attr folder name; do
                 m_path+=("$name")
@@ -2321,10 +2328,16 @@ refuse_if_empty_password() {
         echo "Error: 7z did not write '$(shown "$1")', so it cannot be checked."
         return 1
     fi
-    # Listing needs no password (headers are not encrypted), so 7z runs normally here. It is
-    # read whole, not piped to grep -q, which could stop it early under pipefail.
+    # The headers are encrypted (-mhe=on) with the password: if they open without one, 7z did
+    # not get it (7-Zip encrypts them with an empty password, which opens; p7zip leaves them
+    # plain), and the file test below decides. If they open only with the password, it is
+    # protected. The listing is read whole, not piped to grep -q, which could stop it early
+    # under pipefail.
     local listing
-    if ! listing=$(7z l -slt "$1" </dev/null 2>/dev/null); then
+    if ! listing=$("${no_terminal[@]}" 7z l -slt -p "$1" </dev/null 2>/dev/null); then
+        if wait_untied 7z l -slt "$1" < <(feed_password) >/dev/null 2>&1; then
+            return 0
+        fi
         echo "Error: 7z could not list '$(shown "$1")', so it cannot be checked."
         return 1
     fi
@@ -2920,8 +2933,9 @@ elif [ "$use_7z" = true ]; then
     # name that another file's could collide with (a relative ../ path is still stored bare)
     seven_zip_names "${FILTERED_FILES[@]}"
     if have_password; then
-        # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mx="$compression_level" "$output" "${seven_zip_files[@]}")
+        # -p with no value makes 7z read the password, then its confirmation, from stdin;
+        # -mhe=on encrypts the headers too, so the names cannot be listed without it
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &

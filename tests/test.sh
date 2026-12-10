@@ -408,16 +408,28 @@ EOF
     FAILED=1
   fi
   rm -f "$TMP/.7z"
-  # What --7z writes is 7z, and with a password its files are encrypted with AES
-  rm -f "$TMP/aes.7z"
-  aes_status=0
-  $SCRIPT "$TMP/sample.txt" --7z --password=pw -o "$TMP/aes.7z" </dev/null >/dev/null 2>&1 || aes_status=$?
-  aes_list=$(7z l -slt "$TMP/aes.7z" 2>/dev/null) || aes_status=1
-  if [ "$aes_status" -ne 0 ] || ! echo "$aes_list" | grep -qx 'Type = 7z' \
-    || ! echo "$aes_list" | grep -q '^Method = .*7zAES'; then
-    echo "❌ --7z AES test failed (status $aes_status)"
-    FAILED=1
-  fi
+  # What --7z writes is 7z, and with a password its files are encrypted with AES, and its
+  # headers too (-mhe=on): without the password the names cannot be listed, and none is stored
+  # in the clear. Also for a split 7z, and the manifest still lists the files.
+  for aes_case in "|aes.7z|aes.7z" "--split-size=100K|aess.7z|aess.7z.001"; do
+    aes_opts=${aes_case%%|*}
+    aes_rest=${aes_case#*|}
+    aes_name=${aes_rest%%|*}
+    aes_first=${aes_rest#*|}
+    rm -f "$TMP/$aes_name"*
+    aes_status=0
+    $SCRIPT "$TMP/sample.txt" --7z $aes_opts --password=pw --manifest txt -o "$TMP/$aes_name" </dev/null >/dev/null 2>&1 \
+      || aes_status=$?
+    aes_list=$(7z l -slt -ppw "$TMP/$aes_first" </dev/null 2>/dev/null) || aes_status=1
+    if [ "$aes_status" -ne 0 ] || ! echo "$aes_list" | grep -qx 'Type = 7z' \
+      || ! echo "$aes_list" | grep -q '^Method = .*7zAES' || ! echo "$aes_list" | grep -q '^Path = .*sample\.txt$' \
+      || 7z l -slt -pwrong "$TMP/$aes_first" </dev/null >/dev/null 2>&1 || grep -q sample "$TMP/$aes_first" \
+      || ! grep -q 'sample\.txt' "$TMP/$aes_name.txt" 2>/dev/null; then
+      echo "❌ --7z AES test failed ($aes_name: status $aes_status)"
+      FAILED=1
+    fi
+    rm -f "$TMP/$aes_name"*
+  done
 else
   echo "ℹ️  Skipped extensionless --7z test (7z not installed)"
 fi
