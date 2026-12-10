@@ -661,8 +661,8 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
     out="$tmpdir/out$TESTS"
     echo "[Test $((++TESTS))] $desc"
 
-    # stdin is never a terminal here, so a case never prompts (an encryption case with no
-    # password takes the non-interactive default) and the self-test never waits for input
+    # stdin is never a terminal here, and every encryption case gives its password, so a
+    # case never prompts and the self-test never waits for input
     local status=0
     "$SCRIPT_PATH" "$@" -o "$out" </dev/null || status=$?
 
@@ -679,12 +679,12 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
   run_test "Basic tar.gz" "$TMPFILE1"
   run_test "No compression tar" -n "$TMPFILE2"
   run_test "ZIP archive" --zip "$TMPFILE3"
-  run_test "ZIP with password" --zip --encrypt "$TMPFILE3"
+  run_test "ZIP with password" --zip --password=self-test "$TMPFILE3"
   run_test "7z archive" --7z "$TMPFILE1"
-  run_test "7z with password" "$TMPFILE2" --7z --password=test
+  run_test "7z with password" "$TMPFILE2" --7z --password=self-test
   run_test "Hash generation" --hash "$TMPFILE2"
-  run_test "OpenSSL encryption" --encrypt=openssl "$TMPFILE1"
-  run_test "GPG symmetric encryption" --encrypt=gpg "$TMPFILE1"
+  run_test "OpenSSL encryption" --encrypt=openssl --password=self-test "$TMPFILE1"
+  run_test "GPG symmetric encryption" --encrypt=gpg --password=self-test "$TMPFILE1"
   run_test "Tree view + no-recursion" --tree --no-recursion "$TMPFILE1" "$TMPFILE2"
 
   echo ""
@@ -1894,9 +1894,11 @@ prompt_password() {
         prompt_limited=true
     fi
     if [ ! -t 0 ]; then
-        # Non-interactive: use default password or fail
-        password="test"
-        echo "[Non-interactive: using default password]"
+        # Checked before anything is written (refuse_unpromptable_password); kept here so
+        # that no path can encrypt with a password nobody chose
+        echo "Error: Encryption needs a password, and there is no terminal to ask for it on."
+        echo "       Give it with --password or --key-file."
+        exit 2
     else
         while true; do
             read -s -p "Enter encryption password: " pass1
@@ -1905,6 +1907,8 @@ prompt_password() {
             echo
             if [ "$pass1" != "$pass2" ]; then
                 echo "Passwords do not match. Please try again."
+            elif [ -z "$pass1" ]; then
+                echo "The password cannot be empty. Please try again."
             elif [ -n "$(password_problem "$pass1" "$prompt_limited")" ]; then
                 password_problem "$pass1" "$prompt_limited"
             else
@@ -1983,6 +1987,15 @@ if [ -n "$key_file" ]; then
         echo "Warning: Both --password and --key-file specified, using key file"
     fi
     read_key_file "$key_file"
+fi
+
+# Encryption with no password given asks for one, which needs a terminal: refuse now,
+# before anything is written, rather than when the archive is about to be encrypted
+if ! have_password && [ ! -t 0 ] && { [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
+    || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }; }; then
+    echo "Error: --encrypt needs a password, and there is no terminal to ask for it on. Give it"
+    echo "       with --password or --key-file."
+    exit 2
 fi
 
 password_limited=false

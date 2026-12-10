@@ -406,7 +406,8 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 
 **Password Prompting:**
 - If no password is provided when encryption is requested, the script will prompt interactively
-- In non-interactive mode, a default password is used for automation
+- Without a terminal to prompt on (scripts, cron, CI), encryption needs `--password` or `--key-file`: the run stops with an error before writing anything (older versions used the fixed password `test`)
+- The prompt does not accept an empty password
 - Use <kbd>--key-file</kbd> to read passwords from files (useful for automation)
 - fancy-tar passes the password to gpg, openssl and 7z through a pipe, never as a command-line argument
 - Passwords cannot contain line breaks, and are limited to 128 bytes with `--7z`, `--zip` and `--encrypt=openssl` (the longest that p7zip on macOS accepts from a pipe; openssl's own limit is 1023, and one limit keeps the rule simple)
