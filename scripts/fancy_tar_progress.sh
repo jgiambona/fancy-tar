@@ -23,7 +23,8 @@ show_help() {
   echo "  --no-prompt           Skip all interactive prompts (use defaults)"
   echo "  --hash                Output SHA256 hash file alongside the archive"
   echo "  --encrypt[=method]    Encrypt archive with gpg (default) or openssl"
-  echo "  --recipient <id>      Recipient ID for GPG public key encryption (can be specified multiple times)"
+  echo "  --recipient <id>      Recipient ID for GPG public key encryption (can be specified multiple times;"
+  echo "                        needs --encrypt=gpg, not with --7z)"
   echo "  --password <pass>     Password to use for encryption (if supported); visible to other"
   echo "                        users in ps, so prefer the prompt or --key-file"
   echo "  --key-file <file>     Read encryption password from file (if supported)"
@@ -1463,6 +1464,19 @@ fi
 if [ "$use_7z" = true ] && [ -n "$password" -o "$encrypt_method" = "gpg" -o "$encrypt_method" = "openssl" ]; then
     if [ -z "$encrypt_method" ] || [ "$encrypt_method" = "gpg" ] || [ "$encrypt_method" = "openssl" ]; then
         encrypt_method="7z"
+    fi
+fi
+
+# --recipient is gpg public-key encryption. Anywhere else it would be dropped without a
+# word, leaving an archive that is not encrypted for anyone, or encrypted with a password.
+if [ ${#recipients[@]} -gt 0 ]; then
+    if [ "$use_7z" = true ]; then
+        echo "Error: --recipient cannot be used with --7z: 7z encrypts with a password, not a"
+        echo "       gpg key. For public-key encryption, use --encrypt=gpg without --7z."
+        exit 2
+    elif [ "$encrypt_method" != gpg ]; then
+        echo "Error: --recipient is used only with --encrypt=gpg (or --encrypt)."
+        exit 2
     fi
 fi
 

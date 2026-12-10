@@ -222,7 +222,7 @@ ftar [options] <files/directories>
 - `--no-recurse`          Do not include directory contents (shallow archive)
 - `--hash`                Output SHA256 hash file alongside the archive
 - `--encrypt[=method]`    Encrypt archive with gpg (default) or openssl
-- `--recipient <id>`      Recipient ID for GPG public key encryption (can be specified multiple times)
+- `--recipient <id>`      Recipient ID for GPG public key encryption (can be specified multiple times; needs `--encrypt=gpg`, refused with `--7z`)
 - `--password <pass>`     Password to use for encryption (if supported)
 - `--key-file <file>`     Read encryption password from file (if supported)
 - `--verify`              Verify the archive after creation (skipped for split archives; see below)
