@@ -1109,6 +1109,17 @@ if [ "$hl_rows" != "6,file,$hello_hash|6,hardlink,$hello_hash|" ]; then
   FAILED=1
 fi
 rm -rf "$TMP/check" "$TMP/hl-in"
+# A file given twice, as a and ./a, is archived twice; each row has its hash, not the hash
+# of both copies (bsdtar matches ./a for a)
+rm -rf "$TMP/check" "$TMP/dup-in" && mkdir -p "$TMP/check" "$TMP/dup-in"
+echo hello > "$TMP/dup-in/a"
+(cd "$TMP/dup-in" && "$script_path" a ./a --manifest csvhash -o ../check/d.tar </dev/null >/dev/null 2>&1) || true
+dup_rows=$(awk -F, 'NR > 1 { print $NF }' "$TMP/check/d.tar.csv" 2>/dev/null | sort -u | tr '\n' '|')
+if [ "$dup_rows" != "$hello_hash|" ]; then
+  echo "❌ csvhash duplicate member test failed (hashes '$dup_rows')"
+  FAILED=1
+fi
+rm -rf "$TMP/check" "$TMP/dup-in"
 rm -rf "$TMP/check" "$TMP/man-in" "$TMP/man-key"
 
 # A manifest that cannot be written (here, tar fails to list the archive) stops the run with
@@ -1198,7 +1209,7 @@ echo a > "$TMP/man-src/a.txt"
 tar -cf "$TMP/man.tar" -C "$TMP" man-src
 unread_out=$(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
   shown() { echo "$1"; }
-  tar() { if [ "$1" = -xOf ]; then return 2; fi; command tar "$@"; }
+  tar() { case "$1" in -xO*) return 2 ;; esac; command tar "$@"; }
   write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.csv" 2>&1 || true)
 if ! grep -q 'man-src/a.txt,.*,N/A (unreadable)$' "$TMP/man-out.csv" 2>/dev/null || ! echo "$unread_out" | grep -q 'could not be read back'; then
   echo "❌ csvhash unreadable file test failed"
@@ -1243,7 +1254,7 @@ if command -v 7z >/dev/null 2>&1; then
     # "." gives the names as found, -v.txt and @at.txt
     (cd "$TMP/at-in" && "$script_path" . $at_opts --manifest csvhash -o "../check/$at_name" </dev/null >/dev/null 2>&1) \
       || at_status=$?
-    at_listed=$(awk -F, '$1 ~ /^(\.\/)?[-@]/ { sub(/^\.\//, "", $1); print $1 }' "$TMP/check/$at_name.csv" 2>/dev/null | sort | tr '\n' '|')
+    at_listed=$(awk -F, 'NF >= 9 && $1 ~ /[-@]/ && $1 != "Path" { print $1 }' "$TMP/check/$at_name.csv" 2>/dev/null | sort | tr '\n' '|')
     at_hash=$(awk -F, '$1 ~ /-v\.txt$/ { print $NF }' "$TMP/check/$at_name.csv" 2>/dev/null)
     case "$at_opts" in *password*) at_want="N/A (encrypted)" ;; *) at_want=73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d ;; esac
     if [ "$at_status" -ne 0 ] || [ "$at_listed" != '-v.txt|@at.txt|' ] || [ "$at_hash" != "$at_want" ]; then

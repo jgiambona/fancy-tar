@@ -759,8 +759,7 @@ write_manifest() {
     local manifest_file="$3"
     local split_parts_file="${archive}.parts.txt"
     local tempdir built wrote=true unreadable=0
-    # Work next to the archive (in the private staging directory, in a run), where there is
-    # room for a split tar's parts joined, or in TMPDIR
+    # Work next to the archive (in the private staging directory, in a run), or in TMPDIR
     tempdir=$(mktemp -d "$(dirname "$archive")/.manifest.XXXXXX" 2>/dev/null) \
         || tempdir=$(mktemp -d) || return 1
     # The manifest is built in tempdir and copied to $manifest_file in one write. A failed
@@ -769,9 +768,9 @@ write_manifest() {
 
     # Read by the format that was built, which the name need not show (--zip -o name.tar is
     # a zip). A split set is read whole, by the format create_split_archive picked from its
-    # name: 7z reads a 7z set from its first volume and a zip set (unzip cannot), and a tar
-    # set is joined into a private file.
-    local kind read="$archive"
+    # name: 7z reads a 7z set from its first volume and a zip set (unzip cannot), and the
+    # parts of a tar set are read in turn, through tar_read (nothing is joined on disk).
+    local kind read="$archive" split_tar=false decompress=cat
     case "$(verify_kind)" in
         zip|7z) kind=$(verify_kind) ;;
         *) kind=tar ;;
@@ -782,20 +781,31 @@ write_manifest() {
             *.zip) kind=7z ;;
             *)
                 kind=tar
-                read="$tempdir/joined"
-                local part joined=true
-                cat "$archive" > "$read" || joined=false
-                while [ "$joined" = true ] && IFS= read -r -d '' part; do
-                    cat "$part" >> "$read" || joined=false
-                done < <(tar_split_parts "$archive")
-                if [ "$joined" != true ]; then
-                    echo "❌ Could not join the parts of $(shown "$archive") for the manifest."
-                    rm -rf "$tempdir"
-                    return 1
-                fi
+                split_tar=true
+                # create_split_archive compressed it by its name, as GNU tar cannot tell from a
+                # pipe
+                case "$archive" in
+                    *.gz) decompress="gzip -dc" ;;
+                    *.bz2) decompress="bzip2 -dc" ;;
+                    *.xz) decompress="xz -dc" ;;
+                esac
                 ;;
         esac
     fi
+    # Run tar in mode $1 (-t, -tv, -xO) on the archive, with the options and names that
+    # follow: the file, or a split set's parts in turn on stdin ("-f -"), decompressed. Its
+    # status is tar's (a part that cannot be read cuts the stream short, which tar reports).
+    tar_read() {
+        local mode="$1"
+        shift
+        if [ "$split_tar" = true ]; then
+            local part
+            { cat "$archive" && while IFS= read -r -d '' part; do cat "$part"; done < <(tar_split_parts "$archive"); } \
+                | $decompress | tar "$mode" -f - "$@"
+            return "${PIPESTATUS[2]}"
+        fi
+        tar "$mode" -f "$read" "$@"
+    }
 
     # One listing of the archive gives every row: m_path, m_csize (compressed size),
     # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order, and
@@ -881,10 +891,13 @@ write_manifest() {
         # bsdtar "mode links owner group size month day time name". A hard link is listed
         # with size 0 and "name link to target": it takes its target's size and contents.
         # GNU tar is asked for the names as they are; bsdtar always escapes a backslash (\\)
-        # and unprintable bytes (\ooo), which member_stream keeps as escapes
+        # and unprintable bytes (\ooo), which member_stream keeps as escapes. The long
+        # listing is read in English ("link to", month names), in the same character set.
         local quoting=( )
         [ "$gnu_tar" = true ] && quoting=(--quoting-style=literal)
-        if listing=$(tar "${quoting[@]}" -tf "$read" 2>/dev/null) && long=$(tar "${quoting[@]}" -tvf "$read" 2>/dev/null); then
+        local ctype="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
+        if listing=$(tar_read -t "${quoting[@]}" 2>/dev/null) \
+            && long=$(LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read -tv "${quoting[@]}" 2>/dev/null); then
             while IFS= read -r name; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
@@ -950,7 +963,9 @@ write_manifest() {
         fi
     }
     # Write member $1 of the archive to stdout, its name taken literally (never as a
-    # pattern): GNU tar with --no-wildcards and --no-unquote, bsdtar with *, ? and [ escaped (a backslash in
+    # pattern), and its first copy only (bsdtar takes ./a for a, and a file given twice is
+    # archived twice): GNU tar with --no-wildcards, --no-unquote and --occurrence=1, bsdtar
+    # with -q and *, ? and [ escaped (a backslash in
     # its listing is already an escape, which its pattern matching reads); unzip with *,
     # ? and [ in brackets (it cannot take a \, which 7z reads from a zip); 7z from a list file
     # with -spd, which also takes a name starting with - or @
@@ -959,7 +974,7 @@ write_manifest() {
         if [ "$kind" = tar ]; then
             if [ "$gnu_tar" = true ]; then
                 # (--no-unquote: it would read a backslash in the name as an escape)
-                tar -xOf "$read" --no-wildcards --no-unquote -- "$name"
+                tar_read -xO --no-wildcards --no-unquote --occurrence=1 -- "$name"
             else
                 for ((k = 0; k < ${#name}; k++)); do
                     c=${name:k:1}
@@ -968,7 +983,7 @@ write_manifest() {
                         *) quoted+="$c" ;;
                     esac
                 done
-                tar -xOf "$read" -- "$quoted"
+                tar_read -xOq -- "$quoted"
             fi
         elif [ "$kind" = zip ] && [[ "$name" != *'\'* ]]; then
             for ((k = 0; k < ${#name}; k++)); do
@@ -979,9 +994,13 @@ write_manifest() {
                 esac
             done
             unzip -p "$read" "$quoted"
-        else
+        elif [[ "$name" == [-@]* ]]; then
+            # A list file, as 7z reads the name as a switch or a list file otherwise (it trims
+            # spaces and quotes there, which such a name rarely has)
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
             7z e -so -spd -scsUTF-8 "$read" "@$tempdir/member.lst" </dev/null
+        else
+            7z e -so -spd "$read" "$name" </dev/null
         fi
     }
 
@@ -998,7 +1017,11 @@ write_manifest() {
             csize=${m_csize[$i]}
             depth=$(awk -F'/' '{print NF-1}' <<< "$f")
             ratio="N/A"
-            if [[ "$usize" =~ ^[0-9]+$ && "$csize" =~ ^[0-9]+$ ]] && [ "$usize" -gt 0 ]; then
+            # In a solid 7z the first file of a block has the block's packed size and the
+            # others none, so its ratio would mean nothing
+            if [ "$kind" = 7z ] && [ "${m_csize[$((i + 1))]:-}" = N/A ]; then
+                :
+            elif [[ "$usize" =~ ^[0-9]+$ && "$csize" =~ ^[0-9]+$ ]] && [ "$usize" -gt 0 ]; then
                 ratio=$(awk -v c="$csize" -v u="$usize" 'BEGIN { printf "%.2f", c / u }')
             fi
             # Commas in the attributes become semicolons
@@ -1015,8 +1038,14 @@ write_manifest() {
                 elif [ "$type" = directory ] || [ "$type" = symlink ]; then
                     sha256="N/A ($type)"
                 else
-                    sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | get_sha256) \
-                        || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
+                    sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | get_sha256) || sha256=""
+                    # A tool that matched no member may still exit 0, giving the hash of
+                    # nothing: a file listed with a size cannot have it
+                    if [ -z "$sha256" ] || { [ "$sha256" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] \
+                        && [[ "$usize" =~ ^[0-9]+$ ]] && [ "$usize" -gt 0 ]; }; then
+                        sha256="N/A (unreadable)"
+                        unreadable=$((unreadable + 1))
+                    fi
                 fi
                 row="$row,$sha256"
             fi
@@ -1695,8 +1724,11 @@ filter_files() {
         if command -v realpath >/dev/null 2>&1; then
             resolved_source=$(realpath "$source")
         else
-            # Fallback: resolve relative paths properly
-            if [[ "$source" == /* ]]; then
+            # Fallback: resolve paths as realpath would, physically for a directory (the
+            # prefix it is made relative to is pwd -P)
+            if [ -d "$source" ]; then
+                resolved_source=$(cd "$source" && pwd -P)
+            elif [[ "$source" == /* ]]; then
                 # Already absolute
                 resolved_source="$source"
             else
@@ -2852,7 +2884,7 @@ elif [ "$use_7z" = true ]; then
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"
     # -spf2 stores an absolute path as tar does, without the leading /, rather than as a bare
-    # name that another file's could collide with
+    # name that another file's could collide with (a relative ../ path is still stored bare)
     seven_zip_names "${FILTERED_FILES[@]}"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin
