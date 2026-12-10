@@ -1030,6 +1030,24 @@ write_manifest() {
                     c=${name:k:1}
                     case "$c" in
                         '*'|'?'|'[') quoted+="\\$c" ;;
+                        '\')
+                            # The listing writes a control character as \ooo, which as a
+                            # pattern would match the name "ooo": give the byte itself
+                            if [[ "${name:k+1:3}" =~ ^[0-7]{3}$ ]]; then
+                                printf -v c "\\${name:k+1:3}"
+                                quoted+="$c"
+                                k=$((k + 3))
+                            elif [[ "${name:k+1:1}" == [abfnrtv] ]]; then
+                                # And a tab, newline and the like as \t, \n...
+                                printf -v c "\\${name:k+1:1}"
+                                quoted+="$c"
+                                k=$((k + 1))
+                            else
+                                # \\ (a backslash), kept as the escape it is
+                                quoted+="$c${name:k+1:1}"
+                                k=$((k + 1))
+                            fi
+                            ;;
                         *) quoted+="$c" ;;
                     esac
                 done
@@ -1040,13 +1058,20 @@ write_manifest() {
                 c=${name:k:1}
                 case "$c" in
                     '*'|'?'|'[') quoted+="[$c]" ;;
+                    # unzip has no --: a name starting with - (-x, -d) would be its option
+                    -) [ "$k" -eq 0 ] && quoted+="[-]" || quoted+="-" ;;
                     *) quoted+="$c" ;;
                 esac
             done
             unzip -p "$read" "$quoted"
-        elif [[ "$name" == [-@]* ]]; then
-            # A list file, as 7z reads the name as a switch or a list file otherwise (it trims
-            # spaces and quotes there, which such a name rarely has)
+        elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
+            # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
+            # a name starting with -). A list file would trim a space at its end ("-a " read
+            # as "-a"). An @name ending in a space: p7zip reads nothing after --, and the
+            # member is then marked unreadable rather than hashed as "@name".
+            7z e -so -spd "$read" -- "$name" </dev/null
+        elif [[ "$name" == @* ]]; then
+            # A list file, as 7z reads @name as one (p7zip takes no @name after --)
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
             7z e -so -spd -scsUTF-8 "$read" "@$tempdir/member.lst" </dev/null
         else
