@@ -2383,6 +2383,45 @@ uv="$TMP/update-version"
 }
 rm -rf "$uv"
 
+# Names starting with -: an output under a directory named -dir (given as ./-dir), with the
+# files written beside it; the default name taken from an input named -in.txt (-in.tar.gz
+# and so on); and a directory holding a file named -l, which is read as "./-l" or "-l"
+dash="$PWD/$TMP/dash"
+rm -rf "$dash" && mkdir -p "$dash/-dir" "$dash/tree"
+echo dash-content > "$dash/-in.txt"
+echo l-content > "$dash/tree/-l"
+echo other > "$dash/tree/other.txt"
+for dash_fmt in tar zip 7z; do
+  dash_opts=()
+  case "$dash_fmt" in
+    zip) [ -n "$(missing_for zip)" ] && continue; dash_opts=(--zip) ;;
+    7z) [ -n "$(missing_for 7z)" ] && continue; dash_opts=(--7z) ;;
+  esac
+  rm -f "$dash"/-in.tar* "$dash"/-in.zip "$dash"/-in.7z
+  dash_status=0
+  dash_out=$(cd "$dash" && "$script_path" ./-in.txt "${dash_opts[@]}" -o "./-dir/a.$dash_fmt" --manifest txt --hash --verify \
+    2>&1 </dev/null) || dash_status=$?
+  [ "$dash_status" -eq 0 ] && { (cd "$dash" && "$script_path" ./-in.txt "${dash_opts[@]}" </dev/null >/dev/null 2>&1) || dash_status=$?; }
+  [ "$dash_status" -eq 0 ] && { (cd "$dash/tree" && "$script_path" . "${dash_opts[@]}" -o "../t.$dash_fmt" --manifest txt \
+    </dev/null >/dev/null 2>&1) || dash_status=$?; }
+  if [ "$dash_status" -ne 0 ] || [ ! -s "$dash/-dir/a.$dash_fmt" ] || ! grep -q -- '-in.txt' "$dash/-dir/a.$dash_fmt.txt" \
+    || [ ! -s "$dash/-dir/a.$dash_fmt.sha256" ] || [ -z "$(cd "$dash" && ls -- -in.*[!t] 2>/dev/null | grep -v '^-in\.txt$')" ] \
+    || ! grep -q -- '-l' "$dash/t.$dash_fmt.txt"; then
+    echo "❌ Leading-dash name test failed ($dash_fmt, status $dash_status)"
+    echo "$dash_out" | tail -3
+    FAILED=1
+  fi
+done
+# -o followed by an option (a forgotten name) is refused, not taken as the name
+dash_status=0
+dash_out=$(cd "$dash" && "$script_path" -o --zip x.zip ./-in.txt 2>&1 </dev/null) || dash_status=$?
+if [ "$dash_status" -ne 2 ] || ! echo "$dash_out" | grep -qF -- "-o requires a file name" || [ -e "$dash/--zip" ] \
+  || [ -n "$(cd "$dash" && ls -- --zip* 2>/dev/null)" ]; then
+  echo "❌ -o with an option for its value test failed (status $dash_status)"
+  FAILED=1
+fi
+rm -rf "$dash"
+
 # Final cleanup
 cleanup
 echo
