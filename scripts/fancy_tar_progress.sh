@@ -1896,7 +1896,7 @@ filter_files() {
         
         # Inputs given as well are not archived: say so rather than drop them unseen
         if [ ${#input_files[@]} -gt 0 ]; then
-            echo "⚠️  --files-from gives the files to archive; the input arguments are ignored: ${input_files[*]}"
+            echo "⚠️  --files-from gives the files to archive; the input arguments are ignored: ${input_files[*]}" >&2
         fi
         # Create a new list from the files-from file
         : > "$all_files_list"
@@ -1908,8 +1908,9 @@ filter_files() {
             # Skip blank lines and comments
             [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
 
-            # Expand glob patterns if any
-            if [[ "$line" == *"*"* || "$line" == *"?"* || "$line" == *"["* ]]; then
+            # Expand glob patterns if any (a name that is itself a file, such as a[1].txt,
+            # is taken as it is)
+            if [ ! -f "$line" ] && [[ "$line" == *"*"* || "$line" == *"?"* || "$line" == *"["* ]]; then
                 # The line is one pattern: with IFS empty it is expanded as a path, not
                 # split at spaces first (input dir/*.txt is not "input" and "dir/*.txt")
                 files_from_ifs=$IFS
@@ -1932,7 +1933,7 @@ filter_files() {
                 done
                 IFS=$files_from_ifs
                 if [ "$file_matched" != true ]; then
-                    echo "⚠️  Skipped '$line' from --files-from: it matches no file (directories are not walked)"
+                    echo "⚠️  Skipped '$line' from --files-from: it matches no file (directories are not walked)" >&2
                 fi
             else
                 # Direct file path
@@ -1940,7 +1941,7 @@ filter_files() {
                     # Use the original file path as provided
                     printf '%s\n' "$line" >> "$all_files_list"
                 else
-                    echo "⚠️  Skipped '$line' from --files-from: not a file (directories are not walked)"
+                    echo "⚠️  Skipped '$line' from --files-from: not a file (directories are not walked)" >&2
                 fi
             fi
         done < "$files_from"
