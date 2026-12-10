@@ -1030,6 +1030,19 @@ write_manifest() {
                     c=${name:k:1}
                     case "$c" in
                         '*'|'?'|'[') quoted+="\\$c" ;;
+                        '\')
+                            # The listing writes a control character as \ooo, which as a
+                            # pattern would match the name "ooo": give the byte itself
+                            if [[ "${name:k+1:3}" =~ ^[0-7]{3}$ ]]; then
+                                printf -v c "\\${name:k+1:3}"
+                                quoted+="$c"
+                                k=$((k + 3))
+                            else
+                                # \\ (a backslash), kept as the escape it is
+                                quoted+="$c${name:k+1:1}"
+                                k=$((k + 1))
+                            fi
+                            ;;
                         *) quoted+="$c" ;;
                     esac
                 done
@@ -1040,13 +1053,19 @@ write_manifest() {
                 c=${name:k:1}
                 case "$c" in
                     '*'|'?'|'[') quoted+="[$c]" ;;
+                    # unzip has no --: a name starting with - (-x, -d) would be its option
+                    -) [ "$k" -eq 0 ] && quoted+="[-]" || quoted+="-" ;;
                     *) quoted+="$c" ;;
                 esac
             done
             unzip -p "$read" "$quoted"
         elif [[ "$name" == [-@]* ]]; then
-            # A list file, as 7z reads the name as a switch or a list file otherwise (it trims
-            # spaces and quotes there, which such a name rarely has)
+            # A list file, as 7z reads the name as a switch or a list file otherwise. 7z trims
+            # spaces and quotes there, so such a name would read another member ("-a " as
+            # "-a"): it is left unread, and so marked unreadable, rather than hashed wrongly
+            if [[ "$name" =~ [[:space:]]$ || "$name" == *'"'* ]]; then
+                return 1
+            fi
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
             7z e -so -spd -scsUTF-8 "$read" "@$tempdir/member.lst" </dev/null
         else

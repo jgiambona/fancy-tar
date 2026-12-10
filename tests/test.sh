@@ -2589,6 +2589,47 @@ for bs_case in plain split; do
 done
 rm -rf "$bs"
 
+# csvhash gives each member its own content's hash, also for names a tool would read as
+# something else: a control character (which bsdtar lists as \ooo, the pattern for the name
+# "ooo"), a zip member named -x or -d (unzip options), and a 7z member starting with - with a
+# space at its end (7z's list file trims it, reading "-a"): that one is marked unreadable
+ch="$PWD/$TMP/ch"
+rm -rf "$ch" && mkdir -p "$ch/t" "$ch/z" "$ch/s"
+ch_hash() { printf %s "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}'; }
+printf one > "$ch/t/$(printf 'a\001b')"
+printf two > "$ch/t/a001b"
+ch_status=0
+(cd "$ch/t" && "$script_path" . -n -o ../t.tar --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
+if [ "$ch_status" -ne 0 ] || [ "$(grep -c "$(ch_hash one)" "$ch/t.tar.csv")" != 1 ] \
+  || [ "$(grep -c "$(ch_hash two)" "$ch/t.tar.csv")" != 1 ]; then
+  echo "❌ csvhash control character name test failed (status $ch_status)"
+  FAILED=1
+fi
+if [ -z "$(missing_for zip)" ]; then
+  printf xx > "$ch/z/-x"
+  printf dd > "$ch/z/-d"
+  printf nn > "$ch/z/n.txt"
+  ch_status=0
+  (cd "$ch/z" && "$script_path" ./-x ./-d n.txt --zip -o ../z.zip --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
+  if [ "$ch_status" -ne 0 ] || [ "$(grep -c "$(ch_hash xx)" "$ch/z.zip.csv")" != 1 ] \
+    || [ "$(grep -c "$(ch_hash dd)" "$ch/z.zip.csv")" != 1 ] || [ "$(grep -c "$(ch_hash nn)" "$ch/z.zip.csv")" != 1 ]; then
+    echo "❌ csvhash zip -x/-d name test failed (status $ch_status)"
+    FAILED=1
+  fi
+fi
+if [ -z "$(missing_for 7z)" ]; then
+  printf aa > "$ch/s/-a"
+  printf sp > "$ch/s/-a "
+  ch_status=0
+  (cd "$ch/s" && "$script_path" ./-a "./-a " --7z -o ../s.7z --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
+  if [ "$ch_status" -ne 0 ] || [ "$(grep -c "$(ch_hash aa)" "$ch/s.7z.csv")" != 1 ] \
+    || ! grep -q '^-a ,.*N/A (unreadable)$' "$ch/s.7z.csv"; then
+    echo "❌ csvhash 7z trimmed name test failed (status $ch_status)"
+    FAILED=1
+  fi
+fi
+rm -rf "$ch"
+
 # Final cleanup
 cleanup
 echo
