@@ -314,16 +314,18 @@ parts_total() {
 }
 
 # As wait_untied, for the background create_split_archive, whose detached_pid the main shell
-# cannot see. The command, once in its own session, creates $split_untied_file holding its
-# process group before it starts, and cleanup_progress stops that group. Each side creates
-# the file only if it is absent (noclobber), so a command that would start after cleanup
-# finds it taken and does not start.
+# cannot see. The command, once in its own session, records its process group in
+# $split_untied_file before it starts, and cleanup_progress stops that group. Each side
+# writes its own file and hard-links it to that name, which fails if the name exists: the
+# name never holds a partial write, and a command that would start after cleanup finds it
+# taken and does not start.
 split_untied() {
     if [ ${#no_terminal[@]} -eq 0 ]; then
         "$@"
         return
     fi
-    "${no_terminal[@]}" /bin/sh -c 'set -C; echo "$$" > "$1" || exit 130; shift; exec "$@"' \
+    "${no_terminal[@]}" /bin/sh -c 'echo "$$" > "$1.$$" && ln "$1.$$" "$1" 2>/dev/null \
+        || { rm -f "$1.$$"; exit 130; }; rm -f "$1.$$"; shift; exec "$@"' \
         sh "$split_untied_file" "$@" <&0 &
     wait $!
     local status=$?
@@ -2556,16 +2558,15 @@ cleanup_progress() {
     if [ -n "$detached_pid" ]; then
         kill -TERM -"$detached_pid" 2>/dev/null
     fi
-    # Claim the file ("x"), or stop the group recorded in it (see split_untied). A command
-    # that has just created it may not have written its number yet: wait for it briefly.
-    if [ -n "$split_untied_file" ] && ! (set -C; echo x > "$split_untied_file") 2>/dev/null; then
-        local untied="" tries=0
-        while [ -z "$untied" ] && [ $tries -lt 20 ]; do
+    # Claim the name ("x"), or stop the group recorded at it (see split_untied)
+    if [ -n "$split_untied_file" ]; then
+        echo x > "$split_untied_file.claim"
+        if ! ln "$split_untied_file.claim" "$split_untied_file" 2>/dev/null; then
+            local untied
             untied=$(cat "$split_untied_file" 2>/dev/null)
-            [ -z "$untied" ] && sleep 0.1
-            tries=$((tries + 1))
-        done
-        [ -n "$untied" ] && [ "$untied" != x ] && kill -TERM -"$untied" 2>/dev/null
+            [ -n "$untied" ] && [ "$untied" != x ] && kill -TERM -"$untied" 2>/dev/null
+        fi
+        rm -f "$split_untied_file.claim"
     fi
     rm -f "$progress_file"
 }
