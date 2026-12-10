@@ -1214,6 +1214,12 @@ fi
 get_next_filename() {
     local base="$1" dir="" file main_name ext=""
 
+    # A trailing slash names the same thing as the name without it (an existing directory, say),
+    # so drop it: otherwise the file name would be empty and the new name would land inside
+    while [[ "$base" == ?*/ ]]; do
+        base="${base%/}"
+    done
+
     # Split the file name, not the path: a dot in a directory name is not an extension
     if [[ "$base" == */* ]]; then
         dir="${base%/*}/"
