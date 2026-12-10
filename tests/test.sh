@@ -2558,6 +2558,7 @@ if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |k.txt|" ]; then
   FAILED=1
 fi
 rm -rf "$ff"
+
 # File names holding backslashes: a\e.txt and a\\e.txt are two files, each archived under
 # its own name with its own content (GNU tar read a backslash in a name as an escape, and
 # stored the second as a hard link to the first), plain and split, with a manifest
