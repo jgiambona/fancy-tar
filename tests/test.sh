@@ -1128,7 +1128,7 @@ list_dir="$PWD/$TMP/shims-list"
 mkdir -p "$list_dir"
 cat > "$list_dir/tar" <<EOF
 #!/bin/bash
-for a in "\$@"; do [ "\$a" = -tf ] && exit 2; done
+for a in "\$@"; do case "\$a" in -t|-tf) exit 2 ;; esac; done
 exec $(printf '%q' "$(command -v tar)") "\$@"
 EOF
 chmod +x "$list_dir/tar"
@@ -1241,6 +1241,31 @@ tar||s.tar.gz
 7z|--7z|s.7z
 zip|--zip|s.zip
 EOF
+# A split tar whose middle part cannot be read is not listed without it: uncompressed, with
+# parts that hold whole entries, the stream is still a valid tar, and those files would be
+# missing from the manifest with no error
+if [ "$(id -u)" -eq 0 ]; then
+  echo "ℹ️  Skipped split manifest unreadable part test (root reads every file)"
+else
+  rm -rf "$TMP/mid-in" && mkdir -p "$TMP/mid-in"
+  for mid_i in 1 2 3 4 5 6; do head -c 300 /dev/zero | tr '\0' "$mid_i" > "$TMP/mid-in/f$mid_i"; done
+  (cd "$TMP" && "$script_path" mid-in --split-size=1K -o check/mid.tar </dev/null >/dev/null 2>&1) || true
+  if [ ! -e "$TMP/check/mid.tar.ab" ]; then
+    echo "❌ Split manifest unreadable part test failed (no part mid.tar.ab)"
+    FAILED=1
+  else
+    chmod 000 "$TMP/check/mid.tar.ab"
+    mid_status=0
+    (eval "$(sed -n '/^[a-z_0-9]*() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=1K; password=""
+      write_manifest "$TMP/check/mid.tar" csv "$TMP/check/mid.csv") >/dev/null 2>&1 || mid_status=$?
+    chmod 644 "$TMP/check/mid.tar.ab"
+    if [ "$mid_status" -eq 0 ]; then
+      echo "❌ Split manifest unreadable part test failed (status 0)"
+      FAILED=1
+    fi
+  fi
+  rm -rf "$TMP/mid-in"
+fi
 rm -rf "$TMP/check" "$TMP/sp-in"
 # 7z and zip take names starting with - or @ as files, not a switch or a list file, when
 # they build an archive (split or not, and a password zip), and the manifest lists them and

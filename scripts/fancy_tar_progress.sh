@@ -793,16 +793,31 @@ write_manifest() {
         esac
     fi
     # Run tar in mode $1 (-t, -tv, -xO) on the archive, with the options and names that
-    # follow: the file, or a split set's parts in turn on stdin ("-f -"), decompressed. Its
-    # status is tar's (a part that cannot be read cuts the stream short, which tar reports).
+    # follow: the file, or a split set's parts in turn on stdin ("-f -"), decompressed. It
+    # fails if tar does or a part cannot be read (the stream would just lack that part, which
+    # tar need not notice: the flag file says so, as the reads run in a subshell). A read cut
+    # off because tar stopped reading (status 141, SIGPIPE; bsdtar -q stops at its member)
+    # is no failure.
     tar_read() {
-        local mode="$1"
+        local mode="$1" status
         shift
         if [ "$split_tar" = true ]; then
-            local part
-            { cat "$archive" && while IFS= read -r -d '' part; do cat "$part"; done < <(tar_split_parts "$archive"); } \
-                | $decompress | tar "$mode" -f - "$@"
-            return "${PIPESTATUS[2]}"
+            rm -f "$tempdir/part-failed"
+            {
+                local part cat_status
+                cat "$archive"
+                cat_status=$?
+                while [ "$cat_status" -eq 0 ] && IFS= read -r -d '' part; do
+                    cat "$part"
+                    cat_status=$?
+                done < <(tar_split_parts "$archive")
+                if [ "$cat_status" -ne 0 ] && [ "$cat_status" -ne 141 ]; then
+                    : > "$tempdir/part-failed"
+                fi
+            } | $decompress | tar "$mode" -f - "$@"
+            status=${PIPESTATUS[2]}
+            [ -e "$tempdir/part-failed" ] && return 1
+            return "$status"
         fi
         tar "$mode" -f "$read" "$@"
     }
