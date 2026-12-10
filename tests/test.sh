@@ -770,13 +770,21 @@ fi
 #      --split-size takes the split path.
 shim_tar_dir="$PWD/$TMP/shims-tar"
 mkdir -p "$shim_tar_dir/bin" "$shim_tar_dir/pv"
+# Options only GNU tar takes (--no-unquote) are dropped when the real tar is not GNU tar
+real_tar_gnu=false
+tar --version 2>/dev/null | grep -q 'GNU tar' && real_tar_gnu=true
 cat > "$shim_tar_dir/bin/tar" <<EOF
 #!/bin/bash
 if [ "\$1" = --version ]; then
   [ "\$TAR_FLAVOUR" = gnu ] && echo "tar (GNU tar) 1.35" || echo "bsdtar 3.7.2"
   exit 0
 fi
-$(printf '%q' "$(command -v tar)") "\$@" || exit
+args=( )
+for a in "\$@"; do
+  [ "\$a" = --no-unquote ] && [ "$real_tar_gnu" != true ] && continue
+  args+=("\$a")
+done
+$(printf '%q' "$(command -v tar)") "\${args[@]}" || exit
 exit "\${TAR_EXIT:-0}"
 EOF
 # The script uses pigz for .gz when it is installed. A failing tool reads its input first,
@@ -2550,6 +2558,36 @@ if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |k.txt|" ]; then
   FAILED=1
 fi
 rm -rf "$ff"
+
+# File names holding backslashes: a\e.txt and a\\e.txt are two files, each archived under
+# its own name with its own content (GNU tar read a backslash in a name as an escape, and
+# stored the second as a hard link to the first), plain and split, with a manifest
+bs="$PWD/$TMP/bs"
+rm -rf "$bs" && mkdir -p "$bs/in" "$bs/out"
+printf one > "$bs/in/a\\e.txt"
+printf two > "$bs/in/a\\\\e.txt"
+for bs_case in plain split; do
+  bs_opts=()
+  [ "$bs_case" = split ] && bs_opts=(--split-size=64K)
+  rm -rf "$bs/out" "$bs"/b.tar* && mkdir -p "$bs/out"
+  bs_status=0
+  (cd "$bs" && "$script_path" in -n "${bs_opts[@]}" -o b.tar --manifest csvhash </dev/null >/dev/null 2>&1) || bs_status=$?
+  # (|| true: under set -e a failed extraction or a missing file would end the suite
+  # rather than be reported below)
+  (cd "$bs" && cat b.tar $([ "$bs_case" = split ] && echo b.tar.[a-z][a-z]) 2>/dev/null | tar -xf - -C out) 2>/dev/null || true
+  bs_one=$(cat "$bs/out/in/a\\e.txt" 2>/dev/null || true)
+  bs_two=$(cat "$bs/out/in/a\\\\e.txt" 2>/dev/null || true)
+  # Each content's hash is in the manifest once (bsdtar lists the names with their
+  # backslashes escaped, GNU tar as they are, so the rows are not matched by name)
+  bs_hash_one=$(printf one | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
+  bs_hash_two=$(printf two | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
+  if [ "$bs_status" -ne 0 ] || [ "$bs_one" != one ] || [ "$bs_two" != two ] || [ -z "$bs_hash_one" ] \
+    || [ "$(grep -cF "$bs_hash_one" "$bs/b.tar.csv")" != 1 ] || [ "$(grep -cF "$bs_hash_two" "$bs/b.tar.csv")" != 1 ]; then
+    echo "❌ Backslash name test failed ($bs_case: status $bs_status, contents '$bs_one' '$bs_two')"
+    FAILED=1
+  fi
+done
+rm -rf "$bs"
 
 # Final cleanup
 cleanup
