@@ -1540,12 +1540,16 @@ get_next_filename() {
     fi
     file="${base##*/}"
 
-    # .tar.* counts as one extension; a name with no dot after its first character (backup,
-    # .backup) has none, except .zip and .7z, which --zip and --7z take as a name ending in
-    # their extension (it becomes _1.zip, not .zip_1)
-    if [ "$file" = .zip ] || [ "$file" = .7z ]; then
+    # .tar.* counts as one extension, and so do .zip.gpg and .7z.gpg; a name with no dot after
+    # its first character (backup, .backup) has none, except .zip with --zip and .7z with
+    # --7z, which those take as a name ending in their extension (it becomes _1.zip, not
+    # .zip_1, which would not end in .zip)
+    if { [ "$file" = .zip ] && [ "$use_zip" = true ]; } || { [ "$file" = .7z ] && [ "$use_7z" = true ]; }; then
         main_name=""
         ext="$file"
+    elif [[ "$file" == ?*.zip.gpg || "$file" == ?*.7z.gpg ]]; then
+        main_name="${file%.*.gpg}"
+        ext=".${file#"$main_name".}"
     elif [[ "$file" == ?*.tar.* ]]; then
         main_name="${file%.tar.*}"
         ext=".tar.${file##*.tar.}"

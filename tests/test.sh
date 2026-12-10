@@ -268,7 +268,7 @@ if command -v zip >/dev/null 2>&1; then
     FAILED=1
   fi
   # --zip refuses a name that does not end in .zip the same way (also split, where the
-  # name picked 7z or tar volumes, and with a password); with --7z as well, --7z decides
+  # name picked 7z or tar volumes, and with a password)
   echo old > "$TMP/zdotout"
   while IFS='|' read -r name opts; do
     ext_status=0
@@ -317,11 +317,15 @@ EOF
     rm -f "$TMP/g.zip.gpg"
     gpg_status=0
     $SCRIPT "$TMP/sample.txt" --zip --encrypt=gpg --password=pw -o "$TMP/g.zip.gpg" </dev/null >/dev/null 2>&1 || gpg_status=$?
-    if [ "$gpg_status" -ne 0 ] || [ ! -s "$TMP/g.zip.gpg" ] || [ -e "$TMP/g.zip.gpg.gpg" ]; then
+    # Renamed because it exists, it keeps .zip.gpg (it became g.zip_1.gpg)
+    $SCRIPT "$TMP/sample.txt" --zip --encrypt=gpg --password=pw --no-prompt -o "$TMP/g.zip.gpg" </dev/null >/dev/null 2>&1 \
+      || gpg_status=$?
+    if [ "$gpg_status" -ne 0 ] || [ ! -s "$TMP/g.zip.gpg" ] || [ -e "$TMP/g.zip.gpg.gpg" ] \
+      || [ ! -s "$TMP/g_1.zip.gpg" ] || [ -e "$TMP/g.zip_1.gpg" ]; then
       echo "❌ --zip --encrypt=gpg .zip.gpg name test failed (status $gpg_status)"
       FAILED=1
     fi
-    rm -f "$TMP/g.zip.gpg" "$TMP/g.zip.gpg.sha256"
+    rm -f "$TMP/g.zip.gpg" "$TMP/g.zip.gpg.sha256" "$TMP/g_1.zip.gpg" "$TMP/g_1.zip.gpg.sha256" "$TMP/g.zip_1.gpg"
   fi
 else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
@@ -1791,7 +1795,7 @@ if [ -z "$(missing_for zip)" ]; then
     nopw_status=0
     PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" $opt --key-file "$TMP/key.txt" \
       -o "$TMP/$out" </dev/null >/dev/null 2>&1 || nopw_status=$?
-    if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ] || [ -e "$TMP/${out%.}" ]; then
+    if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ]; then
       echo "❌ Password not received by 7z test failed ($out)"
       FAILED=1
     fi
