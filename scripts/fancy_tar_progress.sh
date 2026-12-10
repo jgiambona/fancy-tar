@@ -313,6 +313,20 @@ parts_total() {
         END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "$1" 2>/dev/null
 }
 
+# Fill seven_zip_files with the names given, for 7z a: a name starting with - or @ is given
+# as ./name, as 7z reads -name as a switch and @name as a list file (p7zip has no --). 7z
+# stores it without the ./.
+seven_zip_names() {
+    seven_zip_files=( )
+    local f
+    for f in "$@"; do
+        case "$f" in
+            -*|@*) f="./$f" ;;
+        esac
+        seven_zip_files+=("$f")
+    done
+}
+
 # As wait_untied, for the background create_split_archive, whose detached_pid the main shell
 # cannot see. The command, once in its own session, records its process group in
 # $split_untied_file before it starts, and cleanup_progress stops that group. Each side
@@ -446,16 +460,16 @@ create_split_archive() {
         if zip -s "$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
-    elif [[ "$output" == *.7z ]] && have_password; then
+    elif [[ "$output" == *.7z ]] && seven_zip_names "${input_files[@]}" && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -p -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"
-        if feed_password 2 | split_untied 7z a -sae -t7z -p -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
+        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -p -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -t7z -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"
-        if 7z a -sae -t7z -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive" 7z a -sae -t7z -spf2 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
+        if 7z a -sae -t7z -spf2 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
             split_success=true
         fi
     else
@@ -743,61 +757,175 @@ write_manifest() {
     local format="$2"
     local manifest_file="$3"
     local split_parts_file="${archive}.parts.txt"
-    local split_info=""
-    local files=()
     local tempdir built wrote=true unreadable=0
-    tempdir=$(mktemp -d) || return 1
+    # Work next to the archive (in the private staging directory, in a run), where there is
+    # room for its files when csvhash extracts them, or in TMPDIR
+    tempdir=$(mktemp -d "$(dirname "$archive")/.manifest.XXXXXX" 2>/dev/null) \
+        || tempdir=$(mktemp -d) || return 1
     # The manifest is built in tempdir and copied to $manifest_file in one write. A failed
     # write to either (a full disk, say) fails the function.
     built="$tempdir/manifest"
 
-    # Extract the file list by the format that was built, which the name need not show
-    # (--zip -o name.tar is a zip), one name per line. 7z's technical listing (-slt) gives
-    # each entry a "Path = " line after the line of dashes; the one before it is the archive.
-    local kind listed=true
+    # Read by the format that was built, which the name need not show (--zip -o name.tar is
+    # a zip). A split set is read whole: 7z reads a 7z set from its first volume and a zip
+    # set (unzip cannot), and a tar set is joined into a private file.
+    local kind read="$archive"
     case "$(verify_kind)" in
         zip|7z) kind=$(verify_kind) ;;
         *) kind=tar ;;
     esac
-    if [ "$kind" = zip ]; then
-        unzip -Z1 "$archive" > "$tempdir/list.txt" || listed=false
-    elif [ "$kind" = 7z ]; then
-        7z l -slt "$archive" > "$tempdir/slt.txt" || listed=false
-        awk '/^----------$/ { p = 1 } p && sub(/^Path = /, "")' "$tempdir/slt.txt" > "$tempdir/list.txt"
-    else
-        tar -tf "$archive" > "$tempdir/list.txt" || listed=false
+    if [ -n "$split_size" ]; then
+        if [ "$kind" = 7z ]; then
+            read="$archive.001"
+        elif [ "$kind" = zip ]; then
+            if ! command -v 7z >/dev/null 2>&1; then
+                echo "❌ Listing a split zip for the manifest needs 7z, which is not installed."
+                rm -rf "$tempdir"
+                return 1
+            fi
+            kind=7z
+        else
+            read="$tempdir/joined"
+            local part
+            if ! { cat "$archive" && while IFS= read -r -d '' part; do cat "$part" || exit 1; done \
+                < <(tar_split_parts "$archive"); } > "$read"; then
+                echo "❌ Could not join the parts of $(shown "$archive") for the manifest."
+                rm -rf "$tempdir"
+                return 1
+            fi
+        fi
     fi
-    files=()
-    while IFS= read -r line; do
-        files+=("$line")
-    done < "$tempdir/list.txt"
-    # A failed listing would give a manifest that lists nothing. The listing of a split
-    # archive's name is not checked: its parts are not listed whole here.
-    if [ "$listed" = false ] && [ -z "$split_size" ]; then
+
+    # One listing of the archive gives every row: m_path, m_csize (compressed size),
+    # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order. Names are
+    # never looked up one at a time, which would read them as patterns.
+    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( )
+    local listed=true line name n i
+    if [ "$kind" = 7z ]; then
+        # The technical listing (-slt) gives each entry a block of "Key = value" lines after
+        # the line of dashes (the block before it is the archive). A solid 7z gives most
+        # files no packed size.
+        # -spd: the archive's name is not a wildcard
+        if 7z l -slt -spd "$read" </dev/null > "$tempdir/slt.txt" 2>/dev/null; then
+            # Fields are separated by \037 (unit separator): a tab is whitespace to read, which
+            # would merge the empty fields of a solid 7z
+            awk -v OFS=$'\037' '
+                function flush() { if (have) print size, packed, modified, attr, folder, path; have = 0 }
+                /^----------$/ { p = 1; next }
+                !p { next }
+                sub(/^Path = /, "") { flush(); have = 1; path = $0; size = packed = modified = attr = folder = ""; next }
+                sub(/^Size = /, "") { size = $0; next }
+                sub(/^Packed Size =( |$)/, "") { packed = $0; next }
+                sub(/^Modified = /, "") { modified = $0; next }
+                sub(/^Attributes = /, "") { attr = $0; next }
+                sub(/^Folder = /, "") { folder = $0; next }
+                END { flush() }' "$tempdir/slt.txt" > "$tempdir/rows.tsv"
+            local size packed modified attr folder
+            while IFS=$'\037' read -r size packed modified attr folder name; do
+                m_path+=("$name")
+                m_usize+=("${size:-0}")
+                m_csize+=("${packed:-N/A}")
+                m_attr+=("${attr:-N/A}")
+                m_stamp+=("$modified")
+                if [ "$folder" = + ]; then
+                    m_type+=(directory)
+                elif [[ " $attr" == *" l"* ]]; then
+                    m_type+=(symlink)
+                else
+                    m_type+=(file)
+                fi
+            done < "$tempdir/rows.tsv"
+        else
+            listed=false
+        fi
+    elif [ "$kind" = zip ]; then
+        # The names come from -Z1, whole; the long listing (-Zl, -T for sortable times) gives
+        # the rest of each entry on a line of its own, in the same order, between two header
+        # lines and a totals line
+        if unzip -Z1 "$read" > "$tempdir/list.txt" 2>/dev/null \
+            && unzip -Zl -T "$read" > "$tempdir/long.txt" 2>/dev/null; then
+            while IFS= read -r name; do
+                m_path+=("$name")
+            done < "$tempdir/list.txt"
+            n=${#m_path[@]}
+            i=0
+            while IFS= read -r line; do
+                [ "$i" -lt "$n" ] || break
+                # mode version os size type compressed method yyyymmdd.hhmmss name (split
+                # into words with globbing off: a name may hold * or ?)
+                set -f
+                set -- $line
+                set +f
+                m_attr+=("$1")
+                m_usize+=("$4")
+                m_csize+=("$6")
+                m_stamp+=("${8:0:4}-${8:4:2}-${8:6:2} ${8:9:2}:${8:11:2}:${8:13:2}")
+                case "$1" in
+                    d*) m_type+=(directory) ;;
+                    l*) m_type+=(symlink) ;;
+                    *) [[ "${m_path[$i]}" == */ ]] && m_type+=(directory) || m_type+=(file) ;;
+                esac
+                i=$((i + 1))
+            done < <(tail -n $((n + 1)) "$tempdir/long.txt" | head -n "$n")
+            [ "$i" -eq "$n" ] || listed=false
+        else
+            listed=false
+        fi
+    else
+        # tar -tf gives the names whole and tar -tv the rest, a line per entry in the same
+        # order. GNU tar lists "mode owner/group size date time name", bsdtar "mode links
+        # owner group size month day time name". A hard link is listed with size 0 and
+        # "name link to target": it takes its target's size.
+        if tar -tf "$read" > "$tempdir/list.txt" 2>/dev/null \
+            && tar -tvf "$read" > "$tempdir/long.txt" 2>/dev/null; then
+            while IFS= read -r name; do
+                m_path+=("$name")
+            done < "$tempdir/list.txt"
+            n=${#m_path[@]}
+            i=0
+            local target j
+            while IFS= read -r line; do
+                [ "$i" -lt "$n" ] || break
+                set -f
+                set -- $line
+                set +f
+                m_attr+=("$1")
+                m_csize+=(N/A)
+                if [[ "$2" == */* ]]; then
+                    m_usize+=("$3")
+                    m_stamp+=("$4 $5")
+                else
+                    m_usize+=("$5")
+                    m_stamp+=("$6 $7 $8")
+                fi
+                case "$1" in
+                    d*) m_type+=(directory) ;;
+                    l*) m_type+=(symlink) ;;
+                    h*)
+                        m_type+=(hardlink)
+                        target=${line#*"${m_path[$i]} link to "}
+                        for ((j = 0; j < i; j++)); do
+                            if [ "${m_path[$j]}" = "$target" ]; then
+                                m_usize[$i]=${m_usize[$j]}
+                                break
+                            fi
+                        done
+                        ;;
+                    *) m_type+=(file) ;;
+                esac
+                i=$((i + 1))
+            done < "$tempdir/long.txt"
+            [ "$i" -eq "$n" ] || listed=false
+        else
+            listed=false
+        fi
+    fi
+    # A failed listing would give a manifest that lists nothing
+    if [ "$listed" = false ]; then
         echo "❌ Could not list $(shown "$archive") for the manifest."
         rm -rf "$tempdir"
         return 1
     fi
-
-    # Helper to get file type and depth
-    get_file_type() {
-        local f="$1"
-        if [ "$kind" = zip ]; then
-            # No direct way, guess by trailing slash
-            [[ "$f" == */ ]] && echo "directory" || echo "file"
-        elif [ "$kind" = 7z ]; then
-            # No direct way, guess by trailing slash
-            [[ "$f" == */ ]] && echo "directory" || echo "file"
-        else
-            # Use tar -tvf for type
-            local info=$(tar -tvf "$archive" -- "$f" 2>/dev/null | head -n1)
-            [[ "$info" =~ ^d ]] && echo "directory" || ([[ "$info" =~ ^l ]] && echo "symlink" || echo "file")
-        fi
-    }
-    get_depth() {
-        local f="$1"
-        awk -F'/' '{print NF-1}' <<< "$f"
-    }
 
     # Function to get SHA256 hash using the first available tool
     get_sha256() {
@@ -814,71 +942,65 @@ write_manifest() {
 
     # CSV and CSVHASH
     if [[ "$format" == "csv" || "$format" == "csvhash" ]]; then
+        # For csvhash the archive is extracted once, into tempdir, and each file hashed from
+        # there. The files of a password zip or 7z cannot be read without it (have_password
+        # keeps it out of a --debug trace). The extraction is made readable, as it may keep
+        # modes that are not.
+        local hashing=false encrypted=false x="$tempdir/x"
+        if [[ "$format" == "csvhash" ]]; then
+            hashing=true
+            if [ "$kind" != tar ] && have_password; then
+                encrypted=true
+            else
+                mkdir "$x" || { rm -rf "$tempdir"; return 1; }
+                if [ "$kind" = zip ]; then
+                    unzip -qq -o "$read" -d "$x" </dev/null >/dev/null 2>&1
+                elif [ "$kind" = 7z ]; then
+                    7z x -y -spd "-o$x" "$read" </dev/null >/dev/null 2>&1
+                else
+                    tar -xf "$read" -C "$x" --no-same-owner </dev/null >/dev/null 2>&1
+                fi
+                chmod -R u+rwX "$x" 2>/dev/null
+            fi
+        fi
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
         [[ "$format" == "csvhash" ]] && header="$header,SHA256"
         echo "$header" > "$built" || wrote=false
-        for f in "${files[@]}"; do
-            local type=$(get_file_type "$f")
-            local depth=$(get_depth "$f")
-            local attr date time usize csize ratio sha256
-            if [ "$kind" = zip ]; then
-                local line=$(unzip -l "$archive" | awk -v file="$f" '$4==file {print $0}')
-                usize=$(echo "$line" | awk '{print $1}')
-                date=$(echo "$line" | awk '{print $2}')
-                time=$(echo "$line" | awk '{print $3}')
-                csize="N/A"; ratio="N/A"; attr="N/A"
-            elif [ "$kind" = 7z ]; then
-                local line=$(7z l "$archive" | awk '/^----/{p=1;next}/^----/{p=0}p && $6==f' f="$f" )
-                date=$(echo "$line" | awk '{print $1}')
-                time=$(echo "$line" | awk '{print $2}')
-                attr=$(echo "$line" | awk '{print $3}')
-                usize=$(echo "$line" | awk '{print $4}')
-                csize=$(echo "$line" | awk '{print $5}')
-                ratio="N/A"; [[ "$usize" != "0" && "$usize" != "" && "$csize" != "" ]] && ratio=$(awk -v c="$csize" -v u="$usize" 'BEGIN{if(u>0){printf "%.2f", c/u}else{print "N/A"}}')
-            else
-                # GNU tar lists "mode owner/group size date time name", bsdtar
-                # "mode links owner group size month day time name"
-                local line=$(tar -tvf "$archive" -- "$f" 2>/dev/null | head -n1)
-                attr=$(echo "$line" | awk '{print $1}')
-                if echo "$line" | awk '{exit !($2 ~ /\//)}'; then
-                    usize=$(echo "$line" | awk '{print $3}')
-                    date=$(echo "$line" | awk '{print $4 " " $5}')
-                else
-                    usize=$(echo "$line" | awk '{print $5}')
-                    date=$(echo "$line" | awk '{print $6 " " $7 " " $8}')
-                fi
-                csize="N/A"; ratio="N/A"
+        local f type depth attr usize csize ratio sha256 member row
+        for ((i = 0; i < ${#m_path[@]}; i++)); do
+            f=${m_path[$i]}
+            type=${m_type[$i]}
+            usize=${m_usize[$i]}
+            csize=${m_csize[$i]}
+            depth=$(awk -F'/' '{print NF-1}' <<< "$f")
+            ratio="N/A"
+            if [[ "$usize" =~ ^[0-9]+$ && "$csize" =~ ^[0-9]+$ ]] && [ "$usize" -gt 0 ]; then
+                ratio=$(awk -v c="$csize" -v u="$usize" 'BEGIN { printf "%.2f", c / u }')
             fi
-            # Replace commas in attr with semicolons
-            attr=$(echo "$attr" | tr ',' ';')
-            if [[ "$format" == "csvhash" ]]; then
-                # The files of a password zip or 7z cannot be read without it (have_password
-                # keeps it out of a --debug trace). A file that cannot be read gets no hash,
-                # not the hash of nothing: pipefail makes the read's failure the status.
-                if [ "$kind" != tar ] && have_password; then
+            # Commas in the attributes become semicolons
+            attr=$(echo "${m_attr[$i]}" | tr ',' ';')
+            row="$f,$csize,$usize,$ratio,$type,$depth,$attr,${m_stamp[$i]}"
+            if [ "$hashing" = true ]; then
+                # A file that cannot be read gets no hash, not the hash of nothing. tar drops a
+                # leading / when it extracts.
+                member="$x/${f#/}"
+                if [ "$encrypted" = true ]; then
                     sha256="N/A (encrypted)"
-                elif [ "$kind" = zip ]; then
-                    sha256=$(set -o pipefail; unzip -p "$archive" "$f" 2>/dev/null | get_sha256) || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
-                elif [ "$kind" = 7z ]; then
-                    sha256=$(set -o pipefail; 7z e "$archive" -spd -so -- "$f" 2>/dev/null | get_sha256) || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
+                elif [ "$type" = directory ] || [ "$type" = symlink ]; then
+                    sha256="N/A ($type)"
+                elif [ -f "$member" ] && [ ! -L "$member" ] && [ -r "$member" ]; then
+                    sha256=$(get_sha256 < "$member") || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
                 else
-                    sha256=$(set -o pipefail; tar -xOf "$archive" -- "$f" 2>/dev/null | get_sha256) || { sha256="N/A (unreadable)"; unreadable=$((unreadable + 1)); }
+                    sha256="N/A (unreadable)"
+                    unreadable=$((unreadable + 1))
                 fi
+                row="$row,$sha256"
             fi
-
-            # The path is the name as listed; tar's date includes the time
-            if [ "$kind" = tar ]; then
-                row="$f,$csize,$usize,$ratio,$type,$depth,$attr,$date"
-            else
-                row="$f,$csize,$usize,$ratio,$type,$depth,$attr,$date $time"
-            fi
-
-            [[ "$format" == "csvhash" ]] && row="$row,$sha256"
             echo "$row" >> "$built" || wrote=false
         done
     elif [[ "$format" == "tree" ]]; then
         echo "Archive Tree View:" > "$built" || wrote=false
-        for f in "${files[@]}"; do
+        for f in "${m_path[@]}"; do
             indent=$(echo "$f" | awk -F'/' '{print NF-1}')
             printf '%*s' $((indent*2)) '' >> "$built" || wrote=false
             echo "- $(basename "$f")" >> "$built" || wrote=false
@@ -887,7 +1009,7 @@ write_manifest() {
         echo "(Compressed/uncompressed sizes not shown in tree view)" >> "$built" || wrote=false
     else
         echo "Archive File List:" > "$built" || wrote=false
-        for f in "${files[@]}"; do
+        for f in "${m_path[@]}"; do
             echo "$f" >> "$built" || wrote=false
         done
         echo >> "$built" || wrote=false
@@ -1532,7 +1654,10 @@ filter_files() {
     : > "$all_files_list"
     
     # Get current directory for path conversion
-    local current_dir=$(pwd)
+    # find gives physical paths (the sources are resolved with realpath), so they are made
+    # relative to the physical working directory: from a directory reached through a
+    # symlink, the logical one would match none of them and every path would stay absolute
+    local current_dir=$(pwd -P)
     
     # Collect all files from input sources
     for source in "${input_files[@]}"; do
@@ -2695,15 +2820,18 @@ elif [ "$use_7z" = true ]; then
     fi
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"
+    # -spf2 stores an absolute path as tar does, without the leading /, rather than as a bare
+    # name that another file's could collide with
+    seven_zip_names "${FILTERED_FILES[@]}"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mx="$compression_level" "$output" "${seven_zip_files[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
         password_via_7z=true
     else
-        cmd_7z=(7z a -sae -t7z -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=(7z a -sae -t7z -spf2 -mx="$compression_level" "$output" "${seven_zip_files[@]}")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
@@ -2719,14 +2847,10 @@ elif [ "$use_zip" = true ]; then
     if have_password && command -v 7z >/dev/null 2>&1; then
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
-        # paths as zip does (absolute ones without the leading /), and "./" keeps a name
-        # starting with @ from being read as a list file.
-        zip_files=()
-        for f in "${FILTERED_FILES[@]}"; do
-            [[ "$f" == @* ]] && f="./$f"
-            zip_files+=("$f")
-        done
-        cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -p "$output" "${zip_files[@]}")
+        # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
+        # a name starting with @ or - from being read as a list file or a switch.
+        seven_zip_names "${FILTERED_FILES[@]}"
+        cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -p "$output" "${seven_zip_files[@]}")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         feed_password 2 | "${cmd_zip[@]}" > "$zip_log" 2>&1 &
