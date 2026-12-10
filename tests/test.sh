@@ -2446,6 +2446,42 @@ if [ "$dash_status" -ne 2 ] || ! echo "$dash_out" | grep -qF -- "-o requires a f
 fi
 rm -rf "$dash"
 
+# -o naming a directory (an existing one, or any name ending in /) is refused and nothing is
+# written, rather than a hidden archive inside it (somedir/.zip) or a renamed one beside it;
+# with --zip or --7z, -o somedir is somedir.zip or somedir.7z beside the directory
+odir="$PWD/$TMP/odir"
+rm -rf "$odir" && mkdir -p "$odir/somedir"
+echo odir > "$odir/f.txt"
+for odir_fmt in tar zip 7z; do
+  odir_opts=()
+  case "$odir_fmt" in
+    zip) [ -n "$(missing_for zip)" ] && continue; odir_opts=(--zip) ;;
+    7z) [ -n "$(missing_for 7z)" ] && continue; odir_opts=(--7z) ;;
+  esac
+  odir_names=(somedir/ "$odir/somedir/" newdir/)
+  [ "$odir_fmt" = tar ] && odir_names+=(somedir "$odir/somedir")
+  for odir_name in "${odir_names[@]}"; do
+    odir_status=0
+    odir_out=$(cd "$odir" && "$script_path" f.txt "${odir_opts[@]}" -o "$odir_name" 2>&1 </dev/null) || odir_status=$?
+    if [ "$odir_status" -ne 2 ] || ! echo "$odir_out" | grep -qF "must be a file name, not a directory" \
+      || [ -n "$(ls -A "$odir/somedir")" ] || [ "$(cd "$odir" && ls -A | tr '\n' ' ')" != "f.txt somedir " ]; then
+      echo "❌ Directory output test failed ($odir_fmt -o $odir_name: status $odir_status)"
+      echo "$odir_out" | tail -2
+      FAILED=1
+    fi
+  done
+  if [ "$odir_fmt" != tar ]; then
+    odir_status=0
+    (cd "$odir" && "$script_path" f.txt "${odir_opts[@]}" -o somedir </dev/null >/dev/null 2>&1) || odir_status=$?
+    if [ "$odir_status" -ne 0 ] || [ ! -s "$odir/somedir.$odir_fmt" ] || [ -n "$(ls -A "$odir/somedir")" ]; then
+      echo "❌ Directory output test failed ($odir_fmt -o somedir should write somedir.$odir_fmt: status $odir_status)"
+      FAILED=1
+    fi
+    rm -f "$odir/somedir.$odir_fmt"
+  fi
+done
+rm -rf "$odir"
+
 # Final cleanup
 cleanup
 echo

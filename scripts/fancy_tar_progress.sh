@@ -1538,10 +1538,23 @@ if [ "$use_7z" = true ]; then
 elif [ "$use_zip" = true ]; then
     added_ext=".zip"
 fi
+# -o names the archive file, not a directory to put it in: a name ending in / would get a
+# hidden archive inside (somedir/.zip), and an existing directory one renamed beside it
+# (somedir_1). Checked after the extension is added, so --zip -o somedir is somedir.zip.
+if [ "$output_is_stream" != true ] && [[ "$output" == */ ]]; then
+    echo "Error: The output must be a file name, not a directory: '$output'."
+    echo "       Name the archive inside it, such as '${output%/}/archive$added_ext'."
+    exit 2
+fi
 if [ -n "$added_ext" ] && [ "$output_is_stream" != true ] && [[ "$(basename -- "$output")" != *.* ]]; then
     output="${output}${added_ext}"
     refuse_status_output
     classify_output
+fi
+if [ "$output_is_stream" != true ] && [ -d "$output" ]; then
+    echo "Error: The output must be a file name, not a directory: '$output'."
+    echo "       Name the archive inside it, such as '${output%/}/archive$added_ext'."
+    exit 2
 fi
 
 if [ "$output_is_stream" = true ]; then

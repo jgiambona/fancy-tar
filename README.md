@@ -214,7 +214,7 @@ ftar [options] <files/directories>
 
 ### Common Options
 
-- `-o, --output <file>`    Specify output file name
+- `-o, --output <file>`    Specify output file name (a file, not a directory)
 - `-n`                     Create uncompressed tar archive
 - `-s`                     Use slower but better compression
 - `-x`, `--open-after`         Open the output folder when done (now supported on macOS and Linux)
