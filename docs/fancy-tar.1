@@ -164,7 +164,7 @@ Failure. Nothing is written to the output names; with \-\-force, the old files a
 .B 129, 130, 143
 Interrupted by SIGHUP, SIGINT (Ctrl\-C) or SIGTERM.
 .SH SECURITY
-GPG and OpenSSL provide strong encryption. ZIP password protection is insecure and should not be used for sensitive files. 7z archives use AES-256 encryption when a password is provided.
+GPG and OpenSSL provide strong encryption. ZIP password protection is insecure and should not be used for sensitive files. 7z archives use AES-256 encryption when a password is provided, for the file names too: they cannot be listed without the password.
 .PP
 fancy-tar passes the password to gpg, openssl and 7z through a pipe, never as a command-line argument. Password-protected zip files are created with 7z when it is installed, because zip only accepts a password on its command line; without 7z, fancy-tar warns and uses zip \-P, which exposes the password to other local users while zip runs. A password given with \-\-password is on fancy-tar's own command line and exposed the same way. Passwords cannot contain line breaks, and are limited to 128 bytes with \-\-7z, \-\-zip and \-\-encrypt=openssl.
 .SH EXAMPLES

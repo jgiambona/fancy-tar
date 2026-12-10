@@ -408,16 +408,28 @@ EOF
     FAILED=1
   fi
   rm -f "$TMP/.7z"
-  # What --7z writes is 7z, and with a password its files are encrypted with AES
-  rm -f "$TMP/aes.7z"
-  aes_status=0
-  $SCRIPT "$TMP/sample.txt" --7z --password=pw -o "$TMP/aes.7z" </dev/null >/dev/null 2>&1 || aes_status=$?
-  aes_list=$(7z l -slt "$TMP/aes.7z" 2>/dev/null) || aes_status=1
-  if [ "$aes_status" -ne 0 ] || ! echo "$aes_list" | grep -qx 'Type = 7z' \
-    || ! echo "$aes_list" | grep -q '^Method = .*7zAES'; then
-    echo "❌ --7z AES test failed (status $aes_status)"
-    FAILED=1
-  fi
+  # What --7z writes is 7z, and with a password its files are encrypted with AES, and its
+  # headers too (-mhe=on): without the password the names cannot be listed, and none is stored
+  # in the clear. Also for a split 7z, and the manifest still lists the files.
+  for aes_case in "|aes.7z|aes.7z" "--split-size=100K|aess.7z|aess.7z.001"; do
+    aes_opts=${aes_case%%|*}
+    aes_rest=${aes_case#*|}
+    aes_name=${aes_rest%%|*}
+    aes_first=${aes_rest#*|}
+    rm -f "$TMP/$aes_name"*
+    aes_status=0
+    $SCRIPT "$TMP/sample.txt" --7z $aes_opts --password=pw --manifest txt -o "$TMP/$aes_name" </dev/null >/dev/null 2>&1 \
+      || aes_status=$?
+    aes_list=$(7z l -slt -ppw "$TMP/$aes_first" </dev/null 2>/dev/null) || aes_status=1
+    if [ "$aes_status" -ne 0 ] || ! echo "$aes_list" | grep -qx 'Type = 7z' \
+      || ! echo "$aes_list" | grep -q '^Method = .*7zAES' || ! echo "$aes_list" | grep -q '^Path = .*sample\.txt$' \
+      || 7z l -slt -pwrong "$TMP/$aes_first" </dev/null >/dev/null 2>&1 || grep -q sample "$TMP/$aes_first" \
+      || ! grep -q 'sample\.txt' "$TMP/$aes_name.txt" 2>/dev/null; then
+      echo "❌ --7z AES test failed ($aes_name: status $aes_status)"
+      FAILED=1
+    fi
+    rm -f "$TMP/$aes_name"*
+  done
 else
   echo "ℹ️  Skipped extensionless --7z test (7z not installed)"
 fi
@@ -1836,6 +1848,32 @@ if [ -z "$(missing_for zip)" ]; then
     echo "❌ Password not received by 7z test failed (pipefail, many files)"
     FAILED=1
   fi
+  # An archive of only empty files has nothing encrypted but its headers: written without
+  # the password (empty or plain headers), its names would list without one
+  mkdir -p "$TMP/nopw-empty"
+  : > "$TMP/nopw-empty/empty.txt"
+  nopw_status=0
+  PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/nopw-empty" --7z --key-file "$TMP/key.txt" -o "$TMP/nopw-empty.7z" \
+    </dev/null >/dev/null 2>&1 || nopw_status=$?
+  if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/nopw-empty.7z" ]; then
+    echo "❌ Password not received by 7z test failed (only empty files)"
+    FAILED=1
+  fi
+  rm -rf "$TMP/nopw-empty"
+  # 7z given another password than the user's writes an archive the user cannot open: the
+  # check lists it with the user's, which fails
+  other_dir="$PWD/$TMP/shims-other"
+  mkdir -p "$other_dir"
+  printf '#!/bin/bash\nif [ "$1" = a ]; then printf "other\\nother\\n" | %q "$@"; exit; fi\nexec %q "$@"\n' \
+    "$(command -v 7z)" "$(command -v 7z)" > "$other_dir/7z"
+  chmod +x "$other_dir/7z"
+  nopw_status=0
+  PATH="$other_dir:$PATH" $SCRIPT "$TMP/sample.txt" --7z --password=pw -o "$TMP/nopw-other.7z" </dev/null >/dev/null 2>&1 \
+    || nopw_status=$?
+  if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/nopw-other.7z" ]; then
+    echo "❌ Password not received by 7z test failed (another password)"
+    FAILED=1
+  fi
 fi
 
 # An archive whose files are all empty has nothing encrypted for that check to test, and
@@ -1853,7 +1891,8 @@ if [ -z "$(missing_for zip)" ]; then
   done
 fi
 
-# Ctrl-C while 7z tests the archive (the empty-password check, then --verify) stops the run
+# Ctrl-C while 7z tests or lists the archive (the empty-password check, --verify, and the
+# manifest's listing, which runs in a subshell) stops the run
 # and that 7z at once, though 7z runs without a terminal. A shim stalls the chosen test and
 # marks when it starts. SIGINT goes to the whole process group, as from a terminal; perl
 # undoes the SIGINT-ignore that background jobs get, and gives the run its own group.
@@ -1862,23 +1901,37 @@ if [ -z "$(missing_for 7z)" ] && command -v perl >/dev/null 2>&1; then
   mkdir -p "$slow_dir"
   cat > "$slow_dir/7z" <<EOF
 #!/bin/bash
-# The empty-password check runs "7z t -p", --verify runs "7z t"
-if [ "\$1" = t ] && { { [ "\$STALL" = check ] && [ "\$2" = -p ]; } || { [ "\$STALL" = verify ] && [ "\$2" != -p ]; }; }; then
+# The empty-password check lists a 7z with the password ("7z l", no -p), then the manifest
+# does; --verify runs "7z t"
+if [ "\$1" = l ] && [[ " \$* " != *" -p "* ]] && [ "\$STALL" = manifest ] && [ ! -e "\$MARK.check" ]; then
+  touch "\$MARK.check"
+elif { [ "\$STALL" = check ] && [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; } \
+  || { [ "\$STALL" = manifest ] && [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; } \
+  || { [ "\$STALL" = verify ] && [ "\$1" = t ] && [ "\$2" != -p ]; }; then
   touch "\$MARK"
   sleep 20
 fi
 exec $(printf '%q' "$(command -v 7z)") "\$@"
 EOF
   chmod +x "$slow_dir/7z"
-  for stall in check verify; do
-    rm -f "$TMP/in-test"
+  # manifest-term sends SIGTERM to fancy-tar alone, not its group (a command substitution
+  # would hold the trap back until 7z finished)
+  for stall_case in check verify manifest manifest-term; do
+    stall=${stall_case%-term}
+    rm -f "$TMP/in-test" "$TMP/in-test.check"
+    int_opts=--verify
+    [ "$stall" = manifest ] && int_opts="--manifest txt"
     PATH="$slow_dir:$PATH" STALL="$stall" MARK="$PWD/$TMP/in-test" perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' \
-      $SCRIPT "$TMP/sample.txt" --7z --verify --key-file "$TMP/key.txt" -o "$TMP/int-$stall.7z" \
+      $SCRIPT "$TMP/sample.txt" --7z $int_opts --key-file "$TMP/key.txt" -o "$TMP/int-$stall_case.7z" \
       </dev/null >"$TMP/int.out" 2>&1 &
     int_pid=$!
     for i in $(seq 1 100); do [ -e "$TMP/in-test" ] && break; sleep 0.1; done
     int_start=$SECONDS
-    kill -INT -"$int_pid" 2>/dev/null || true
+    if [ "$stall_case" = manifest-term ]; then
+      kill -TERM "$int_pid" 2>/dev/null || true
+    else
+      kill -INT -"$int_pid" 2>/dev/null || true
+    fi
     int_status=0
     wait "$int_pid" || int_status=$?
     int_took=$((SECONDS - int_start))
@@ -1886,9 +1939,9 @@ EOF
     # The shim sleeps 20s: a run that waited for it did not stop at once
     if [ ! -e "$TMP/in-test" ] || [ "$int_status" -eq 0 ] || [ "$int_took" -ge 10 ] \
       || grep -q "Archive created successfully" "$TMP/int.out" \
-      || pgrep -f "$TMP/int-$stall.7z" >/dev/null 2>&1; then
-      echo "❌ Ctrl-C during 7z $stall test failed (status $int_status, took ${int_took}s)"
-      pkill -f "$TMP/int-$stall.7z" 2>/dev/null || true
+      || pgrep -f "$TMP/int-$stall_case.7z" >/dev/null 2>&1; then
+      echo "❌ Ctrl-C during 7z $stall_case test failed (status $int_status, took ${int_took}s)"
+      pkill -f "$TMP/int-$stall_case.7z" 2>/dev/null || true
       FAILED=1
     fi
   done

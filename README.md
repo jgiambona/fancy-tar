@@ -33,7 +33,7 @@
 - 🔐 GPG, OpenSSL, or 7z encryption (symmetric or public key)
   - GPG encrypted files have `.gpg` extension
   - OpenSSL encrypted files have `.enc` extension
-  - 7z archives use built-in AES-256 encryption
+  - 7z archives use built-in AES-256 encryption, for the file names too: they cannot be listed without the password
 - 🔑 Secure password handling with masking and validation
 - 🧠 Tree-style file preview with `--tree`
 - 📂 Optional recursion control

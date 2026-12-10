@@ -465,8 +465,8 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && seven_zip_names "${input_files[@]}" && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
-        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -p -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
+        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
@@ -698,6 +698,7 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
   run_test "ZIP with password" --zip --password=self-test "$TMPFILE3"
   run_test "7z archive" --7z "$TMPFILE1"
   run_test "7z with password" "$TMPFILE2" --7z --password=self-test
+  run_test "7z with password and manifest" "$TMPFILE2" --7z --password=self-test --manifest txt
   run_test "Hash generation" --hash "$TMPFILE2"
   run_test "OpenSSL encryption" --encrypt=openssl --password=self-test "$TMPFILE1"
   run_test "GPG symmetric encryption" --encrypt=gpg --password=self-test "$TMPFILE1"
@@ -837,7 +838,34 @@ write_manifest() {
         # is the archive). A solid 7z gives most files no packed size. Fields are separated
         # by \037 (unit separator): a tab is whitespace to read, which would merge the empty
         # fields.
-        if listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null); then
+        # A 7z with a password has encrypted headers (-mhe=on): 7z reads the password from
+        # stdin, kept off the terminal
+        if have_password; then
+            # Read into memory, not a file (a file-size limit would cut a file short while 7z
+            # still exits 0), and in this shell, not a command substitution (whose wait holds
+            # back a signal's trap until 7z finishes): 7z writes to a FIFO, which read takes
+            # whole, and cleanup_progress stops it (detached_pid) on a signal. read takes a
+            # pipe a byte at a time, about 7s for a listing of 100,000 files. Without a helper
+            # to keep 7z off the terminal, 7z runs in the foreground, where signals reach it.
+            local fifo="$tempdir/listing.fifo"
+            if [ ${#no_terminal[@]} -eq 0 ]; then
+                listing=$(7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
+            elif mkfifo "$fifo"; then
+                "${no_terminal[@]}" 7z l -slt -spd "$read" < <(feed_password) > "$fifo" 2>/dev/null &
+                detached_pid=$!
+                IFS= read -r -d '' listing < "$fifo"
+                wait "$detached_pid" || listed=false
+                detached_pid=""
+                while [[ "$listing" == *$'\n' ]]; do
+                    listing=${listing%$'\n'}
+                done
+            else
+                listed=false
+            fi
+        else
+            listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
+        fi
+        if [ "$listed" = true ]; then
             local size packed modified attr folder
             while IFS=$'\037' read -r size packed modified attr folder name; do
                 m_path+=("$name")
@@ -2321,10 +2349,52 @@ refuse_if_empty_password() {
         echo "Error: 7z did not write '$(shown "$1")', so it cannot be checked."
         return 1
     fi
-    # Listing needs no password (headers are not encrypted), so 7z runs normally here. It is
-    # read whole, not piped to grep -q, which could stop it early under pipefail.
-    local listing
-    if ! listing=$(7z l -slt "$1" </dev/null 2>/dev/null); then
+    # Listings are read whole, not piped to grep -q, which could stop them early under
+    # pipefail. A bare -p gives 7z an empty password (stdin is empty), off the terminal.
+    local listing errors status
+    # A 7z: --7z (which wins over --zip), or a split set named .7z, which
+    # create_split_archive builds as 7z without --7z (a password zip is always named .zip)
+    if [ "$use_7z" = true ] || [[ "$1" == *.7z.001 ]]; then
+        # A 7z's headers are encrypted with the password (-mhe=on). If they open with an empty
+        # one, 7z did not get it (it encrypted them with the empty password, or not at all),
+        # whatever the archive holds, even only empty files. Only 7z's refusal to open it (status
+        # 2: "Wrong password", or for a split set p7zip's "Can not open the file as [7z]
+        # archive"), then a listing with the password, shows they are protected; another
+        # failure (a usage error, status 7) proves nothing. 7z prints its reason on stdout or
+        # stderr, so the ERROR lines of both are kept.
+        # Both listings run through wait_untied in this shell, so that Ctrl-C stops them, into
+        # a file beside the archive (in the private staging directory, removed on any exit)
+        local error_file
+        error_file=$(mktemp "$(dirname "$1")/.check.XXXXXX") || return 1
+        status=0
+        wait_untied 7z l -slt -spd -p "$1" </dev/null >"$error_file" 2>&1 || status=$?
+        errors=$(cat "$error_file")
+        if [ "$status" -eq 0 ]; then
+            rm -f "$error_file"
+            echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
+            return 1
+        fi
+        if [ "$status" -ne 2 ]; then
+            rm -f "$error_file"
+            echo "Error: 7z could not list '$(shown "$1")', so it cannot be checked."
+            printf '%s\n' "$errors" | grep -m 1 -i 'error' | sed 's/^ *//; s/^/       /'
+            return 1
+        fi
+        status=0
+        wait_untied 7z l -slt -spd "$1" < <(feed_password) >"$error_file" 2>&1 || status=$?
+        errors=$(cat "$error_file")
+        rm -f "$error_file"
+        if [ "$status" -ne 0 ]; then
+            echo "Error: 7z could not list '$(shown "$1")' with the password, so it cannot be checked."
+            printf '%s\n' "$errors" | grep -m 1 -i 'error' | sed 's/^ *//; s/^/       /'
+            return 1
+        fi
+        return 0
+    fi
+    # A zip's names are never encrypted (ZipCrypto): fail if its files open with an empty
+    # password. A zip whose files are all empty has nothing encrypted to test, so it is not
+    # checked.
+    if ! listing=$(7z l -slt -spd "$1" </dev/null 2>/dev/null); then
         echo "Error: 7z could not list '$(shown "$1")', so it cannot be checked."
         return 1
     fi
@@ -2332,7 +2402,7 @@ refuse_if_empty_password() {
         *$'\n'"Size = "[1-9]*) ;;
         *) return 0 ;;
     esac
-    if wait_untied 7z t -p "$1" </dev/null >/dev/null 2>&1; then
+    if wait_untied 7z t -spd -p "$1" </dev/null >/dev/null 2>&1; then
         echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
         return 1
     fi
@@ -2920,8 +2990,9 @@ elif [ "$use_7z" = true ]; then
     # name that another file's could collide with (a relative ../ path is still stored bare)
     seven_zip_names "${FILTERED_FILES[@]}"
     if have_password; then
-        # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mx="$compression_level" "$output" "${seven_zip_files[@]}")
+        # -p with no value makes 7z read the password, then its confirmation, from stdin;
+        # -mhe=on encrypts the headers too, so the names cannot be listed without it
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
@@ -3162,7 +3233,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # create_split_archive, through its first part
     if [ "$verify" = true ] && [ "$use_7z" = true ] && [ -z "$split_size" ]; then
         if have_password; then
-            # 7z asks for the password when it reaches encrypted data, and reads it from stdin
+            # 7z asks for the password when it opens the archive (its headers are encrypted), and
+            # reads it from stdin
             show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
             wait_untied 7z t "$output" < <(feed_password) \
                 || fail_before_publish "Archive verification failed"
