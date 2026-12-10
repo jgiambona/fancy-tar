@@ -661,8 +661,8 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
     out="$tmpdir/out$TESTS"
     echo "[Test $((++TESTS))] $desc"
 
-    # stdin is never a terminal here, so a case never prompts (an encryption case with no
-    # password takes the non-interactive default) and the self-test never waits for input
+    # stdin is never a terminal here, and every encryption case gives its password, so a
+    # case never prompts and the self-test never waits for input
     local status=0
     "$SCRIPT_PATH" "$@" -o "$out" </dev/null || status=$?
 
@@ -679,12 +679,12 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
   run_test "Basic tar.gz" "$TMPFILE1"
   run_test "No compression tar" -n "$TMPFILE2"
   run_test "ZIP archive" --zip "$TMPFILE3"
-  run_test "ZIP with password" --zip --encrypt "$TMPFILE3"
+  run_test "ZIP with password" --zip --password=self-test "$TMPFILE3"
   run_test "7z archive" --7z "$TMPFILE1"
-  run_test "7z with password" "$TMPFILE2" --7z --password=test
+  run_test "7z with password" "$TMPFILE2" --7z --password=self-test
   run_test "Hash generation" --hash "$TMPFILE2"
-  run_test "OpenSSL encryption" --encrypt=openssl "$TMPFILE1"
-  run_test "GPG symmetric encryption" --encrypt=gpg "$TMPFILE1"
+  run_test "OpenSSL encryption" --encrypt=openssl --password=self-test "$TMPFILE1"
+  run_test "GPG symmetric encryption" --encrypt=gpg --password=self-test "$TMPFILE1"
   run_test "Tree view + no-recursion" --tree --no-recursion "$TMPFILE1" "$TMPFILE2"
 
   echo ""
@@ -973,6 +973,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --password=*)
             password="${1#*=}"
+            if [ -z "$password" ]; then
+                echo "Error: --password requires a value"
+                exit 2
+            fi
             shift
             ;;
         --password)
@@ -993,6 +997,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --key-file=*)
             key_file="${1#*=}"
+            if [ -z "$key_file" ]; then
+                echo "Error: --key-file requires a file path"
+                exit 2
+            fi
             shift
             ;;
         --verify)
@@ -1894,17 +1902,26 @@ prompt_password() {
         prompt_limited=true
     fi
     if [ ! -t 0 ]; then
-        # Non-interactive: use default password or fail
-        password="test"
-        echo "[Non-interactive: using default password]"
+        # Reached before anything is written (see needs_password_prompt), and from every
+        # later prompt, so that no path can encrypt with a password nobody chose
+        echo "Error: --encrypt needs a password, and there is no terminal to ask for it on. Give it"
+        echo "       with --password or --key-file."
+        exit 2
     else
         while true; do
-            read -s -p "Enter encryption password: " pass1
-            echo
-            read -s -p "Confirm password: " pass2
+            # End of input (Ctrl-D, or a closed terminal) stops the run, rather than asking
+            # again for ever
+            if ! read -s -p "Enter encryption password: " pass1 \
+                || { echo; ! read -s -p "Confirm password: " pass2; }; then
+                echo
+                echo "Error: No password entered."
+                exit 2
+            fi
             echo
             if [ "$pass1" != "$pass2" ]; then
                 echo "Passwords do not match. Please try again."
+            elif [ -z "$pass1" ]; then
+                echo "The password cannot be empty. Please try again."
             elif [ -n "$(password_problem "$pass1" "$prompt_limited")" ]; then
                 password_problem "$pass1" "$prompt_limited"
             else
@@ -1916,6 +1933,13 @@ prompt_password() {
     if [ "$trace_was_on" = true ]; then
         set -x
     fi
+}
+
+# True when the encryption asked for takes a password, which is prompted for when none was
+# given: 7z, openssl, and gpg without --recipient
+needs_password_prompt() {
+    [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
+        || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }
 }
 
 # Print why password $1 cannot be used, or nothing when it can. The tools read it from a
@@ -2018,6 +2042,12 @@ if [ -n "$split_size" ] && [ -n "$manifest_format" ] \
     && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
     echo "Error: --manifest cannot be used with --split-size and --encrypt=$encrypt_method."
     exit 2
+fi
+
+# Encryption with no password given asks for one, which needs a terminal: refuse now,
+# before anything is written, rather than when the archive is about to be encrypted
+if ! have_password && [ ! -t 0 ] && needs_password_prompt; then
+    prompt_password
 fi
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
@@ -2631,8 +2661,7 @@ fi
 if [ -n "$split_size" ]; then
     # The parts are encrypted as they are written, by a command run in the background, so
     # the password is asked for first
-    if ! have_password && { [ "$encrypt_method" = 7z ] || [ "$encrypt_method" = openssl ] \
-        || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }; }; then
+    if ! have_password && needs_password_prompt; then
         prompt_password
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that

@@ -1435,6 +1435,47 @@ else
   rm -rf "$TMP/se" "$TMP/se-in.txt" "$TMP/se-rand.bin" "$TMP/se-other.pub"
 fi
 
+# Encryption with no password given and no terminal to ask on is refused before anything is
+# written (it once used the fixed password "test")
+while IFS='|' read -r tool written opts; do
+  if [ -n "$(missing_for "$tool")" ]; then
+    echo "ℹ️  Skipped no-terminal password test for $opts (not installed:$(missing_for "$tool"))"
+    continue
+  fi
+  rm -rf "$TMP/nopw" && mkdir -p "$TMP/nopw"
+  nopw_status=0
+  nopw_out=$($SCRIPT "$TMP/sample.txt" $opts -o "$TMP/nopw/$written" 2>&1 </dev/null) || nopw_status=$?
+  # Refused before any work: nothing is archived, then thrown away
+  if [ "$nopw_status" -ne 2 ] || ! echo "$nopw_out" | grep -qF -- "--encrypt needs a password, and there is no terminal" \
+    || echo "$nopw_out" | grep -q "Archiving files" || [ -n "$(ls -A "$TMP/nopw")" ] || ls -d "$TMP"/nopw/.fancy-tar.* >/dev/null 2>&1; then
+    echo "❌ No-terminal password test failed ($opts: status $nopw_status)"
+    echo "$nopw_out" | tail -2
+    FAILED=1
+  fi
+done <<'EOF'
+openssl|o.tar.gz|--encrypt=openssl
+gpg|o.tar.gz|--encrypt=gpg
+gpg|o.tar.gz|--encrypt
+7z|o.7z|--7z --encrypt
+gpg|o.zip|--zip --encrypt
+openssl|o.tar.gz|--encrypt=openssl --split-size=1K
+7z|o.7z|--7z --encrypt --split-size=1K
+EOF
+rm -rf "$TMP/nopw"
+# --password= or --key-file= with nothing after it is refused, as --password "" is (it once
+# wrote a zip or 7z with no password, and exited 0)
+for opts in "--zip --password=" "--7z --password=" "--encrypt=openssl --password=" "--zip --key-file=" "--7z --key-file="; do
+  rm -rf "$TMP/nopw" && mkdir -p "$TMP/nopw"
+  nopw_status=0
+  nopw_out=$($SCRIPT "$TMP/sample.txt" $opts -o "$TMP/nopw/o.out" 2>&1 </dev/null) || nopw_status=$?
+  if [ "$nopw_status" -ne 2 ] || ! echo "$nopw_out" | grep -qE -- "--password requires a value|--key-file requires a file path" \
+    || [ -n "$(ls -A "$TMP/nopw")" ]; then
+    echo "❌ Empty --password= or --key-file= test failed ($opts: status $nopw_status)"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/nopw"
+
 # With a terminal, p7zip reads the password from it instead of the pipe: run under a pty
 # (with a watchdog, since that used to hang) and check the archive takes the key file's password
 if ! command -v perl >/dev/null 2>&1 || ! command -v script >/dev/null 2>&1; then
@@ -1495,6 +1536,37 @@ else
     if [ "$(cat "$TMP/longpw.status" 2>/dev/null)" != 0 ] || ! opens_with "$gpg_check" longpw.zip.gpg "$long_pw" \
       || opens_with "$gpg_check" longpw.zip.gpg "${long_pw:0:128}"; then
       echo "❌ Long password typed for gpg test failed"
+      FAILED=1
+    fi
+  fi
+  # An empty password typed at the prompt is refused and asked for again; the archive then
+  # takes the password typed next
+  if command -v openssl >/dev/null 2>&1; then
+    run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" --encrypt=openssl -o "$TMP/emptypw.tar.gz") > $(printf '%q' "$TMP/emptypw.out") 2>&1; echo \$? > $(printf '%q' "$TMP/emptypw.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    { sleep 2; printf '\n'; sleep 1; printf '\n'; sleep 1; printf '%s\n' "$secret"; sleep 1; printf '%s\n' "$secret"; sleep 8; } \
+      | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    ossl_check='openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt'
+    if [ "$(cat "$TMP/emptypw.status" 2>/dev/null)" != 0 ] || ! grep -q "cannot be empty" "$TMP/emptypw.out" 2>/dev/null \
+      || ! opens_with "$ossl_check" emptypw.tar.gz "$secret" || opens_with "$ossl_check" emptypw.tar.gz ""; then
+      echo "❌ Empty password at the prompt test failed (status $(cat "$TMP/emptypw.status" 2>/dev/null))"
+      FAILED=1
+    fi
+    # End of input at the prompt stops the run (it once asked again for ever)
+    run="$(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" --encrypt=openssl -o "$TMP/eofpw.tar.gz") > $(printf '%q' "$TMP/eofpw.out") 2>&1; echo \$? > $(printf '%q' "$TMP/eofpw.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    { sleep 2; } | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    if [ "$(cat "$TMP/eofpw.status" 2>/dev/null)" != 2 ] || ! grep -q "No password entered" "$TMP/eofpw.out" 2>/dev/null \
+      || [ -e "$TMP/eofpw.tar.gz" ]; then
+      echo "❌ End of input at the password prompt test failed (status $(cat "$TMP/eofpw.status" 2>/dev/null))"
       FAILED=1
     fi
   fi
