@@ -65,10 +65,70 @@ if [ ! -f "$TMP/test2.tar.gz.sha256" ]; then
   FAILED=1
 fi
 
-# 4. Test --self-test
-if ! $SCRIPT --self-test; then
-  echo "❌ Self-test failed"
+# Run a command (after $1, the number of seconds it may take) with stdin a pipe that stays
+# open but is never written to (as some CI runners and editors give), so a wait for input
+# hangs rather than reading end-of-file. (macOS script will not take a FIFO as stdin.) The
+# command runs in its own process group, and the whole group is stopped if it takes longer,
+# so a hung child stops too and nothing is left holding the suite's output open. Exits with
+# the command's status, or 124 on timeout.
+with_watchdog() {
+  perl -e '
+    my $secs = shift;
+    pipe(my $r, my $w) or die "pipe: $!\n";
+    my $pid = fork() // die "fork: $!\n";
+    if (!$pid) {
+      setpgrp(0, 0);
+      close $w;
+      open(STDIN, "<&", $r) or die "stdin: $!\n";
+      close $r;
+      exec @ARGV or die "$ARGV[0]: $!\n";
+    }
+    close $r;
+    setpgrp($pid, $pid);
+    $SIG{ALRM} = sub {
+      print STDERR "Timed out after $secs seconds: @ARGV\n";
+      kill "TERM", -$pid; sleep 2; kill "KILL", -$pid;
+      exit 124;
+    };
+    alarm $secs;
+    waitpid($pid, 0);
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$@"
+}
+
+# 4. Test --self-test with stdin open but never written to, so that waiting for input in the
+#    self-test itself would hang, and then on a terminal, where a case that prompts would
+#    hang. The watchdog stops either after 300 seconds. Without perl there is no watchdog,
+#    so stdin is /dev/null instead and a wait for input is not caught, and the terminal run
+#    is skipped.
+self_test_status=0
+if command -v perl >/dev/null 2>&1; then
+  with_watchdog 300 $SCRIPT --self-test || self_test_status=$?
+else
+  echo "ℹ️  Running the self-test without a watchdog (needs perl), with stdin from /dev/null"
+  $SCRIPT --self-test </dev/null || self_test_status=$?
+fi
+if [ "$self_test_status" -ne 0 ]; then
+  echo "❌ Self-test failed (status $self_test_status)"
   FAILED=1
+fi
+if command -v perl >/dev/null 2>&1 && command -v script >/dev/null 2>&1; then
+  run="$(printf '%q ' "$PWD/$SCRIPT" --self-test) > $(printf '%q' "$TMP/selftest-tty.out") 2>&1; echo \$? > $(printf '%q' "$TMP/selftest-tty.status")"
+  if script --version 2>/dev/null | grep -q util-linux; then
+    pty=(script -qec "$run" /dev/null)
+  else
+    pty=(script -q /dev/null bash -c "$run")
+  fi
+  with_watchdog 300 "${pty[@]}" >/dev/null 2>&1 || true
+  if [ "$(cat "$TMP/selftest-tty.status" 2>/dev/null)" != 0 ] \
+    || ! grep -q 'Self-test summary: [0-9]* passed, 0 failed' "$TMP/selftest-tty.out" 2>/dev/null; then
+    echo "❌ Self-test on a terminal failed (status $(cat "$TMP/selftest-tty.status" 2>/dev/null))"
+    tail -5 "$TMP/selftest-tty.out" 2>/dev/null
+    FAILED=1
+  fi
+  rm -f "$TMP/selftest-tty.out" "$TMP/selftest-tty.status"
+else
+  echo "ℹ️  Skipped self-test on a terminal (needs perl and script)"
 fi
 
 # 5. Test writing to a device (/dev/null), with and without --force:
