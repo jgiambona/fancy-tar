@@ -30,7 +30,8 @@ show_help() {
   echo "  --verify              Verify the archive after creation"
   echo "  --split-size=<size>   Split the archive into smaller parts (e.g., 100M, 1G)"
   echo "  --zip                 Create a .zip archive (with optional password)"
-  echo "  --7z                  Create a .7z archive (with optional password)"
+  echo "  --7z                  Create a .7z archive (with optional password); the output"
+  echo "                        name must end in .7z (.7z is added to one without an extension)"
   echo "                       • Uses AES-256 encryption when password is provided"
   echo "                       • Encrypts both file contents and headers"
   echo "                       • Supports solid compression"
@@ -368,8 +369,8 @@ create_split_archive() {
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -v"$split_size" "$output" "${input_files[@]}"
-        if 7z a -sae -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive" 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"
+        if 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
     else
@@ -1174,7 +1175,7 @@ classify_output
 # zip adds .zip to a name without an extension, so do the same for zip and 7z, and check and
 # report the file really written (7z takes precedence when both are given; a stream target
 # keeps its name). Every "7z a" gets -sae, so 7z writes exactly the name checked here: its
-# own naming would also drop a trailing dot.
+# own naming would drop a trailing dot (a --zip name; --7z refuses one below).
 added_ext=""
 if [ "$use_7z" = true ]; then
     added_ext=".7z"
@@ -1204,6 +1205,15 @@ if [ "$output_is_stream" = true ]; then
         echo "       It cannot be used with: ${stream_conflicts[*]}"
         exit 2
     fi
+fi
+
+# --7z writes a 7z archive, so its name must say so: under another name (out.zip, out.tar)
+# the file would not open with the tools its name points to. A name without an extension
+# has had .7z added above. This is the test the split code, the part names and the printed
+# commands go by (a lowercase .7z), so they all agree with --7z.
+if [ "$use_7z" = true ] && [[ "$output" != *.7z ]]; then
+    echo "Error: --7z writes a 7z archive, so the output name must end in .7z: '$output'"
+    exit 2
 fi
 
 # Function to get next available filename
@@ -2497,13 +2507,13 @@ elif [ "$use_7z" = true ]; then
     debug_log "Launching 7z with parent PID: $$"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
         password_via_7z=true
     else
-        cmd_7z=(7z a -sae -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=(7z a -sae -t7z -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
