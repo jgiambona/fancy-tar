@@ -2572,9 +2572,11 @@ for bs_case in plain split; do
   rm -rf "$bs/out" "$bs"/b.tar* && mkdir -p "$bs/out"
   bs_status=0
   (cd "$bs" && "$script_path" in -n "${bs_opts[@]}" -o b.tar --manifest csvhash </dev/null >/dev/null 2>&1) || bs_status=$?
-  (cd "$bs" && cat b.tar $([ "$bs_case" = split ] && echo b.tar.[a-z][a-z]) 2>/dev/null | tar -xf - -C out) 2>/dev/null
-  bs_one=$(cat "$bs/out/in/a\\e.txt" 2>/dev/null)
-  bs_two=$(cat "$bs/out/in/a\\\\e.txt" 2>/dev/null)
+  # (|| true: under set -e a failed extraction or a missing file would end the suite
+  # rather than be reported below)
+  (cd "$bs" && cat b.tar $([ "$bs_case" = split ] && echo b.tar.[a-z][a-z]) 2>/dev/null | tar -xf - -C out) 2>/dev/null || true
+  bs_one=$(cat "$bs/out/in/a\\e.txt" 2>/dev/null || true)
+  bs_two=$(cat "$bs/out/in/a\\\\e.txt" 2>/dev/null || true)
   # Each content's hash is in the manifest once (bsdtar lists the names with their
   # backslashes escaped, GNU tar as they are, so the rows are not matched by name)
   bs_hash_one=$(printf one | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
