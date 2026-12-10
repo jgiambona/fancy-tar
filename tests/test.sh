@@ -267,6 +267,66 @@ if command -v zip >/dev/null 2>&1; then
     echo "$zip_out"
     FAILED=1
   fi
+  # --zip refuses a name that does not end in .zip the same way (also split, where the
+  # name picked 7z or tar volumes, and with a password)
+  echo old > "$TMP/zdotout"
+  while IFS='|' read -r name opts; do
+    ext_status=0
+    ext_out=$($SCRIPT "$TMP/sample.txt" --zip $opts -o "$TMP/$name" </dev/null 2>&1) || ext_status=$?
+    if [ "$ext_status" -ne 2 ] || [ -e "$TMP/$name" ] || [ -n "$(ls "$TMP/$name".* 2>/dev/null)" ] \
+      || [ -n "$(ls -d "$TMP"/.fancy-tar.* 2>/dev/null)" ] \
+      || ! echo "$ext_out" | grep -qF "Error: --zip writes a zip archive, so the output name must end in .zip: '$TMP/$name'"; then
+      echo "❌ --zip non-.zip name test failed ($name $opts: status $ext_status)"
+      echo "$ext_out" | tail -2
+      FAILED=1
+    fi
+  done <<'EOF'
+zdotout.|
+extz.tar|
+extz.7z|--split-size=100K
+extz.tar.gz|--split-size=100K
+extz.ZIP|
+extzp.7z|--password=pw
+EOF
+  if [ "$(cat "$TMP/zdotout")" != old ]; then
+    echo "❌ --zip output ending in a dot changed the file without the dot"
+    FAILED=1
+  fi
+  # --zip with a .zip name, or none, still writes a zip
+  rm -f "$TMP/zok.zip" "$TMP/zbare.zip"
+  zok_status=0
+  $SCRIPT "$TMP/sample.txt" --zip -o "$TMP/zok.zip" </dev/null >/dev/null 2>&1 || zok_status=$?
+  $SCRIPT "$TMP/sample.txt" --zip -o "$TMP/zbare" </dev/null >/dev/null 2>&1 || zok_status=$?
+  # With --7z too, --7z decides: a .7z name is written
+  if command -v 7z >/dev/null 2>&1; then
+    $SCRIPT "$TMP/sample.txt" --zip --7z -o "$TMP/zboth.7z" </dev/null >/dev/null 2>&1 || zok_status=$?
+    7z t "$TMP/zboth.7z" >/dev/null 2>&1 || zok_status=1
+  fi
+  # A name that is only .zip, renamed because it exists, keeps .zip (it became .zip_1)
+  (cd "$TMP" && rm -f .zip _1.zip && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" --zip -o .zip </dev/null >/dev/null 2>&1 \
+    && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" --zip --no-prompt -o .zip </dev/null >/dev/null 2>&1) || zok_status=$?
+  if [ "$zok_status" -ne 0 ] || ! unzip -tq "$TMP/zok.zip" >/dev/null 2>&1 || ! unzip -tq "$TMP/zbare.zip" >/dev/null 2>&1 \
+    || ! unzip -tq "$TMP/_1.zip" >/dev/null 2>&1 || [ -e "$TMP/.zip_1" ]; then
+    echo "❌ --zip .zip name test failed (status $zok_status)"
+    FAILED=1
+  fi
+  rm -f "$TMP/zok.zip" "$TMP/zbare.zip" "$TMP/zboth.7z" "$TMP/.zip" "$TMP/_1.zip" "$TMP/.zip_1"
+  # With --encrypt=gpg, --zip takes a name ending in .zip.gpg: the file gpg writes from the
+  # zip (--7z encrypts with 7z itself, so its name ends in .7z)
+  if command -v gpg >/dev/null 2>&1; then
+    rm -f "$TMP/g.zip.gpg"
+    gpg_status=0
+    $SCRIPT "$TMP/sample.txt" --zip --encrypt=gpg --password=pw -o "$TMP/g.zip.gpg" </dev/null >/dev/null 2>&1 || gpg_status=$?
+    # Renamed because it exists, it keeps .zip.gpg (it became g.zip_1.gpg)
+    $SCRIPT "$TMP/sample.txt" --zip --encrypt=gpg --password=pw --no-prompt -o "$TMP/g.zip.gpg" </dev/null >/dev/null 2>&1 \
+      || gpg_status=$?
+    if [ "$gpg_status" -ne 0 ] || [ ! -s "$TMP/g.zip.gpg" ] || [ -e "$TMP/g.zip.gpg.gpg" ] \
+      || [ ! -s "$TMP/g_1.zip.gpg" ] || [ -e "$TMP/g.zip_1.gpg" ]; then
+      echo "❌ --zip --encrypt=gpg .zip.gpg name test failed (status $gpg_status)"
+      FAILED=1
+    fi
+    rm -f "$TMP/g.zip.gpg" "$TMP/g.zip.gpg.sha256" "$TMP/g_1.zip.gpg" "$TMP/g_1.zip.gpg.sha256" "$TMP/g.zip_1.gpg"
+  fi
 else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
 fi
@@ -770,7 +830,6 @@ gnu-warn-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|pv|tar|-n|keep
 gnu-warn-plain|TAR_FLAVOUR=gnu TAR_EXIT=1|plain|tar.gz||keep
 gnu-warn-split|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar.gz||keep
 gnu-warn-split-raw|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar||keep
-gnu-warn-split-zip-option|TAR_FLAVOUR=gnu TAR_EXIT=1|split|tar|--zip|keep
 gnu-fatal-pv|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar.gz||fail|tar
 gnu-fatal-pv-raw|TAR_FLAVOUR=gnu TAR_EXIT=2|pv|tar|-n|fail|tar
 gnu-fatal-plain|TAR_FLAVOUR=gnu TAR_EXIT=2|plain|tar.gz||fail|tar
@@ -995,13 +1054,14 @@ while IFS='|' read -r case_name opts out; do
 done <<'EOF'
 uncompressed|-n|v-plain
 7z|--7z|v.7z
-zip-named-bak|--zip|v.bak
+zip|--zip|v.zip
 bzip2-named-gz|--use=bzip2|v.tar.gz
 zip-password|--zip --key-file KEYFILE|v.zip
 EOF
 rm -rf "$TMP/check" "$TMP/check-key.txt"
 # A zip or 7z manifest lists exactly the archived files, names with spaces whole, whatever
-# the output is named: the listing follows the format built, not the name
+# the output is named (a tar named .zip; --zip and --7z refuse another name): the listing
+# follows the format built, not the name
 mkdir -p "$TMP/man-in/sub"
 echo a > "$TMP/man-in/a.txt"
 echo b > "$TMP/man-in/sub/b c.txt"
@@ -1028,7 +1088,6 @@ done <<'EOF'
 tar|tar|-n|m.tar
 tar-gz-named-zip|tar||m.zip
 zip|zip|--zip|m.zip
-zip-named-tar|zip|--zip|m.tar
 zip-password|7z|--zip --key-file man-key|p.zip
 7z|7z|--7z|m.7z
 EOF
@@ -1039,7 +1098,7 @@ while IFS='|' read -r case_name opts expect; do
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"
   case_status=0
   out=check/h.out
-  case "$opts" in *--7z*) out=check/h.7z ;; esac
+  case "$opts" in *--7z*) out=check/h.7z ;; *--zip*) out=check/h.zip ;; esac
   (cd "$TMP" && "$script_path" man-in --manifest csvhash $opts -o "$out" </dev/null >/dev/null 2>&1) || case_status=$?
   hash=$(awk -F, '$1 == "man-in/a.txt" { print $NF }' "$TMP"/check/*.csv 2>/dev/null || true)
   if [ "$case_status" -ne 0 ] || ! printf '%s\n' "$hash" | grep -qxE "$expect"; then
@@ -1156,7 +1215,7 @@ while IFS='|' read -r case_name tool case_path opts message; do
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"
   case_status=0
   out=m.out
-  case "$opts" in *--7z*) out=m.7z ;; esac
+  case "$opts" in *--7z*) out=m.7z ;; *--zip*) out=m.zip ;; esac
   case_out=$(PATH="$case_path" $SCRIPT "$TMP/random.bin" $opts -o "$TMP/check/$out" 2>&1 </dev/null) || case_status=$?
   if [ "$case_status" -ne 2 ] || ! echo "$case_out" | grep -q "$message" \
     || echo "$case_out" | grep -qE 'Manifest written|Archive created successfully' || [ -n "$(ls -A "$TMP/check")" ]; then
@@ -1485,9 +1544,9 @@ while IFS='|' read -r opts message; do
     FAILED=1
   fi
 done <<EOF
---zip --key-file $TMP/key.txt|A split zip archive cannot be encrypted
---zip --encrypt=openssl --key-file $TMP/key.txt|A split zip archive cannot be encrypted
---zip --encrypt=gpg|A split zip archive cannot be encrypted
+--zip --key-file $TMP/key.txt -o $TMP/se/z.zip|A split zip archive cannot be encrypted
+--zip --encrypt=openssl --key-file $TMP/key.txt -o $TMP/se/z.zip|A split zip archive cannot be encrypted
+--zip --encrypt=gpg -o $TMP/se/z.zip|A split zip archive cannot be encrypted
 --encrypt=openssl --key-file $TMP/key.txt --manifest txt|--manifest cannot be used with --split-size and --encrypt=openssl
 --encrypt=openssl --key-file $TMP/key.txt -o $TMP/se/named.zip|A split zip archive cannot be encrypted
 --key-file $TMP/key.txt -o $TMP/se/named.zip|A split zip archive cannot be encrypted
@@ -1730,14 +1789,13 @@ if [ -z "$(missing_for zip)" ]; then
   printf '#!/bin/bash\nexec %q "$@" </dev/null\n' "$(command -v 7z)" > "$nopw_dir/7z"
   chmod +x "$nopw_dir/7z"
   # The last case has no extension, so it is written as name.7z: nothing may be left at either
-  # 7z's own naming would write "nopw-dot." as "nopw-dot", outside the check
-  for out in nopw.7z nopw.zip nopw-noext nopw-dot.; do
+  for out in nopw.7z nopw.zip nopw-noext; do
     opt=--7z
-    case "$out" in nopw.zip|nopw-dot.) opt=--zip ;; esac
+    case "$out" in nopw.zip) opt=--zip ;; esac
     nopw_status=0
     PATH="$nopw_dir:$PATH" $SCRIPT "$TMP/sample.txt" $opt --key-file "$TMP/key.txt" \
       -o "$TMP/$out" </dev/null >/dev/null 2>&1 || nopw_status=$?
-    if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ] || [ -e "$TMP/${out%.}" ]; then
+    if [ "$nopw_status" -ne 2 ] || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.7z" ]; then
       echo "❌ Password not received by 7z test failed ($out)"
       FAILED=1
     fi

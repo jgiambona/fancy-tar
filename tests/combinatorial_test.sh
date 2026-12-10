@@ -32,10 +32,21 @@ for archive in "${ARCHIVES[@]}"; do
       for hash in "${HASHES[@]}"; do
         for tree in "${TREES[@]}"; do
           for force in "${FORCES[@]}"; do
+            # A split zip cannot be encrypted (refused by design), and zip -s splits at 64K or
+            # more
+            if [ "$archive" = --zip ] && [ -n "$split" ]; then
+              [ -n "$encrypt" ] && continue
+              split="--split-size=64K"
+            fi
             # Build output/log file names
             outbase="combo_${count}"
             logfile="$LOGDIR/${outbase}.log"
-            outfile="$LOGDIR/${outbase}.out"
+            # --zip and --7z need a name with their extension
+            case "$archive" in
+              --zip) outfile="$LOGDIR/${outbase}.zip" ;;
+              --7z) outfile="$LOGDIR/${outbase}.7z" ;;
+              *) outfile="$LOGDIR/${outbase}.out" ;;
+            esac
             # Build command
             cmd="../scripts/fancy_tar_progress.sh $archive $encrypt $split $hash $tree $force $TMPDIR/file1.txt $TMPDIR/file2.txt $TMPDIR/dir1 -o $outfile"
             echo "[$(date)] Running: $cmd" | tee "$logfile"
