@@ -770,13 +770,21 @@ fi
 #      --split-size takes the split path.
 shim_tar_dir="$PWD/$TMP/shims-tar"
 mkdir -p "$shim_tar_dir/bin" "$shim_tar_dir/pv"
+# Options only GNU tar takes (--no-unquote) are dropped when the real tar is not GNU tar
+real_tar_gnu=false
+tar --version 2>/dev/null | grep -q 'GNU tar' && real_tar_gnu=true
 cat > "$shim_tar_dir/bin/tar" <<EOF
 #!/bin/bash
 if [ "\$1" = --version ]; then
   [ "\$TAR_FLAVOUR" = gnu ] && echo "tar (GNU tar) 1.35" || echo "bsdtar 3.7.2"
   exit 0
 fi
-$(printf '%q' "$(command -v tar)") "\$@" || exit
+args=( )
+for a in "\$@"; do
+  [ "\$a" = --no-unquote ] && [ "$real_tar_gnu" != true ] && continue
+  args+=("\$a")
+done
+$(printf '%q' "$(command -v tar)") "\${args[@]}" || exit
 exit "\${TAR_EXIT:-0}"
 EOF
 # The script uses pigz for .gz when it is installed. A failing tool reads its input first,
@@ -2566,9 +2574,12 @@ for bs_case in plain split; do
   (cd "$bs" && cat b.tar $([ "$bs_case" = split ] && echo b.tar.[a-z][a-z]) 2>/dev/null | tar -xf - -C out) 2>/dev/null
   bs_one=$(cat "$bs/out/in/a\\e.txt" 2>/dev/null)
   bs_two=$(cat "$bs/out/in/a\\\\e.txt" 2>/dev/null)
-  bs_hash=$(printf two | shasum -a 256 2>/dev/null | awk '{print $1}')
-  if [ "$bs_status" -ne 0 ] || [ "$bs_one" != one ] || [ "$bs_two" != two ] \
-    || ! grep -qF "$bs_hash" "$bs/b.tar.csv"; then
+  # Each content's hash is in the manifest once (bsdtar lists the names with their
+  # backslashes escaped, GNU tar as they are, so the rows are not matched by name)
+  bs_hash_one=$(printf one | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
+  bs_hash_two=$(printf two | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')
+  if [ "$bs_status" -ne 0 ] || [ "$bs_one" != one ] || [ "$bs_two" != two ] || [ -z "$bs_hash_one" ] \
+    || [ "$(grep -cF "$bs_hash_one" "$bs/b.tar.csv")" != 1 ] || [ "$(grep -cF "$bs_hash_two" "$bs/b.tar.csv")" != 1 ]; then
     echo "❌ Backslash name test failed ($bs_case: status $bs_status, contents '$bs_one' '$bs_two')"
     FAILED=1
   fi

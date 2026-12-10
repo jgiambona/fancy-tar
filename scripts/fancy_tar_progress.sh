@@ -2075,10 +2075,6 @@ create_archive() {
         tar_args+=("$file")
     done
     
-    if [ -n "$DEBUG" ]; then
-        echo "Debug: Final tar command: tar ${tar_args[*]}"
-    fi
-    
     # Check for pv availability
     have_pv=false
     if command -v pv >/dev/null 2>&1; then
