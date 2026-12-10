@@ -2527,6 +2527,26 @@ for ff_opts in "" "--exclude nothing-matches"; do
   fi
   rm -f "$ff/tree.tar"
 done
+# A list with CRLF line ends and no newline after its last line, a [12] pattern, and a
+# directory (skipped, with a warning); --exclude=-n excludes the file named -n
+echo c1 > "$ff/f1.c"
+echo c2 > "$ff/f2.c"
+printf 'f[12].c\r\ntree\r\nlist dir/a.txt' > "$ff/crlf.txt"
+ff_status=0
+ff_out=$(cd "$ff" && "$script_path" --files-from crlf.txt -o crlf.tar 2>&1 </dev/null) || ff_status=$?
+ff_list=$(tar -tf "$ff/crlf.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' '|')
+if [ "$ff_status" -ne 0 ] || [ "$ff_list" != "f1.c|f2.c|list dir/a.txt|" ] \
+  || ! echo "$ff_out" | grep -qF "Skipped 'tree' from --files-from: not a file"; then
+  echo "❌ --files-from CRLF list test failed (status $ff_status, archived: $ff_list)"
+  FAILED=1
+fi
+ff_status=0
+(cd "$ff/tree" && "$script_path" . --exclude=-n -o ../ex.tar </dev/null >/dev/null 2>&1) || ff_status=$?
+ff_list=$(tar -tf "$ff/ex.tar" 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '|')
+if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |k.txt|" ]; then
+  echo "❌ --exclude=-n test failed (status $ff_status, archived: $ff_list)"
+  FAILED=1
+fi
 rm -rf "$ff"
 
 # Final cleanup

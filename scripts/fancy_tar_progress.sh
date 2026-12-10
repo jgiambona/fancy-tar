@@ -1894,30 +1894,53 @@ filter_files() {
             return 1
         fi
         
+        # Inputs given as well are not archived: say so rather than drop them unseen
+        if [ ${#input_files[@]} -gt 0 ]; then
+            echo "⚠️  --files-from gives the files to archive; the input arguments are ignored: ${input_files[*]}"
+        fi
         # Create a new list from the files-from file
         : > "$all_files_list"
-        while IFS= read -r line; do
+        local files_from_ifs file_matched
+        # The last line counts even without a newline after it
+        while IFS= read -r line || [ -n "$line" ]; do
+            # A list saved with CRLF line ends
+            line=${line%$'\r'}
             # Skip blank lines and comments
             [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
-            
+
             # Expand glob patterns if any
-            if [[ "$line" == *"*"* || "$line" == *"?"* ]]; then
+            if [[ "$line" == *"*"* || "$line" == *"?"* || "$line" == *"["* ]]; then
                 # The line is one pattern: with IFS empty it is expanded as a path, not
                 # split at spaces first (input dir/*.txt is not "input" and "dir/*.txt")
                 files_from_ifs=$IFS
                 IFS=
+                file_matched=false
                 for file in $line; do
+                    # The list is one name per line: a name holding a newline would be
+                    # read back as two other names
+                    if [[ "$file" == *$'\n'* ]]; then
+                        IFS=$files_from_ifs
+                        echo "Error: --files-from matched a name with a newline in it, which cannot be archived: $line"
+                        rm -rf "$temp_dir"
+                        return 1
+                    fi
                     if [ -f "$file" ]; then
                         # Use the original file path as provided
                         printf '%s\n' "$file" >> "$all_files_list"
+                        file_matched=true
                     fi
                 done
                 IFS=$files_from_ifs
+                if [ "$file_matched" != true ]; then
+                    echo "⚠️  Skipped '$line' from --files-from: it matches no file (directories are not walked)"
+                fi
             else
                 # Direct file path
                 if [ -f "$line" ]; then
                     # Use the original file path as provided
                     printf '%s\n' "$line" >> "$all_files_list"
+                else
+                    echo "⚠️  Skipped '$line' from --files-from: not a file (directories are not walked)"
                 fi
             fi
         done < "$files_from"
@@ -1929,7 +1952,7 @@ filter_files() {
         : > "$exclude_list"
         
         for pattern in "${exclude_patterns[@]}"; do
-            echo "$pattern" >> "$exclude_list"
+            printf '%s\n' "$pattern" >> "$exclude_list"
         done
         
         # Filter out excluded files
@@ -1959,7 +1982,7 @@ filter_files() {
         : > "$include_list"
         
         for pattern in "${include_patterns[@]}"; do
-            echo "$pattern" >> "$include_list"
+            printf '%s\n' "$pattern" >> "$include_list"
         done
         
         # Filter to only included files

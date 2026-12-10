@@ -236,7 +236,7 @@ ftar [options] <files/directories>
 - `--manifest <format>`  Generate a manifest file listing the contents of the archive. Formats: tree (tree view), text (flat list), csv (detailed CSV), csvhash (CSV with SHA256 hash per file)
 - `--exclude <pattern>`      Exclude files matching the given pattern (can be used multiple times)
 - `--include <pattern>`      Include only files matching the given pattern (can be used multiple times)
-- `--files-from <file>`      Read list of files to include from a file (one per line; supports glob patterns)
+- `--files-from <file>`      Read list of files to include from a file (one per line; supports glob patterns; directories are skipped, not walked; replaces any input arguments)
 - `--verbose`                Show each file being processed with file count display [001/234]
 
 While it runs, fancy-tar builds the archive and every file it writes beside it (`.sha256`, manifest, split parts and their lists, `.gpg`) in a hidden `.fancy-tar.XXXXXX` directory next to the output, then moves them into place together: if any of them cannot be put in place, none is, and with `--force` the old files are kept. An existing file at any of those names counts as a conflict (rename, prompt or `--force`, as for the archive), and nothing is ever written through a symlink at one of them.
