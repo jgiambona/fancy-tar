@@ -313,20 +313,21 @@ parts_total() {
         END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "$1" 2>/dev/null
 }
 
-# As wait_untied, for the background create_split_archive: the command's process group is
-# written to $split_untied_file, which cleanup_progress reads, since the main shell cannot
-# see a subshell's detached_pid
+# As wait_untied, for the background create_split_archive, whose detached_pid the main shell
+# cannot see. The command, once in its own session, creates $split_untied_file holding its
+# process group before it starts, and cleanup_progress stops that group. Each side creates
+# the file only if it is absent (noclobber), so a command that would start after cleanup
+# finds it taken and does not start.
 split_untied() {
     if [ ${#no_terminal[@]} -eq 0 ]; then
         "$@"
         return
     fi
-    "${no_terminal[@]}" "$@" <&0 &
-    local pid=$!
-    echo "$pid" > "$split_untied_file"
-    wait "$pid"
+    "${no_terminal[@]}" /bin/sh -c 'set -C; echo "$$" > "$1" || exit 130; shift; exec "$@"' \
+        sh "$split_untied_file" "$@" <&0 &
+    wait $!
     local status=$?
-    : > "$split_untied_file"
+    rm -f "$split_untied_file"
     return $status
 }
 
@@ -2555,11 +2556,16 @@ cleanup_progress() {
     if [ -n "$detached_pid" ]; then
         kill -TERM -"$detached_pid" 2>/dev/null
     fi
-    if [ -n "$split_untied_file" ]; then
-        if [ -s "$split_untied_file" ]; then
-            kill -TERM -"$(cat "$split_untied_file")" 2>/dev/null
-        fi
-        rm -f "$split_untied_file"
+    # Claim the file ("x"), or stop the group recorded in it (see split_untied). A command
+    # that has just created it may not have written its number yet: wait for it briefly.
+    if [ -n "$split_untied_file" ] && ! (set -C; echo x > "$split_untied_file") 2>/dev/null; then
+        local untied="" tries=0
+        while [ -z "$untied" ] && [ $tries -lt 20 ]; do
+            untied=$(cat "$split_untied_file" 2>/dev/null)
+            [ -z "$untied" ] && sleep 0.1
+            tries=$((tries + 1))
+        done
+        [ -n "$untied" ] && [ "$untied" != x ] && kill -TERM -"$untied" 2>/dev/null
     fi
     rm -f "$progress_file"
 }
@@ -2567,6 +2573,9 @@ cleanup_progress() {
 # interrupted publish put in place
 cleanup_on_exit() {
     cleanup_progress
+    if [ -n "$split_untied_dir" ]; then
+        rm -rf "$split_untied_dir"
+    fi
     if [ "$publishing" = true ]; then
         unpublish
         # Interrupted: the staged files go too, unless a replaced file could not be put back
@@ -2641,7 +2650,8 @@ if [ -n "$split_size" ]; then
         fi
     fi
     split_output_file=$(mktemp)
-    split_untied_file=$(mktemp)
+    split_untied_dir=$(mktemp -d)
+    split_untied_file="$split_untied_dir/pid"
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
     archive_pid=$!
     wait $archive_pid

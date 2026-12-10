@@ -1345,6 +1345,43 @@ done <<EOF
 --encrypt=openssl --key-file $TMP/key.txt -o $TMP/se/named.7z|A split 7z archive is encrypted by 7z, not --encrypt=openssl
 EOF
 rm -rf "$TMP/se"
+# A failing gpg or openssl fails the run (its status is not lost in the pipeline), and a
+# split 7z that 7z wrote without the password (as p7zip does when it reads the terminal
+# instead of the pipe) is refused by the check of its first volume
+mkdir -p "$TMP/se-bin" "$TMP/se"
+printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' > "$TMP/se-bin/openssl"
+chmod +x "$TMP/se-bin/openssl"
+fs=0
+fo=$(PATH="$PWD/$TMP/se-bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$TMP/key.txt" \
+  --split-size=40K -o "$TMP/se/f.tar" 2>&1 </dev/null) || fs=$?
+if [ "$fs" -eq 0 ] || ! echo "$fo" | grep -q 'openssl exited with status 1' || [ -n "$(ls -A "$TMP/se")" ]; then
+  echo "❌ Failing split encryption test failed (status $fs)"
+  echo "$fo" | tail -3
+  FAILED=1
+fi
+if [ -z "$(missing_for 7z)" ]; then
+  real7z=$(command -v 7z)
+  cat > "$TMP/se-bin/7z" <<SH
+#!/bin/bash
+args=( )
+for a in "\$@"; do
+  [ "\$a" = -p ] && [ "\$1" = a ] || args+=("\$a")
+done
+exec "$real7z" "\${args[@]}"
+SH
+  chmod +x "$TMP/se-bin/7z"
+  head -c 100000 /dev/urandom > "$TMP/se-rand.bin"
+  ps=0
+  po=$(PATH="$PWD/$TMP/se-bin:$PATH" $SCRIPT "$TMP/se-rand.bin" --7z --split-size=40K --key-file "$TMP/key.txt" \
+    -o "$TMP/se/p.7z" 2>&1 </dev/null) || ps=$?
+  if [ "$ps" -eq 0 ] || ! echo "$po" | grep -q 'is not protected by it' || [ -n "$(ls -A "$TMP/se")" ]; then
+    echo "❌ Unprotected split 7z test failed (status $ps)"
+    echo "$po" | tail -3
+    FAILED=1
+  fi
+fi
+rm -rf "$TMP/se" "$TMP/se-bin" "$TMP/se-rand.bin"
+
 # A split tar for --recipient: every part is encrypted to the key, and the joined parts
 # decrypt with it. A key that is not trusted is refused before anything is written (gpg in
 # batch mode cannot ask whether to use it).
