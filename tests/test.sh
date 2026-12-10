@@ -1209,7 +1209,7 @@ echo a > "$TMP/man-src/a.txt"
 tar -cf "$TMP/man.tar" -C "$TMP" man-src
 unread_out=$(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
   shown() { echo "$1"; }
-  tar() { case "$1" in -xO*) return 2 ;; esac; command tar "$@"; }
+  tar() { if [[ "$1" == -xO* ]]; then return 2; fi; command tar "$@"; }
   write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.csv" 2>&1 || true)
 if ! grep -q 'man-src/a.txt,.*,N/A (unreadable)$' "$TMP/man-out.csv" 2>/dev/null || ! echo "$unread_out" | grep -q 'could not be read back'; then
   echo "❌ csvhash unreadable file test failed"
@@ -1289,6 +1289,23 @@ done <<'EOF'
 7z|--7z|s.7z|7z l -slt s.7z | sed -n 's/^Path = //p' | grep -v '^s\.7z$'
 tar||s.tar|tar -tf s.tar
 EOF
+# Absolute paths outside the working directory with the same base name: 7z keeps their
+# directories (-spf2) instead of storing two bare same.txt, which fails the run
+if command -v 7z >/dev/null 2>&1; then
+  for abs_opts in "--7z" "--7z --split-size=1K"; do
+    rm -f "$TMP/check"/abs.7z*
+    abs_status=0
+    (cd "$TMP/check" && "$script_path" "$PWD/../sym-real/a" "$PWD/../sym-real/b" $abs_opts -o abs.7z </dev/null >/dev/null 2>&1) \
+      || abs_status=$?
+    abs_read="$TMP/check/abs.7z"
+    [ -e "$abs_read" ] || abs_read="$TMP/check/abs.7z.001"
+    abs_listed=$(7z l -slt "$abs_read" 2>/dev/null | sed -n 's/^Path = //p' | grep -E '/(a|b)/same\.txt$' | sed 's|.*/\([ab]/same\.txt\)$|\1|' | sort | tr '\n' '|')
+    if [ "$abs_status" -ne 0 ] || [ "$abs_listed" != 'a/same.txt|b/same.txt|' ]; then
+      echo "❌ 7z absolute path test failed ($abs_opts: status $abs_status, listed '$abs_listed')"
+      FAILED=1
+    fi
+  done
+fi
 rm -rf "$TMP/check" "$TMP/sym-real" "$TMP/sym-link"
 # write_parts_list fails when the list cannot be written (here, its name is a directory)
 eval "$(sed -n '/^write_parts_list() {/,/^}/p; /^file_size() {/,/^}/p' "$SCRIPT")"
