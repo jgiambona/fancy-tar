@@ -38,7 +38,7 @@
 - 🧠 Tree-style file preview with `--tree`
 - 📂 Optional recursion control
 - 🔍 SHA256 checksum generation (`--hash`)
-- ✅ Self-testing with interactive password prompts (`--self-test`)
+- ✅ Self-testing (`--self-test`), which never waits for input
 - 🔄 Desktop notifications and folder opening
 - 🧹 Automatic cleanup of temporary files
 - 📑 **Split archive support:** Prints a summary of all split parts, checks for missing/empty parts, provides reassembly instructions, and handles errors and user prompts for existing parts.

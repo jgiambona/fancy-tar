@@ -561,11 +561,13 @@ if [[ "$1" == "--self-test" && -z "$FANCY_TAR_SELFTEST" ]]; then
     out="$tmpdir/out$TESTS"
     echo "[Test $((++TESTS))] $desc"
 
-    # No case reads stdin, so the self-test never waits for input, whatever stdin is
-    "$SCRIPT_PATH" "$@" -o "$out" </dev/null
+    # stdin is never a terminal here, so a case never prompts (an encryption case with no
+    # password takes the non-interactive default) and the self-test never waits for input
+    local status=0
+    "$SCRIPT_PATH" "$@" -o "$out" </dev/null || status=$?
 
-    # Check for output file with various possible extensions
-    if ls "$out"* 1> /dev/null 2>&1; then
+    # The run succeeded and wrote its output (with whatever extension it adds)
+    if [ "$status" -eq 0 ] && ls "$out"* 1> /dev/null 2>&1; then
       echo "   ✅ Passed"
     else
       echo "   ❌ Failed"

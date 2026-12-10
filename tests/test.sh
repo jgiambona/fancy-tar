@@ -65,20 +65,36 @@ if [ ! -f "$TMP/test2.tar.gz.sha256" ]; then
   FAILED=1
 fi
 
-# 4. Test --self-test, with stdin open but never written to (as some CI runners and editors
-#    give), so that a case waiting for input would hang: a watchdog stops it
+# 4. Test --self-test with stdin open but never written to (as some CI runners and editors
+#    give), so that waiting for input in the self-test itself would hang. A watchdog runs it
+#    in its own process group and stops the whole group after 300 seconds, so a hung case
+#    and the tool it waits on stop too. Without perl there is no watchdog, so stdin is
+#    /dev/null instead and a wait for input is not caught.
 mkfifo "$TMP/stdin-fifo"
-exec 9<>"$TMP/stdin-fifo"
 if command -v perl >/dev/null 2>&1; then
-  self_test=(perl -e 'alarm 300; exec @ARGV' $SCRIPT --self-test)
+  self_test_status=0
+  perl -e '
+    my $pid = fork() // die "fork: $!\n";
+    if (!$pid) { setpgrp(0, 0); exec @ARGV or die "$ARGV[0]: $!\n" }
+    setpgrp($pid, $pid);
+    $SIG{ALRM} = sub {
+      print STDERR "Self-test timed out after 300 seconds\n";
+      kill "TERM", -$pid; sleep 2; kill "KILL", -$pid;
+      exit 124;
+    };
+    alarm 300;
+    waitpid($pid, 0);
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' $SCRIPT --self-test <>"$TMP/stdin-fifo" || self_test_status=$?
 else
-  self_test=($SCRIPT --self-test)
+  echo "ℹ️  Running the self-test without a watchdog (needs perl), with stdin from /dev/null"
+  self_test_status=0
+  $SCRIPT --self-test </dev/null || self_test_status=$?
 fi
-if ! "${self_test[@]}" <&9; then
-  echo "❌ Self-test failed"
+if [ "$self_test_status" -ne 0 ]; then
+  echo "❌ Self-test failed (status $self_test_status)"
   FAILED=1
 fi
-exec 9>&-
 
 # 5. Test writing to a device (/dev/null), with and without --force:
 #    no overwrite or rename handling, no size errors
