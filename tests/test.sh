@@ -321,6 +321,7 @@ if command -v 7z >/dev/null 2>&1; then
     ext_status=0
     ext_out=$($SCRIPT "$TMP/sample.txt" --7z $opts -o "$TMP/$name" </dev/null 2>&1) || ext_status=$?
     if [ "$ext_status" -ne 2 ] || [ -e "$TMP/$name" ] || [ -n "$(ls "$TMP/$name".* 2>/dev/null)" ] \
+      || [ -n "$(ls -d "$TMP"/.fancy-tar.* 2>/dev/null)" ] \
       || ! echo "$ext_out" | grep -qF "Error: --7z writes a 7z archive, so the output name must end in .7z: '$TMP/$name'"; then
       echo "❌ --7z non-.7z name test failed ($name $opts: status $ext_status)"
       echo "$ext_out" | tail -2
@@ -333,11 +334,20 @@ ext7.tar|
 ext7.7Z|
 ext7z.zip|--zip --password=pw
 ext7s.zip|--split-size=100K
+ext7slash.7z/|
 EOF
   if [ "$(cat "$TMP/dotout")" != old ]; then
     echo "❌ --7z output ending in a dot changed the file without the dot"
     FAILED=1
   fi
+  # A name that is only .7z ends in .7z, so it is written
+  bare_status=0
+  (cd "$TMP" && "$OLDPWD/$SCRIPT" "$OLDPWD/$TMP/sample.txt" --7z -o .7z </dev/null >/dev/null 2>&1) || bare_status=$?
+  if [ "$bare_status" -ne 0 ] || ! 7z t "$TMP/.7z" >/dev/null 2>&1; then
+    echo "❌ --7z bare .7z name test failed (status $bare_status)"
+    FAILED=1
+  fi
+  rm -f "$TMP/.7z"
   # What --7z writes is 7z, and with a password its files are encrypted with AES
   rm -f "$TMP/aes.7z"
   aes_status=0
@@ -984,7 +994,7 @@ while IFS='|' read -r case_name opts out; do
   fi
 done <<'EOF'
 uncompressed|-n|v-plain
-7z-named-bak|--7z|v.bak
+7z|--7z|v.7z
 zip-named-bak|--zip|v.bak
 bzip2-named-gz|--use=bzip2|v.tar.gz
 zip-password|--zip --key-file KEYFILE|v.zip
@@ -1017,7 +1027,6 @@ zip|zip|--zip|m.zip
 zip-named-tar|zip|--zip|m.tar
 zip-password|7z|--zip --key-file man-key|p.zip
 7z|7z|--7z|m.7z
-7z-named-bak|7z|--7z|m.bak
 EOF
 # csvhash gives a password zip's or 7z's files no hash (they cannot be read without it),
 # and a zip's files their SHA256 (a.txt holds "a" and a newline)
@@ -1025,7 +1034,9 @@ while IFS='|' read -r case_name opts expect; do
   command -v 7z >/dev/null 2>&1 || continue
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"
   case_status=0
-  (cd "$TMP" && "$script_path" man-in --manifest csvhash $opts -o check/h.out </dev/null >/dev/null 2>&1) || case_status=$?
+  out=check/h.out
+  case "$opts" in *--7z*) out=check/h.7z ;; esac
+  (cd "$TMP" && "$script_path" man-in --manifest csvhash $opts -o "$out" </dev/null >/dev/null 2>&1) || case_status=$?
   hash=$(awk -F, '$1 == "man-in/a.txt" { print $NF }' "$TMP"/check/*.csv 2>/dev/null || true)
   if [ "$case_status" -ne 0 ] || ! printf '%s\n' "$hash" | grep -qxE "$expect"; then
     echo "❌ csvhash test failed ($case_name: status $case_status, hash '$hash')"
@@ -1110,7 +1121,9 @@ while IFS='|' read -r case_name tool case_path opts message; do
   command -v "$tool" >/dev/null 2>&1 || continue
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"
   case_status=0
-  case_out=$(PATH="$case_path" $SCRIPT "$TMP/random.bin" $opts -o "$TMP/check/m.out" 2>&1 </dev/null) || case_status=$?
+  out=m.out
+  case "$opts" in *--7z*) out=m.7z ;; esac
+  case_out=$(PATH="$case_path" $SCRIPT "$TMP/random.bin" $opts -o "$TMP/check/$out" 2>&1 </dev/null) || case_status=$?
   if [ "$case_status" -ne 2 ] || ! echo "$case_out" | grep -q "$message" \
     || echo "$case_out" | grep -qE 'Manifest written|Archive created successfully' || [ -n "$(ls -A "$TMP/check")" ]; then
     echo "❌ Listing failure test failed ($case_name: status $case_status)"
@@ -1471,8 +1484,10 @@ fi
 long=$(printf 'x%.0s' $(seq 1 129))
 while IFS='|' read -r opts pw expected; do
   bad_status=0
-  bad_out=$($SCRIPT "$TMP/sample.txt" $opts --password "$(printf "$pw")" -o "$TMP/bad.out" 2>&1 </dev/null) || bad_status=$?
-  if [ "$bad_status" -ne 2 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/bad.out" ]; then
+  out=bad.out
+  case "$opts" in *--7z*) out=bad.7z ;; esac
+  bad_out=$($SCRIPT "$TMP/sample.txt" $opts --password "$(printf "$pw")" -o "$TMP/$out" 2>&1 </dev/null) || bad_status=$?
+  if [ "$bad_status" -ne 2 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/$out" ]; then
     echo "❌ Refused password test failed ($opts, $expected)"
     echo "$bad_out"
     FAILED=1

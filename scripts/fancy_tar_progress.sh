@@ -30,7 +30,8 @@ show_help() {
   echo "  --verify              Verify the archive after creation"
   echo "  --split-size=<size>   Split the archive into smaller parts (e.g., 100M, 1G)"
   echo "  --zip                 Create a .zip archive (with optional password)"
-  echo "  --7z                  Create a .7z archive (with optional password)"
+  echo "  --7z                  Create a .7z archive (with optional password); the output"
+  echo "                        name must end in .7z (.7z is added to one without an extension)"
   echo "                       • Uses AES-256 encryption when password is provided"
   echo "                       • Encrypts both file contents and headers"
   echo "                       • Supports solid compression"
@@ -1174,7 +1175,7 @@ classify_output
 # zip adds .zip to a name without an extension, so do the same for zip and 7z, and check and
 # report the file really written (7z takes precedence when both are given; a stream target
 # keeps its name). Every "7z a" gets -sae, so 7z writes exactly the name checked here: its
-# own naming would also drop a trailing dot.
+# own naming would drop a trailing dot (a --zip name; --7z refuses one below).
 added_ext=""
 if [ "$use_7z" = true ]; then
     added_ext=".7z"
@@ -1208,9 +1209,9 @@ fi
 
 # --7z writes a 7z archive, so its name must say so: under another name (out.zip, out.tar)
 # the file would not open with the tools its name points to. A name without an extension
-# has had .7z added above. The split code, the part names and the printed commands all go by
-# a lowercase .7z.
-if [ "$use_7z" = true ] && [[ "$(basename "$output")" != ?*.7z ]]; then
+# has had .7z added above. This is the test the split code, the part names and the printed
+# commands go by (a lowercase .7z), so they all agree with --7z.
+if [ "$use_7z" = true ] && [[ "$output" != *.7z ]]; then
     echo "Error: --7z writes a 7z archive, so the output name must end in .7z: '$output'"
     exit 2
 fi
