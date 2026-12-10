@@ -1328,7 +1328,7 @@ rm -rf "$TMP/se" "$TMP/split-enc.bin" "$TMP/split-enc.txt"
 while IFS='|' read -r opts message; do
   rm -rf "$TMP/se" && mkdir -p "$TMP/se"
   se_status=0
-  se_out=$($SCRIPT "$TMP/sample.txt" $opts --split-size=40K -o "$TMP/se/r.out" 2>&1 </dev/null) || se_status=$?
+  se_out=$($SCRIPT "$TMP/sample.txt" --split-size=40K -o "$TMP/se/r.out" $opts 2>&1 </dev/null) || se_status=$?
   if [ "$se_status" -ne 2 ] || ! echo "$se_out" | grep -qF -- "$message" || [ -n "$(ls -A "$TMP/se")" ]; then
     echo "❌ Refused split encryption test failed ($opts: status $se_status)"
     echo "$se_out" | tail -2
@@ -1339,8 +1339,64 @@ done <<EOF
 --zip --encrypt=openssl --key-file $TMP/key.txt|A split zip archive cannot be encrypted
 --zip --encrypt=gpg|A split zip archive cannot be encrypted
 --encrypt=openssl --key-file $TMP/key.txt --manifest txt|--manifest cannot be used with --split-size and --encrypt=openssl
+--encrypt=openssl --key-file $TMP/key.txt -o $TMP/se/named.zip|A split zip archive cannot be encrypted
+--key-file $TMP/key.txt -o $TMP/se/named.zip|A split zip archive cannot be encrypted
+--encrypt=gpg --recipient nobody@example.invalid -o $TMP/se/named.7z|A split 7z archive is encrypted by 7z, not --encrypt=gpg
+--encrypt=openssl --key-file $TMP/key.txt -o $TMP/se/named.7z|A split 7z archive is encrypted by 7z, not --encrypt=openssl
 EOF
 rm -rf "$TMP/se"
+# A split tar for --recipient: every part is encrypted to the key, and the joined parts
+# decrypt with it. A key that is not trusted is refused before anything is written (gpg in
+# batch mode cannot ask whether to use it).
+if ! command -v gpg >/dev/null 2>&1; then
+  echo "ℹ️  Skipped split gpg recipient test (not installed: gpg)"
+else
+  gnupg_own=$(mktemp -d)
+  gnupg_other=$(mktemp -d)
+  rm -rf "$TMP/se" && mkdir -p "$TMP/se"
+  rc_status=0
+  for home in "$gnupg_own" "$gnupg_other"; do
+    GNUPGHOME="$home" gpg --batch --passphrase '' --quick-gen-key "fancy-tar test <$(basename "$home")@example.invalid>" \
+      future-default default never >/dev/null 2>&1 || rc_status=1
+  done
+  GNUPGHOME="$gnupg_other" gpg --batch --export > "$TMP/se-other.pub" 2>/dev/null || rc_status=1
+  GNUPGHOME="$gnupg_own" gpg --batch --import "$TMP/se-other.pub" >/dev/null 2>&1 || rc_status=1
+  own_id="$(basename "$gnupg_own")@example.invalid"
+  other_id="$(basename "$gnupg_other")@example.invalid"
+  if [ "$rc_status" -ne 0 ]; then
+    echo "❌ Split gpg recipient test failed (could not make test keys)"
+    FAILED=1
+  else
+    # gpg compresses: random data makes several parts, and the text follows it
+    head -c 30000 /dev/urandom > "$TMP/se-rand.bin"
+    for i in $(seq 1 3000); do echo "plain-marker-$i"; done > "$TMP/se-in.txt"
+    rc_out=$(GNUPGHOME="$gnupg_own" $SCRIPT "$TMP/se-rand.bin" "$TMP/se-in.txt" --encrypt=gpg --recipient "$own_id" \
+      --split-size=10K -o "$TMP/se/r.tar" 2>&1 </dev/null) || rc_status=$?
+    rc_plain=$(cd "$TMP/se" && LC_ALL=C grep -la 'plain-marker' -- * 2>/dev/null | grep -v '\.parts\.txt$' || true)
+    (cd "$TMP/se" && LC_ALL=C cat r.tar r.tar.[a-z][a-z] > joined) 2>/dev/null
+    if [ "$rc_status" -ne 0 ] || [ ! -e "$TMP/se/r.tar.ab" ] || [ -n "$rc_plain" ] \
+      || ! GNUPGHOME="$gnupg_own" gpg --batch -d "$TMP/se/joined" 2>/dev/null | tar -tf - | grep -q se-in.txt; then
+      echo "❌ Split gpg recipient test failed (status $rc_status, plaintext in: $rc_plain)"
+      echo "$rc_out" | tail -3
+      FAILED=1
+    fi
+    rm -rf "$TMP/se" && mkdir -p "$TMP/se"
+    rc_status=0
+    rc_out=$(GNUPGHOME="$gnupg_own" $SCRIPT "$TMP/se-in.txt" --encrypt=gpg --recipient "$other_id" \
+      --split-size=10K -o "$TMP/se/r.tar" 2>&1 </dev/null) || rc_status=$?
+    if [ "$rc_status" -ne 2 ] || ! echo "$rc_out" | grep -qF -- "gpg cannot encrypt for every --recipient" \
+      || [ -n "$(ls -A "$TMP/se")" ]; then
+      echo "❌ Split gpg untrusted recipient test failed (status $rc_status)"
+      echo "$rc_out" | tail -3
+      FAILED=1
+    fi
+  fi
+  for home in "$gnupg_own" "$gnupg_other"; do
+    GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    rm -rf "$home"
+  done
+  rm -rf "$TMP/se" "$TMP/se-in.txt" "$TMP/se-rand.bin" "$TMP/se-other.pub"
+fi
 
 # With a terminal, p7zip reads the password from it instead of the pipe: run under a pty
 # (with a watchdog, since that used to hang) and check the archive takes the key file's password

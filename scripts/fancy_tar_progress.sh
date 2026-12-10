@@ -313,6 +313,23 @@ parts_total() {
         END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "$1" 2>/dev/null
 }
 
+# As wait_untied, for the background create_split_archive: the command's process group is
+# written to $split_untied_file, which cleanup_progress reads, since the main shell cannot
+# see a subshell's detached_pid
+split_untied() {
+    if [ ${#no_terminal[@]} -eq 0 ]; then
+        "$@"
+        return
+    fi
+    "${no_terminal[@]}" "$@" <&0 &
+    local pid=$!
+    echo "$pid" > "$split_untied_file"
+    wait "$pid"
+    local status=$?
+    : > "$split_untied_file"
+    return $status
+}
+
 # Fill the array named $1 with the command that encrypts a split tar archive on a pipe, as
 # --encrypt asks (gpg reads a password on file descriptor 3, or encrypts for --recipient;
 # openssl reads it on file descriptor 3), or leave it empty
@@ -429,13 +446,13 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -p -v"$split_size" "$output" "${input_files[@]}"
-        if feed_password 2 | "${no_terminal[@]}" 7z a -sae -t7z -p -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -p -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"
+        if feed_password 2 | split_untied 7z a -sae -t7z -p -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"
-        if 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive" 7z a -sae -t7z -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"
+        if 7z a -sae -t7z -mx="$compression_level" -v"$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
     else
@@ -578,7 +595,7 @@ create_split_archive() {
         if [ -f "$first_part" ]; then
             echo "🔍 Verifying 7z split archive using: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
             if have_password; then
-                "${no_terminal[@]}" 7z t -spd "$first_part" < <(feed_password)
+                split_untied 7z t -spd "$first_part" < <(feed_password)
             else
                 7z t -spd "$first_part" </dev/null
             fi
@@ -1974,13 +1991,22 @@ if [ -n "$(password_problem "$password" "$password_limited")" ]; then
     exit 2
 fi
 
-# A split zip is made by zip -s, which takes a password only on its command line (visible to
-# other users), and gpg or openssl afterwards would encrypt only its last part: refuse
-# rather than write parts that are not protected. A split 7z or tar is encrypted whole.
-if [ -n "$split_size" ] && [ "$use_zip" = true ] && [ "$use_7z" != true ] \
-    && { have_password || [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
+# create_split_archive picks the format from the output name. A split zip is made by zip -s,
+# which takes a password only on its command line (visible to other users), and gpg or
+# openssl afterwards would encrypt only one part; a split 7z is encrypted by 7z itself, with
+# a password. Refuse rather than write parts that are not protected. A split tar is
+# encrypted whole.
+if [ -n "$split_size" ] && [ "$use_7z" != true ] \
+    && { [ "$use_zip" = true ] || [[ "$output" == *.zip ]]; } \
+    && { have_password || [ -n "$encrypt_method" ]; }; then
     echo "Error: A split zip archive cannot be encrypted. Use --7z with --split-size for a"
     echo "       password-protected split archive."
+    exit 2
+fi
+if [ -n "$split_size" ] && [[ "$output" == *.7z ]] \
+    && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
+    echo "Error: A split 7z archive is encrypted by 7z, not --encrypt=$encrypt_method. Use --7z"
+    echo "       with a password (--password, --key-file or --encrypt)."
     exit 2
 fi
 # The manifest is read from the archive, and an encrypted split tar is never written
@@ -2529,6 +2555,12 @@ cleanup_progress() {
     if [ -n "$detached_pid" ]; then
         kill -TERM -"$detached_pid" 2>/dev/null
     fi
+    if [ -n "$split_untied_file" ]; then
+        if [ -s "$split_untied_file" ]; then
+            kill -TERM -"$(cat "$split_untied_file")" 2>/dev/null
+        fi
+        rm -f "$split_untied_file"
+    fi
     rm -f "$progress_file"
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
@@ -2593,7 +2625,23 @@ if [ -n "$split_size" ]; then
         || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }; }; then
         prompt_password
     fi
+    # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
+    # is not trusted: try the recipients first, so that the run stops with gpg's reason
+    if [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -gt 0 ]; then
+        gpg_check=(gpg --batch --encrypt --output /dev/null)
+        for r in "${recipients[@]}"; do
+            gpg_check+=(--recipient "$r")
+        done
+        if ! gpg_reason=$(printf 'x' | "${gpg_check[@]}" 2>&1); then
+            echo "$gpg_reason"
+            echo "Error: gpg cannot encrypt for every --recipient without asking. A split archive is"
+            echo "       encrypted with no prompt, so each key must be valid (signed or trusted:"
+            echo "       gpg --edit-key <key>, then trust)."
+            exit 2
+        fi
+    fi
     split_output_file=$(mktemp)
+    split_untied_file=$(mktemp)
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
     archive_pid=$!
     wait $archive_pid
