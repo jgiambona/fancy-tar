@@ -1586,6 +1586,8 @@ tar||--recipient is used only with --encrypt=gpg
 zip|--zip|--recipient is used only with --encrypt=gpg
 tar|--encrypt=openssl --key-file $TMP/key.txt|--recipient is used only with --encrypt=gpg
 tar|--key-file $TMP/key.txt|--recipient is used only with --encrypt=gpg
+tar|--encrypt=gpg --key-file $TMP/key.txt|--recipient encrypts for gpg keys, not a password
+zip|--zip --encrypt=gpg --password=pw|--recipient encrypts for gpg keys, not a password
 EOF
 rm -rf "$TMP/se"
 # A failing gpg or openssl fails the run (its status is not lost in the pipeline), and a

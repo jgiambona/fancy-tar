@@ -1477,6 +1477,11 @@ if [ ${#recipients[@]} -gt 0 ]; then
     elif [ "$encrypt_method" != gpg ]; then
         echo "Error: --recipient is used only with --encrypt=gpg (or --encrypt)."
         exit 2
+    elif [ -n "$password" ] || [ -n "$key_file" ]; then
+        # gpg encrypts for the keys, and the password would never be used
+        echo "Error: --recipient encrypts for gpg keys, not a password: leave out --password and"
+        echo "       --key-file, or --recipient."
+        exit 2
     fi
 fi
 
