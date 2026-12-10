@@ -313,13 +313,39 @@ if command -v 7z >/dev/null 2>&1; then
     echo "❌ Extensionless --7z split test failed"
     FAILED=1
   fi
-  # A name ending in a dot is written as given (7z's own naming would drop the dot), and a
-  # file at the name without it is left alone
+  # --7z refuses a name that does not end in .7z, before writing anything: one ending in a
+  # dot, another format's extension, or an uppercase .7Z (the split code goes by .7z), also
+  # with --zip or --split-size. A file at the name without the dot is left alone.
   echo old > "$TMP/dotout"
-  dot_status=0
-  $SCRIPT "$TMP/sample.txt" --7z -o "$TMP/dotout." </dev/null >/dev/null 2>&1 || dot_status=$?
-  if [ "$dot_status" -ne 0 ] || ! 7z t "$TMP/dotout." >/dev/null 2>&1 || [ "$(cat "$TMP/dotout")" != old ]; then
-    echo "❌ --7z output ending in a dot test failed"
+  while IFS='|' read -r name opts; do
+    ext_status=0
+    ext_out=$($SCRIPT "$TMP/sample.txt" --7z $opts -o "$TMP/$name" </dev/null 2>&1) || ext_status=$?
+    if [ "$ext_status" -ne 2 ] || [ -e "$TMP/$name" ] || [ -n "$(ls "$TMP/$name".* 2>/dev/null)" ] \
+      || ! echo "$ext_out" | grep -qF "Error: --7z writes a 7z archive, so the output name must end in .7z: '$TMP/$name'"; then
+      echo "❌ --7z non-.7z name test failed ($name $opts: status $ext_status)"
+      echo "$ext_out" | tail -2
+      FAILED=1
+    fi
+  done <<'EOF'
+dotout.|
+ext7.zip|--password=pw
+ext7.tar|
+ext7.7Z|
+ext7z.zip|--zip --password=pw
+ext7s.zip|--split-size=100K
+EOF
+  if [ "$(cat "$TMP/dotout")" != old ]; then
+    echo "❌ --7z output ending in a dot changed the file without the dot"
+    FAILED=1
+  fi
+  # What --7z writes is 7z, and with a password its files are encrypted with AES
+  rm -f "$TMP/aes.7z"
+  aes_status=0
+  $SCRIPT "$TMP/sample.txt" --7z --password=pw -o "$TMP/aes.7z" </dev/null >/dev/null 2>&1 || aes_status=$?
+  aes_list=$(7z l -slt "$TMP/aes.7z" 2>/dev/null) || aes_status=1
+  if [ "$aes_status" -ne 0 ] || ! echo "$aes_list" | grep -qx 'Type = 7z' \
+    || ! echo "$aes_list" | grep -q '^Method = .*7zAES'; then
+    echo "❌ --7z AES test failed (status $aes_status)"
     FAILED=1
   fi
 else

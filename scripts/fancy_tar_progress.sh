@@ -368,8 +368,8 @@ create_split_archive() {
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -v"$split_size" "$output" "${input_files[@]}"
-        if 7z a -sae -v"$split_size" "$output" "${input_files[@]}"; then
+        show_command "Creating split 7z archive" 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"
+        if 7z a -sae -t7z -v"$split_size" "$output" "${input_files[@]}"; then
             split_success=true
         fi
     else
@@ -1204,6 +1204,15 @@ if [ "$output_is_stream" = true ]; then
         echo "       It cannot be used with: ${stream_conflicts[*]}"
         exit 2
     fi
+fi
+
+# --7z writes a 7z archive, so its name must say so: under another name (out.zip, out.tar)
+# the file would not open with the tools its name points to. A name without an extension
+# has had .7z added above. The split code, the part names and the printed commands all go by
+# a lowercase .7z.
+if [ "$use_7z" = true ] && [[ "$(basename "$output")" != ?*.7z ]]; then
+    echo "Error: --7z writes a 7z archive, so the output name must end in .7z: '$output'"
+    exit 2
 fi
 
 # Function to get next available filename
@@ -2497,13 +2506,13 @@ elif [ "$use_7z" = true ]; then
     debug_log "Launching 7z with parent PID: $$"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -p -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
         password_via_7z=true
     else
-        cmd_7z=(7z a -sae -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
+        cmd_7z=(7z a -sae -t7z -mx="$compression_level" "$output" "${FILTERED_FILES[@]}")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &

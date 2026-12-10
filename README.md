@@ -228,7 +228,7 @@ ftar [options] <files/directories>
 - `--verify`              Verify the archive after creation (skipped for split archives; see below)
 - `--split-size=<size>`   Split the archive into smaller parts (e.g., 100M, 1G). Prints a summary of all parts and reassembly instructions.
 - `--zip`                 Create a .zip archive (with optional password)
-- `--7z`                  Create a .7z archive (with optional password)
+- `--7z`                  Create a .7z archive (with optional password). The output name must end in `.7z`; a name without an extension gets `.7z` added
 - `--compression=<0-9>`   Set compression level for 7z archives (0=store, 9=ultra)
 - `--use=<tool>`          Force specific compression tool (gzip, pigz, bzip2, pbzip2, lbzip2, xz, pxz)
 - `--print-filename`      Output only the final archive filename (for scripting). For split archives, outputs all split part filenames, one per line, to stdout. For non-split archives, outputs the single filename. This makes scripting with split archives easier and more robust.
