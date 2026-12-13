@@ -1079,6 +1079,16 @@ write_manifest() {
         fi
     }
 
+    # A CSV field as RFC 4180 has it: one holding a comma, a double quote or a line break is
+    # wrapped in double quotes, with each quote inside doubled. Others are left as they are.
+    csv_field() {
+        local v="$1"
+        if [[ "$v" == *[,\"$'\n'$'\r']* ]]; then
+            v="\"${v//\"/\"\"}\""
+        fi
+        printf '%s' "$v"
+    }
+
     # CSV and CSVHASH
     if [[ "$format" == "csv" || "$format" == "csvhash" ]]; then
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
@@ -1090,7 +1100,9 @@ write_manifest() {
             type=${m_type[$i]}
             usize=${m_usize[$i]}
             csize=${m_csize[$i]}
-            depth=$(awk -F'/' '{print NF-1}' <<< "$f")
+            # The number of slashes (awk would count each line of a name with a newline)
+            depth=${f//[!\/]/}
+            depth=${#depth}
             ratio="N/A"
             # In a solid 7z the first file of a block has the block's packed size and the
             # others none, so its ratio would mean nothing
@@ -1101,7 +1113,7 @@ write_manifest() {
             fi
             # Commas in the attributes become semicolons
             attr=$(echo "${m_attr[$i]}" | tr ',' ';')
-            row="$f,$csize,$usize,$ratio,$type,$depth,$attr,${m_stamp[$i]}"
+            row="$(csv_field "$f"),$csize,$usize,$ratio,$type,$depth,$(csv_field "$attr"),$(csv_field "${m_stamp[$i]}")"
             if [[ "$format" == "csvhash" ]]; then
                 # The files of a password zip or 7z cannot be read without it (have_password
                 # keeps it out of a --debug trace). A hard link is read through the member it

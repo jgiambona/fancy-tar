@@ -1198,6 +1198,37 @@ if [ "$dup_rows" != "$hello_hash|" ]; then
   FAILED=1
 fi
 rm -rf "$TMP/check" "$TMP/dup-in"
+# A name with a comma and a double quote is one quoted CSV field (RFC 4180), so the columns
+# after it stay in place: read back with a CSV parser where python3 is installed
+for q_opts in "" --zip --7z; do
+  [ "$q_opts" = --7z ] && ! command -v 7z >/dev/null 2>&1 && continue
+  [ "$q_opts" = --zip ] && ! command -v zip >/dev/null 2>&1 && continue
+  rm -rf "$TMP/check" "$TMP/q-in" && mkdir -p "$TMP/check" "$TMP/q-in"
+  echo hello > "$TMP/q-in/a,b\"c.txt"
+  q_name=q.tar
+  [ "$q_opts" = --7z ] && q_name=q.7z
+  [ "$q_opts" = --zip ] && q_name=q.zip
+  (cd "$TMP" && "$script_path" q-in $q_opts --manifest csvhash -o "check/$q_name" </dev/null >/dev/null 2>&1) || true
+  q_row=$(grep -F '"q-in/a,b""c.txt",' "$TMP/check/$q_name.csv" 2>/dev/null || true)
+  q_parsed=""
+  q_failed=false
+  case "$q_row" in
+    *",6,"*",file,1,"*",$hello_hash") ;;
+    *) q_failed=true ;;
+  esac
+  if [ "$q_failed" = false ] && command -v python3 >/dev/null 2>&1; then
+    q_parsed=$(python3 -I -c 'import csv, sys
+rows = [r for r in csv.reader(open(sys.argv[1], newline="")) if r and r[0] == "q-in/a,b\"c.txt"]
+print("|".join(rows[0][i] for i in (2, 4, 5, 8)) if len(rows) == 1 and len(rows[0]) == 9 else "bad")' \
+      "$TMP/check/$q_name.csv" 2>/dev/null || true)
+    [ "$q_parsed" = "6|file|1|$hello_hash" ] || q_failed=true
+  fi
+  if [ "$q_failed" = true ]; then
+    echo "❌ CSV quoting test failed (${q_opts:-tar}: row '$q_row', parsed '$q_parsed')"
+    FAILED=1
+  fi
+  rm -rf "$TMP/check" "$TMP/q-in"
+done
 rm -rf "$TMP/check" "$TMP/man-in" "$TMP/man-key"
 
 # A manifest that cannot be written (here, tar fails to list the archive) stops the run with
