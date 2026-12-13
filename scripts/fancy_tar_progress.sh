@@ -1012,18 +1012,6 @@ write_manifest() {
         return 1
     fi
 
-    # Function to get SHA256 hash using the first available tool
-    get_sha256() {
-        if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum | awk '{print $1}'
-        elif command -v shasum >/dev/null 2>&1; then
-            shasum -a 256 | awk '{print $1}'
-        elif command -v openssl >/dev/null 2>&1; then
-            openssl dgst -sha256 | awk '{print $2}'
-        else
-            echo "NO_HASH_TOOL_FOUND"
-        fi
-    }
     # Write member $1 of the archive to stdout, its name taken literally (never as a
     # pattern), and its first copy only (bsdtar takes ./a for a, and a file given twice is
     # archived twice): GNU tar with --no-wildcards, --no-unquote and --occurrence=1, bsdtar
@@ -1141,7 +1129,7 @@ write_manifest() {
                 elif [ "$type" = directory ] || [ "$type" = symlink ]; then
                     sha256="N/A ($type)"
                 else
-                    sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | get_sha256) || sha256=""
+                    sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | sha256_hex) || sha256=""
                     # A tool that matched no member may still exit 0, giving the hash of
                     # nothing: a file listed with a size cannot have it
                     if [ -z "$sha256" ] || { [ "$sha256" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] \
@@ -2768,11 +2756,35 @@ shown() {
     fi
 }
 
+# The command that prints the SHA256 of stdin: sha256sum, shasum (Perl's, which a minimal
+# Fedora lacks) or openssl, whichever is installed first; nothing if none is
+sha256_command() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+        echo "shasum -a 256"
+    elif command -v openssl >/dev/null 2>&1; then
+        echo "openssl dgst -sha256 -r"
+    fi
+}
+
+# Print the SHA256 of stdin in hex. Fails when no tool is installed or it fails.
+sha256_hex() {
+    local cmd sum
+    cmd=$(sha256_command)
+    [ -n "$cmd" ] || return 1
+    # Split into the command and its options
+    sum=$($cmd) || return 1
+    sum=${sum%% *}
+    [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$sum"
+}
+
 # Print a shasum-style line for file $1, naming it as it will be published
 sha256_line() {
     local sum
-    sum=$(shasum -a 256 < "$1") || return 1
-    printf '%s  %s\n' "${sum%% *}" "$(shown "$1")"
+    sum=$(sha256_hex < "$1") || return 1
+    printf '%s  %s\n' "$sum" "$(shown "$1")"
 }
 
 # True when $1 is one of the remaining arguments
@@ -3411,7 +3423,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$hash_output" = true ] && [ -n "$split_size" ] && [[ "$output" == *.7z ]]; then
         :
     elif [ "$hash_output" = true ]; then
-        show_command "Generating SHA256 hash" shasum -a 256 "$(shown "$output")" ">" "$(shown "$output").sha256"
+        show_command "Generating SHA256 hash" $(sha256_command) "$(shown "$output")" ">" "$(shown "$output").sha256"
         sha256_line "$output" > "$output.sha256" || fail_before_publish "Could not hash the archive"
         echo "🔒 SHA256 hash saved to: $(shown "$output").sha256"
     fi

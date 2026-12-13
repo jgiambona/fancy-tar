@@ -1299,7 +1299,7 @@ mkdir -p "$TMP/man-dir" "$TMP/man-src"
 echo a > "$TMP/man-src/a.txt"
 tar -cf "$TMP/man.tar" -C "$TMP" man-src
 man_status=0
-(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
+(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p; /^sha256_command() {/,/^}/p; /^sha256_hex() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
   write_manifest "$TMP/man.tar" txt "$TMP/man-dir") 2>/dev/null || man_status=$?
 if [ "$man_status" -eq 0 ] || [ -n "$(ls -A "$TMP/man-dir")" ]; then
   echo "❌ write_manifest write failure test failed"
@@ -1316,7 +1316,7 @@ tar -cf "$TMP/man.tar" -C "$TMP" man-src
 limit_works=$( (trap '' XFSZ; ulimit -f 1; for i in $(seq 1 100); do echo "line $i of the limit probe" >> "$TMP/limit-probe" || exit 1; done) 2>/dev/null && echo no || echo yes)
 if [ "$limit_works" = yes ]; then
   man_status=0
-  (eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
+  (eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p; /^sha256_command() {/,/^}/p; /^sha256_hex() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
     trap '' XFSZ; ulimit -f 1; write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.txt") > "$TMP/man-status.txt" 2>/dev/null || man_status=$?
   # (failing at the writes, not at listing the archive)
   if [ "$man_status" -eq 0 ] || grep -q "Could not list" "$TMP/man-status.txt"; then
@@ -1331,7 +1331,7 @@ rm -rf "$TMP/man-dir" "$TMP/man-src" "$TMP/man.tar" "$TMP/man-out.txt" "$TMP/lim
 mkdir -p "$TMP/man-src"
 echo a > "$TMP/man-src/a.txt"
 tar -cf "$TMP/man.tar" -C "$TMP" man-src
-unread_out=$(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
+unread_out=$(eval "$(sed -n '/^write_manifest() {/,/^}/p; /^verify_kind() {/,/^}/p; /^sha256_command() {/,/^}/p; /^sha256_hex() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=""
   shown() { echo "$1"; }
   tar() { if [[ "$1" == -xO* ]]; then return 2; fi; command tar "$@"; }
   write_manifest "$TMP/man.tar" csvhash "$TMP/man-out.csv" 2>&1 || true)
@@ -2319,6 +2319,38 @@ if ! printf '%s\n' "$pf_out" | grep -q 'Archive created successfully'; then
   FAILED=1
 fi
 rm -rf "$TMP/pf" "$TMP/pf-err.txt"
+
+# --hash, a split run's part hashes and csvhash work with whichever of sha256sum, shasum and
+# openssl is installed (shasum is Perl's, missing from a minimal Fedora); with none, --hash
+# fails and writes nothing
+for hidden in "shasum" "shasum sha256sum" "sha256sum openssl" "shasum sha256sum openssl"; do
+  rm -rf "$TMP/hash-tool" && mkdir -p "$TMP/hash-tool"
+  hash_path=$(path_without $hidden)
+  ht_status=0
+  PATH="$hash_path" $SCRIPT "$TMP/sample.txt" --hash --manifest csvhash -o "$TMP/hash-tool/a.tar.gz" \
+    </dev/null >"$TMP/hash-tool.log" 2>&1 || ht_status=$?
+  if [ "$hidden" = "shasum sha256sum openssl" ]; then
+    if [ "$ht_status" -ne 2 ] || [ -e "$TMP/hash-tool/a.tar.gz" ] || [ -e "$TMP/hash-tool/a.tar.gz.sha256" ] \
+      || ! grep -q 'Could not hash the archive' "$TMP/hash-tool.log"; then
+      echo "❌ --hash with no hash tool test failed (status $ht_status)"
+      FAILED=1
+    fi
+    continue
+  fi
+  PATH="$hash_path" $SCRIPT "$TMP/random.bin" --split-size=64K --hash -o "$TMP/hash-tool/s.tar" \
+    </dev/null >>"$TMP/hash-tool.log" 2>&1 || ht_status=$?
+  # Checked with sha256sum or shasum, whichever this machine has
+  sample_hash=$({ sha256sum 2>/dev/null || shasum -a 256; } < "$TMP/sample.txt" | awk '{ print $1 }')
+  if [ "$ht_status" -ne 0 ] \
+    || ! { sha256sum -c "$TMP/hash-tool/a.tar.gz.sha256" || shasum -a 256 -c "$TMP/hash-tool/a.tar.gz.sha256"; } >/dev/null 2>&1 \
+    || ! { sha256sum -c "$TMP/hash-tool/s.tar.parts.sha256" || shasum -a 256 -c "$TMP/hash-tool/s.tar.parts.sha256"; } >/dev/null 2>&1 \
+    || ! grep -q ",$sample_hash\$" "$TMP/hash-tool/a.tar.gz.csv" 2>/dev/null; then
+    echo "❌ Hash tool fallback test failed (without $hidden: status $ht_status)"
+    tail -5 "$TMP/hash-tool.log"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/hash-tool" "$TMP/hash-tool.log"
 
 # Where hard links are not supported, files are moved into place instead
 nolink_dir="$PWD/$TMP/shims-nolink"
