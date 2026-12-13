@@ -31,6 +31,16 @@ mkdir -p "$TMP"
 echo "Test file" > "$TMP/sample.txt"
 
 # Print a directory to use as PATH that has every command on PATH except the ones named
+# Check a .sha256 file ($1) with sha256sum or shasum, whichever this machine has (fancy-tar
+# needs neither in particular)
+sha_check() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c "$1"
+  else
+    shasum -a 256 -c "$1"
+  fi
+}
+
 path_without() {
   local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name
   mkdir -p "$dir"
@@ -361,7 +371,7 @@ if command -v 7z >/dev/null 2>&1; then
   # Files written beside it, and --verify, use the .7z name
   side_out=$($SCRIPT "$TMP/sample.txt" --7z --hash --manifest csv --verify -o "$TMP/side" 2>&1 </dev/null) || true
   if [ ! -f "$TMP/side.7z.sha256" ] || [ ! -f "$TMP/side.7z.csv" ] || [ -e "$TMP/side.sha256" ] || [ -e "$TMP/side.csv" ] \
-    || ! shasum -a 256 -c "$TMP/side.7z.sha256" >/dev/null 2>&1; then
+    || ! sha_check "$TMP/side.7z.sha256" >/dev/null 2>&1; then
     echo "❌ Extensionless --7z sidecar test failed"
     echo "$side_out" | tail -5
     FAILED=1
@@ -696,7 +706,7 @@ for opts in --zip --7z; do
   fi
   listed=$(sed 's/ [^ ]*$//' "$TMP/wide/w.${opts#--}.parts.txt" 2>/dev/null) || true
   if [ "$wide_status" -ne 0 ] || [ "$count" -le 100 ] || { [ "$opts" = --7z ] && [ "$count" -le 1000 ]; } \
-    || [ "$listed" != "$expected" ] || ! (cd "$TMP/wide" && shasum -a 256 -c "w.${opts#--}.parts.sha256" >/dev/null 2>&1) \
+    || [ "$listed" != "$expected" ] || ! (cd "$TMP/wide" && sha_check "w.${opts#--}.parts.sha256" >/dev/null 2>&1) \
     || [ "$(wc -l < "$TMP/wide/w.${opts#--}.parts.sha256")" -ne "$count" ] \
     || ! echo "$wide_out" | grep -q "in $count parts"; then
     echo "❌ Wide split part test failed ($opts: status $wide_status, $count parts)"
@@ -2323,8 +2333,20 @@ rm -rf "$TMP/pf" "$TMP/pf-err.txt"
 
 # --hash, a split run's part hashes and csvhash work with whichever of sha256sum, shasum and
 # openssl is installed (shasum is Perl's, missing from a minimal Fedora); with none, --hash
-# fails and writes nothing
+# is refused and csvhash marks its files as having no hash tool
 for hidden in "shasum" "shasum sha256sum" "sha256sum openssl" "shasum sha256sum openssl"; do
+  # A case runs only where a tool it leaves visible is installed (the last one hides all three)
+  if [ "$hidden" != "shasum sha256sum openssl" ]; then
+    ht_left=false
+    for ht_tool in sha256sum shasum openssl; do
+      case " $hidden " in *" $ht_tool "*) continue ;; esac
+      command -v "$ht_tool" >/dev/null 2>&1 && ht_left=true
+    done
+    if [ "$ht_left" != true ]; then
+      echo "ℹ️  Skipped hash tool fallback test without $hidden (no other hash tool installed)"
+      continue
+    fi
+  fi
   rm -rf "$TMP/hash-tool" && mkdir -p "$TMP/hash-tool"
   hash_path=$(path_without $hidden)
   ht_status=0
@@ -2332,19 +2354,27 @@ for hidden in "shasum" "shasum sha256sum" "sha256sum openssl" "shasum sha256sum 
     </dev/null >"$TMP/hash-tool.log" 2>&1 || ht_status=$?
   if [ "$hidden" = "shasum sha256sum openssl" ]; then
     if [ "$ht_status" -ne 2 ] || [ -e "$TMP/hash-tool/a.tar.gz" ] || [ -e "$TMP/hash-tool/a.tar.gz.sha256" ] \
-      || ! grep -q 'Could not hash the archive' "$TMP/hash-tool.log"; then
+      || ! grep -q -- '--hash needs sha256sum, shasum or openssl' "$TMP/hash-tool.log"; then
       echo "❌ --hash with no hash tool test failed (status $ht_status)"
+      FAILED=1
+    fi
+    # csvhash still writes the manifest, its files marked as having no hash tool
+    ht_status=0
+    PATH="$hash_path" $SCRIPT "$TMP/sample.txt" --manifest csvhash -o "$TMP/hash-tool/c.tar.gz" \
+      </dev/null >"$TMP/hash-tool.log" 2>&1 || ht_status=$?
+    if [ "$ht_status" -ne 0 ] || ! grep -q ',N/A (no hash tool)$' "$TMP/hash-tool/c.tar.gz.csv" 2>/dev/null \
+      || ! grep -q 'none is installed' "$TMP/hash-tool.log"; then
+      echo "❌ csvhash with no hash tool test failed (status $ht_status)"
       FAILED=1
     fi
     continue
   fi
   PATH="$hash_path" $SCRIPT "$TMP/random.bin" --split-size=64K --hash -o "$TMP/hash-tool/s.tar" \
     </dev/null >>"$TMP/hash-tool.log" 2>&1 || ht_status=$?
-  # Checked with sha256sum or shasum, whichever this machine has
   sample_hash=$({ sha256sum 2>/dev/null || shasum -a 256; } < "$TMP/sample.txt" | awk '{ print $1 }')
   if [ "$ht_status" -ne 0 ] \
-    || ! { sha256sum -c "$TMP/hash-tool/a.tar.gz.sha256" || shasum -a 256 -c "$TMP/hash-tool/a.tar.gz.sha256"; } >/dev/null 2>&1 \
-    || ! { sha256sum -c "$TMP/hash-tool/s.tar.parts.sha256" || shasum -a 256 -c "$TMP/hash-tool/s.tar.parts.sha256"; } >/dev/null 2>&1 \
+    || ! sha_check "$TMP/hash-tool/a.tar.gz.sha256" >/dev/null 2>&1 \
+    || ! sha_check "$TMP/hash-tool/s.tar.parts.sha256" >/dev/null 2>&1 \
     || ! grep -q ",$sample_hash\$" "$TMP/hash-tool/a.tar.gz.csv" 2>/dev/null; then
     echo "❌ Hash tool fallback test failed (without $hidden: status $ht_status)"
     tail -5 "$TMP/hash-tool.log"
@@ -2361,7 +2391,7 @@ chmod +x "$nolink_dir/ln"
 rm -rf "$TMP/nolink" && mkdir -p "$TMP/nolink"
 nolink_status=0
 PATH="$nolink_dir:$PATH" $SCRIPT "$TMP/sample.txt" --hash -o "$TMP/nolink/a.tar.gz" </dev/null >/dev/null 2>&1 || nolink_status=$?
-if [ "$nolink_status" -ne 0 ] || ! shasum -a 256 -c "$TMP/nolink/a.tar.gz.sha256" >/dev/null 2>&1; then
+if [ "$nolink_status" -ne 0 ] || ! sha_check "$TMP/nolink/a.tar.gz.sha256" >/dev/null 2>&1; then
   echo "❌ Publish without hard links test failed"
   FAILED=1
 fi

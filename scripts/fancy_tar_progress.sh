@@ -114,6 +114,30 @@ show_command() {
     fi
 }
 
+# The command that prints the SHA256 of stdin: sha256sum, shasum (Perl's, which a minimal
+# Fedora lacks) or openssl, whichever is installed first; nothing if none is
+sha256_command() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        echo sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+        echo "shasum -a 256"
+    elif command -v openssl >/dev/null 2>&1; then
+        echo "openssl dgst -sha256 -r"
+    fi
+}
+
+# Print the SHA256 of stdin in hex. Fails when no tool is installed or it fails.
+sha256_hex() {
+    local cmd sum IFS=$' \t\n'
+    cmd=$(sha256_command)
+    [ -n "$cmd" ] || return 1
+    # Split into the command and its options (at spaces, whatever IFS the caller has)
+    sum=$($cmd) || return 1
+    sum=${sum%% *}
+    [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$sum"
+}
+
 # Print the test verify_archive runs on what was built (not on the output's name): zip, 7z,
 # gzip, bzip2, xz or tar; nothing for a compressor it has no test for
 verify_kind() {
@@ -1094,7 +1118,8 @@ write_manifest() {
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
         [[ "$format" == "csvhash" ]] && header="$header,SHA256"
         echo "$header" > "$built" || wrote=false
-        local f type depth attr usize csize ratio sha256 row source
+        local f type depth attr usize csize ratio sha256 row source hash_tool no_tool=0
+        hash_tool=$(sha256_command)
         for ((i = 0; i < ${#m_path[@]}; i++)); do
             f=${m_path[$i]}
             type=${m_type[$i]}
@@ -1128,6 +1153,9 @@ write_manifest() {
                     sha256="N/A (encrypted)"
                 elif [ "$type" = directory ] || [ "$type" = symlink ]; then
                     sha256="N/A ($type)"
+                elif [ -z "$hash_tool" ]; then
+                    sha256="N/A (no hash tool)"
+                    no_tool=$((no_tool + 1))
                 else
                     sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | sha256_hex) || sha256=""
                     # A tool that matched no member may still exit 0, giving the hash of
@@ -1178,6 +1206,9 @@ write_manifest() {
     rm -rf "$tempdir"
     if [ "$copied" = true ] && [ "$unreadable" -gt 0 ]; then
         echo "⚠️  $unreadable file(s) have no SHA256 in the manifest: they could not be read back from the archive."
+    fi
+    if [ "$copied" = true ] && [ "${no_tool:-0}" -gt 0 ]; then
+        echo "⚠️  $no_tool file(s) have no SHA256 in the manifest: sha256sum, shasum or openssl is needed, and none is installed."
     fi
     [ "$copied" = true ]
 }
@@ -1582,6 +1613,11 @@ classify_output() {
     fi
 }
 
+# --hash needs a tool to hash with: say so before any work
+if [ "$hash_output" = true ] && [ -z "$(sha256_command)" ]; then
+    echo "Error: --hash needs sha256sum, shasum or openssl, and none is installed."
+    exit 2
+fi
 refuse_status_output
 classify_output
 
@@ -2756,30 +2792,6 @@ shown() {
     fi
 }
 
-# The command that prints the SHA256 of stdin: sha256sum, shasum (Perl's, which a minimal
-# Fedora lacks) or openssl, whichever is installed first; nothing if none is
-sha256_command() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        echo sha256sum
-    elif command -v shasum >/dev/null 2>&1; then
-        echo "shasum -a 256"
-    elif command -v openssl >/dev/null 2>&1; then
-        echo "openssl dgst -sha256 -r"
-    fi
-}
-
-# Print the SHA256 of stdin in hex. Fails when no tool is installed or it fails.
-sha256_hex() {
-    local cmd sum
-    cmd=$(sha256_command)
-    [ -n "$cmd" ] || return 1
-    # Split into the command and its options
-    sum=$($cmd) || return 1
-    sum=${sum%% *}
-    [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || return 1
-    printf '%s\n' "$sum"
-}
-
 # Print a shasum-style line for file $1, naming it as it will be published
 sha256_line() {
     local sum
@@ -3423,7 +3435,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$hash_output" = true ] && [ -n "$split_size" ] && [[ "$output" == *.7z ]]; then
         :
     elif [ "$hash_output" = true ]; then
-        show_command "Generating SHA256 hash" $(sha256_command) "$(shown "$output")" ">" "$(shown "$output").sha256"
+        show_command "Generating SHA256 hash" "$(sha256_command || true)" "$(shown "$output")" ">" "$(shown "$output").sha256"
         sha256_line "$output" > "$output.sha256" || fail_before_publish "Could not hash the archive"
         echo "🔒 SHA256 hash saved to: $(shown "$output").sha256"
     fi
