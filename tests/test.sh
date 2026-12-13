@@ -2300,6 +2300,24 @@ if [ "$pf_status" -ne 2 ] || [ -n "$pf_out" ]; then
   echo "❌ --print-filename -o /dev/stdout test failed (status $pf_status)"
   FAILED=1
 fi
+# ...and so is -o naming the file that stdout is redirected to, where test -ef sees through
+# /dev/fd (macOS gives /dev/fd/N a device of its own)
+if (exec 8>"$TMP/pf/probe"; [ "$TMP/pf/probe" -ef /dev/fd/8 ]); then
+  pf_status=0
+  $SCRIPT "$TMP/random.bin" --print-filename --force -o "$TMP/pf/x.tar" </dev/null >"$TMP/pf/x.tar" 2>"$TMP/pf-err.txt" || pf_status=$?
+  if [ "$pf_status" -ne 2 ] || [ -s "$TMP/pf/x.tar" ] || ! grep -q 'prints the archive.s name there' "$TMP/pf-err.txt"; then
+    echo "❌ --print-filename -o stdout's file test failed (status $pf_status)"
+    FAILED=1
+  fi
+else
+  echo "ℹ️  Skipped --print-filename -o stdout's file test (test -ef does not see through /dev/fd here)"
+fi
+# --print-filename taken as another option's value (--manifest's) leaves stdout as it is
+pf_out=$($SCRIPT "$TMP/sample.txt" --manifest --print-filename -o "$TMP/pf/v.tar" </dev/null 2>/dev/null) || true
+if ! printf '%s\n' "$pf_out" | grep -q 'Archive created successfully'; then
+  echo "❌ --print-filename as an option value test failed"
+  FAILED=1
+fi
 rm -rf "$TMP/pf" "$TMP/pf-err.txt"
 
 # Where hard links are not supported, files are moved into place instead

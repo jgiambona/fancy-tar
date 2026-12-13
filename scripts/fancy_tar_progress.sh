@@ -1395,6 +1395,11 @@ while [[ $# -gt 0 ]]; do
             ;;
   esac
 done
+# The pre-scan took --print-filename as the option, but it was another option's value: put
+# stdout back
+if [ "$print_filename" != true ] && { : >&9; } 2>/dev/null; then
+    exec 1>&9 9>&-
+fi
 
 # --debug keeps its logs in a new private directory: a fixed name in a shared /tmp could
 # already be another user's file, or a symlink to somewhere else
@@ -1551,10 +1556,13 @@ refuse_status_output() {
             ;;
     esac
     # Catch other spellings of the same thing; /dev/null is fine even when stdout goes there too
-    # (with --print-filename, the real stdout is fd 9)
-    if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ] \
-        || { [ "$print_filename" = true ] && [ "$output" -ef /dev/fd/9 ]; }; } && [ ! "$output" -ef /dev/null ]; then
+    if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ]; } && [ ! "$output" -ef /dev/null ]; then
         echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
+        exit 2
+    fi
+    # With --print-filename the real stdout is fd 9, which carries the names
+    if [ "$print_filename" = true ] && [ "$output" -ef /dev/fd/9 ] && [ ! "$output" -ef /dev/null ]; then
+        echo "Error: Cannot write the archive to '$output': --print-filename prints the archive's name there."
         exit 2
     fi
 }
@@ -3454,20 +3462,22 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     notice="Archive created: $output"
     [ "$tar_warned" = true ] && notice="Archive created, but tar reported a problem: $output"
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send "📦 fancy-tar" "$notice"
+        # (fd 9, the names' stdout with --print-filename, is closed for programs that may
+        # outlive the run: a reader of the names would wait for them)
+        notify-send "📦 fancy-tar" "$notice" 9>&-
     elif command -v osascript >/dev/null 2>&1; then
         # The text is an argument, never part of the AppleScript source
         osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "📦 fancy-tar"' \
-            -e 'end run' "$notice"
+            -e 'end run' "$notice" 9>&-
     fi
 
     # Open the output folder if requested (a stream target has no folder worth opening)
     if [ "$open_after" = true ] && [ "$output_is_stream" != true ]; then
         output_dir="$(dirname -- "$output")"
         if command -v open >/dev/null 2>&1; then
-            open "$output_dir"
+            open "$output_dir" 9>&-
         elif command -v xdg-open >/dev/null 2>&1; then
-            xdg-open "$output_dir"
+            xdg-open "$output_dir" 9>&-
         fi
     fi
 
