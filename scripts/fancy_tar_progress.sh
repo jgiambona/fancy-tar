@@ -9,6 +9,18 @@ for arg in "$@"; do
     fi
 done
 
+# With --print-filename, stdout carries only the archive's name (or its parts' names), for a
+# script to read: everything else fancy-tar and the tools it runs print goes to stderr. fd 9
+# keeps the real stdout for the names.
+names_fd_open=false
+for arg in "$@"; do
+    if [[ "$arg" == "--print-filename" ]]; then
+        exec 9>&1 1>&2
+        names_fd_open=true
+        break
+    fi
+done
+
 # Help function - must be defined before argument parsing
 show_help() {
   echo "Usage: fancy-tar [options] <files...>"
@@ -1385,6 +1397,11 @@ while [[ $# -gt 0 ]]; do
             ;;
   esac
 done
+# The pre-scan took --print-filename as the option, but it was another option's value: put
+# stdout back
+if [ "$print_filename" != true ] && [ "$names_fd_open" = true ]; then
+    exec 1>&9 9>&-
+fi
 
 # --debug keeps its logs in a new private directory: a fixed name in a shared /tmp could
 # already be another user's file, or a symlink to somewhere else
@@ -1543,6 +1560,11 @@ refuse_status_output() {
     # Catch other spellings of the same thing; /dev/null is fine even when stdout goes there too
     if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ]; } && [ ! "$output" -ef /dev/null ]; then
         echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
+        exit 2
+    fi
+    # With --print-filename the real stdout is fd 9, which carries the names
+    if [ "$print_filename" = true ] && [ "$output" -ef /dev/fd/9 ] && [ ! "$output" -ef /dev/null ]; then
+        echo "Error: Cannot write the archive to '$output': --print-filename prints the archive's name there."
         exit 2
     fi
 }
@@ -3442,20 +3464,22 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     notice="Archive created: $output"
     [ "$tar_warned" = true ] && notice="Archive created, but tar reported a problem: $output"
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send "📦 fancy-tar" "$notice"
+        # (fd 9, the names' stdout with --print-filename, is closed for programs that may
+        # outlive the run: a reader of the names would wait for them)
+        notify-send "📦 fancy-tar" "$notice" 9>&-
     elif command -v osascript >/dev/null 2>&1; then
         # The text is an argument, never part of the AppleScript source
         osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "📦 fancy-tar"' \
-            -e 'end run' "$notice"
+            -e 'end run' "$notice" 9>&-
     fi
 
     # Open the output folder if requested (a stream target has no folder worth opening)
     if [ "$open_after" = true ] && [ "$output_is_stream" != true ]; then
         output_dir="$(dirname -- "$output")"
         if command -v open >/dev/null 2>&1; then
-            open "$output_dir"
+            open "$output_dir" 9>&-
         elif command -v xdg-open >/dev/null 2>&1; then
-            xdg-open "$output_dir"
+            xdg-open "$output_dir" 9>&-
         fi
     fi
 
@@ -3466,15 +3490,15 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             parts_file="${output}.parts.txt"
             if [ -f "$parts_file" ]; then
                 # Each line is a name, a space and its size; the name may contain spaces
-                sed 's/ [^ ]*$//' "$parts_file"
+                sed 's/ [^ ]*$//' "$parts_file" >&9
             else
                 # Fallback: try to glob
                 for f in "$output"*; do
-                    [ -f "$f" ] && echo "$f"
+                    [ -f "$f" ] && echo "$f" >&9
                 done
             fi
         else
-            echo "$output"
+            echo "$output" >&9
         fi
     fi
 

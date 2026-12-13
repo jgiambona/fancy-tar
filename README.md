@@ -231,7 +231,7 @@ ftar [options] <files/directories>
 - `--7z`                  Create a .7z archive (with optional password). The output name must end in `.7z`; a name without an extension gets `.7z` added
 - `--compression=<0-9>`   Set compression level for 7z archives (0=store, 9=ultra)
 - `--use=<tool>`          Force specific compression tool (gzip, pigz, bzip2, pbzip2, lbzip2, xz, pxz)
-- `--print-filename`      Output only the final archive filename (for scripting). For split archives, outputs all split part filenames, one per line, to stdout. For non-split archives, outputs the single filename. This makes scripting with split archives easier and more robust.
+- `--print-filename`      Output only the final archive filename on stdout (for scripting). For split archives, outputs all split part filenames, one per line. For non-split archives, outputs the single filename. Status messages, warnings and errors go to stderr, so stdout carries nothing but the names. This makes scripting with split archives easier and more robust.
 - `-f`, `--force`    Automatically overwrite any existing output file, split parts or other files written beside the archive (`.sha256`, manifest, `.gpg`) without prompting (useful for scripting or automation)
 - `--manifest <format>`  Generate a manifest file listing the contents of the archive. Formats: tree (tree view), text (flat list), csv (detailed CSV), csvhash (CSV with SHA256 hash per file)
 - `--exclude <pattern>`      Exclude files matching the given pattern (can be used multiple times)
