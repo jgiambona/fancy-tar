@@ -1229,6 +1229,21 @@ print("|".join(rows[0][i] for i in (2, 4, 5, 8)) if len(rows) == 1 and len(rows[
   fi
   rm -rf "$TMP/check" "$TMP/q-in"
 done
+# The compression ratio is written with a decimal point in a locale whose decimal mark is a
+# comma (1,00 would split the field)
+de_locale=$(locale -a 2>/dev/null | grep -iE '^de_DE\.utf-?8$' | head -n 1 || true)
+if [ -n "$de_locale" ] && command -v zip >/dev/null 2>&1; then
+  rm -rf "$TMP/check" && mkdir -p "$TMP/check"
+  (cd "$TMP" && LC_ALL="$de_locale" "$script_path" man-in --zip --manifest csv -o check/de.zip </dev/null >/dev/null 2>&1) || true
+  de_row=$(grep '^man-in/a.txt,' "$TMP/check/de.zip.csv" 2>/dev/null || true)
+  if ! printf '%s\n' "$de_row" | awk -F, 'NF == 8 && $4 ~ /^[0-9]+\.[0-9][0-9]$/ { ok = 1 } END { exit !ok }'; then
+    echo "❌ CSV ratio locale test failed (row '$de_row')"
+    FAILED=1
+  fi
+  rm -rf "$TMP/check"
+else
+  echo "ℹ️  Skipped CSV ratio locale test (no de_DE.UTF-8 locale or zip)"
+fi
 rm -rf "$TMP/check" "$TMP/man-in" "$TMP/man-key"
 
 # A manifest that cannot be written (here, tar fails to list the archive) stops the run with
