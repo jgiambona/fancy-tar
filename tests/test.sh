@@ -1015,11 +1015,12 @@ rm -rf "$TMP/note" "$TMP/note.log"
 
 # 11f. Test a failed --verify or hash stops the run with exit 2 before anything is written:
 #      with --force, the old file is kept and nothing else appears. Shims fail gzip -t,
-#      unzip -t, 7z t and shasum. Cancel at the overwrite prompt also exits 2.
+#      unzip -t, 7z t, sha256sum and shasum. Cancel at the overwrite prompt also exits 2.
 check_dir="$PWD/$TMP/shims-check"
 mkdir -p "$check_dir"
 printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v gzip)" > "$check_dir/gzip"
 printf '#!/bin/bash\ncat >/dev/null\nexit 1\n' > "$check_dir/shasum"
+cp "$check_dir/shasum" "$check_dir/sha256sum"
 command -v unzip >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = -t ] && exit 1\nexec %q "$@"\n' "$(command -v unzip)" > "$check_dir/unzip"
 command -v 7z >/dev/null 2>&1 && printf '#!/bin/bash\n[ "$1" = t ] && exit 2\nexec %q "$@"\n' "$(command -v 7z)" > "$check_dir/7z"
 chmod +x "$check_dir"/*
