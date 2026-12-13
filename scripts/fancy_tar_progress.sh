@@ -12,9 +12,11 @@ done
 # With --print-filename, stdout carries only the archive's name (or its parts' names), for a
 # script to read: everything else fancy-tar and the tools it runs print goes to stderr. fd 9
 # keeps the real stdout for the names.
+names_fd_open=false
 for arg in "$@"; do
     if [[ "$arg" == "--print-filename" ]]; then
         exec 9>&1 1>&2
+        names_fd_open=true
         break
     fi
 done
@@ -1397,7 +1399,7 @@ while [[ $# -gt 0 ]]; do
 done
 # The pre-scan took --print-filename as the option, but it was another option's value: put
 # stdout back
-if [ "$print_filename" != true ] && { : >&9; } 2>/dev/null; then
+if [ "$print_filename" != true ] && [ "$names_fd_open" = true ]; then
     exec 1>&9 9>&-
 fi
 
