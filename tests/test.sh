@@ -2275,6 +2275,33 @@ if [ "$printed_ok" != true ] || ! (cd "$TMP/parts" && cat a.tar.gz a.tar.gz.a?) 
   FAILED=1
 fi
 
+# With --print-filename stdout carries only the name, or a split run's part names, one per
+# line, and the status goes to stderr; -o naming that stdout is refused
+rm -rf "$TMP/pf" && mkdir -p "$TMP/pf"
+pf_status=0
+pf_out=$($SCRIPT "$TMP/random.bin" --hash --manifest csv --print-filename -o "$TMP/pf/a b.tar.gz" \
+  </dev/null 2>"$TMP/pf-err.txt") || pf_status=$?
+if [ "$pf_status" -ne 0 ] || [ "$pf_out" != "$TMP/pf/a b.tar.gz" ] \
+  || ! grep -q 'Archive created successfully' "$TMP/pf-err.txt"; then
+  echo "❌ --print-filename stdout test failed (status $pf_status, stdout '$pf_out')"
+  FAILED=1
+fi
+pf_status=0
+pf_out=$($SCRIPT "$TMP/random.bin" --split-size=1K --print-filename -o "$TMP/pf/s.tar" </dev/null 2>/dev/null) || pf_status=$?
+pf_expected=$(sed 's/ [^ ]*$//' "$TMP/pf/s.tar.parts.txt" 2>/dev/null || true)
+if [ "$pf_status" -ne 0 ] || [ -z "$pf_expected" ] || [ "$pf_out" != "$pf_expected" ] \
+  || [ "$(printf '%s\n' "$pf_out" | grep -c .)" -lt 2 ]; then
+  echo "❌ --print-filename split stdout test failed (status $pf_status, stdout '$pf_out')"
+  FAILED=1
+fi
+pf_status=0
+pf_out=$($SCRIPT "$TMP/random.bin" --print-filename -o /dev/stdout </dev/null 2>/dev/null) || pf_status=$?
+if [ "$pf_status" -ne 2 ] || [ -n "$pf_out" ]; then
+  echo "❌ --print-filename -o /dev/stdout test failed (status $pf_status)"
+  FAILED=1
+fi
+rm -rf "$TMP/pf" "$TMP/pf-err.txt"
+
 # Where hard links are not supported, files are moved into place instead
 nolink_dir="$PWD/$TMP/shims-nolink"
 mkdir -p "$nolink_dir"

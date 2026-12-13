@@ -9,6 +9,16 @@ for arg in "$@"; do
     fi
 done
 
+# With --print-filename, stdout carries only the archive's name (or its parts' names), for a
+# script to read: everything else fancy-tar and the tools it runs print goes to stderr. fd 9
+# keeps the real stdout for the names.
+for arg in "$@"; do
+    if [[ "$arg" == "--print-filename" ]]; then
+        exec 9>&1 1>&2
+        break
+    fi
+done
+
 # Help function - must be defined before argument parsing
 show_help() {
   echo "Usage: fancy-tar [options] <files...>"
@@ -1541,7 +1551,9 @@ refuse_status_output() {
             ;;
     esac
     # Catch other spellings of the same thing; /dev/null is fine even when stdout goes there too
-    if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ]; } && [ ! "$output" -ef /dev/null ]; then
+    # (with --print-filename, the real stdout is fd 9)
+    if { [ "$output" -ef /dev/stdout ] || [ "$output" -ef /dev/stderr ] \
+        || { [ "$print_filename" = true ] && [ "$output" -ef /dev/fd/9 ]; }; } && [ ! "$output" -ef /dev/null ]; then
         echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
         exit 2
     fi
@@ -3466,15 +3478,15 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             parts_file="${output}.parts.txt"
             if [ -f "$parts_file" ]; then
                 # Each line is a name, a space and its size; the name may contain spaces
-                sed 's/ [^ ]*$//' "$parts_file"
+                sed 's/ [^ ]*$//' "$parts_file" >&9
             else
                 # Fallback: try to glob
                 for f in "$output"*; do
-                    [ -f "$f" ] && echo "$f"
+                    [ -f "$f" ] && echo "$f" >&9
                 done
             fi
         else
-            echo "$output"
+            echo "$output" >&9
         fi
     fi
 
