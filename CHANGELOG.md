@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.9.0] - 2026-12-14
+
+This release changes some behaviour scripts may rely on: several option combinations that used to do the wrong thing quietly are now refused with exit 2, `--print-filename` keeps status output off stdout, and CSV manifests quote fields that need it. See **Changed** below.
+
+### Changed
+- **`--print-filename`** now sends every status line, warning and error to stderr, so stdout carries only the archive name, or a split run's part names, one per line, as the README describes. ([#51](https://github.com/jgiambona/fancy-tar/issues/51))
+- **CSV manifests** (`--manifest csv`/`csvhash`) quote a field holding a comma, a double quote or a line break, as RFC 4180 has it, and write the compression ratio with a decimal point in every locale. A name with a comma or a quote shifted every later column. Fields that need no quoting are unchanged. ([#54](https://github.com/jgiambona/fancy-tar/issues/54))
+- **New refusals (exit 2, before anything is written):**
+  - `--7z` with an output name not ending in `.7z`, and `--zip` with one not ending in `.zip`. 7z picked the format from the name, so `--7z -o out.zip` wrote a ZipCrypto zip while reporting 7z AES-256. A name without an extension still gets `.7z`/`.zip` added. ([#23](https://github.com/jgiambona/fancy-tar/issues/23), [#32](https://github.com/jgiambona/fancy-tar/issues/32))
+  - Encryption with no password when there is no terminal to ask on. It used to fall back to the fixed password `test`. The prompt also refuses an empty password. ([#19](https://github.com/jgiambona/fancy-tar/issues/19))
+  - `--recipient` without `--encrypt=gpg`. It was silently dropped, so the archive was written unencrypted or under a password. ([#36](https://github.com/jgiambona/fancy-tar/issues/36))
+  - A password-protected split zip (`--zip --split-size` with a password); use `--7z` instead. ([#22](https://github.com/jgiambona/fancy-tar/issues/22))
+  - `-o` naming a directory, or a value starting with `-` (write `./-name`). ([#42](https://github.com/jgiambona/fancy-tar/issues/42), [#46](https://github.com/jgiambona/fancy-tar/issues/46))
+
+### Security
+- **Split archives with `--encrypt`** encrypted only the first part, leaving the other parts in plaintext while reporting "Encryption complete". Split tar is now encrypted before it is split, so every part is ciphertext; split 7z gets its password like an unsplit one. ([#22](https://github.com/jgiambona/fancy-tar/issues/22))
+- **Passwords** are passed to 7z, gpg and openssl through a pipe instead of on the command line, where other users could read them in the process list. ([#8](https://github.com/jgiambona/fancy-tar/issues/8))
+- **`--7z` with a password** now encrypts the archive's headers too (`-mhe=on`), as `--help` promised, so file names are not stored in the clear. ([#33](https://github.com/jgiambona/fancy-tar/issues/33))
+- **Outputs are built in a private directory** and moved into place at the end, all or nothing, so a symlink or a file that appears at an output name during the run is never followed or overwritten. ([#7](https://github.com/jgiambona/fancy-tar/issues/7))
+
+### Fixed
+- **tar failures** in archive pipelines were reported as success. A tar that warns (a file changed while read) keeps the archive and exits 1; any other failure exits 2 with nothing written. ([#11](https://github.com/jgiambona/fancy-tar/issues/11))
+- **`--hash`** works where Perl's `shasum` is not installed (a minimal Fedora), using `sha256sum`, `shasum` or `openssl`; with none of them it is refused up front, and csvhash marks its files `N/A (no hash tool)` instead of writing `NO_HASH_TOOL_FOUND` as a hash. ([#57](https://github.com/jgiambona/fancy-tar/issues/57))
+- **Manifests** list what is actually in the archive, read by the format built rather than the output's name, and list a split set whole; csvhash gives each member its own hash for names with wildcards, control characters, leading `-` or `@`, and hard links. A manifest or parts list that cannot be written stops the run. ([#14](https://github.com/jgiambona/fancy-tar/issues/14), [#28](https://github.com/jgiambona/fancy-tar/issues/28), [#41](https://github.com/jgiambona/fancy-tar/issues/41))
+- **Split archives:** the summary reports the total size of all parts; zip's `.z01`… parts are listed and hashed; the printed reassembly commands work as pasted for any name. ([#10](https://github.com/jgiambona/fancy-tar/issues/10), [#13](https://github.com/jgiambona/fancy-tar/issues/13))
+- **File names:** GNU tar no longer reads a backslash in a name as an escape (a file could be lost); `--files-from` reads each line as one pattern and works without other inputs; names `echo` would alter are kept; output names starting with `-` no longer reach tools as options; gpg gets `--recipient` arguments as given. ([#38](https://github.com/jgiambona/fancy-tar/issues/38), [#45](https://github.com/jgiambona/fancy-tar/issues/45), [#46](https://github.com/jgiambona/fancy-tar/issues/46))
+- **7z without an extension:** the `.7z` 7z adds is checked and reported. ([#9](https://github.com/jgiambona/fancy-tar/issues/9))
+- **Renames** of an existing output are built from the file name only (`-o my.dir/backup` became `my_1.dir/backup`). ([#16](https://github.com/jgiambona/fancy-tar/issues/16))
+- **`--self-test`** no longer waits for input when stdin is not a terminal. ([#12](https://github.com/jgiambona/fancy-tar/issues/12))
+- **bsdtar without pv** (macOS) builds tar archives correctly; `update_version.sh` works with BSD sed. ([#15](https://github.com/jgiambona/fancy-tar/issues/15), [#17](https://github.com/jgiambona/fancy-tar/issues/17))
+
 ## [1.8.6] - 2026-12-09
 
 ### Fixed
