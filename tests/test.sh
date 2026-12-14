@@ -2838,6 +2838,64 @@ for qn_fmt in tar zip 7z; do
 done
 rm -rf "$qn"
 
+# A directory whose names together pass ARG_MAX is archived whole (#62): tar, zip and 7z get
+# the names in a list file, not as arguments, split or not, with --exclude applied. The
+# paths are long (three 200-character directories, well within macOS's 1024-byte PATH_MAX),
+# so a few thousand empty files are enough. "trail " is one 7z and zip take as an argument.
+many="$TMP/many"
+rm -rf "$many" && mkdir -p "$many"
+many_dir=in
+for many_i in 1 2 3; do
+  many_dir="$many_dir/$(printf 'd%.0s' {1..200})$many_i"
+done
+mkdir -p "$many/$many_dir"
+many_count=$(( $(getconf ARG_MAX) / (${#many_dir} + 12) + 100 ))
+for ((many_i = 0; many_i < many_count; many_i++)); do
+  : > "$many/$many_dir/f$many_i.txt"
+done
+for many_i in 1 2 3 4 5; do
+  : > "$many/$many_dir/f$many_i.skip"
+done
+: > "$many/$many_dir/trail "
+(cd "$many" && find in -type f | LC_ALL=C sort > all.lst && grep -v '\.skip$' all.lst > kept.lst)
+while IFS='|' read -r many_tool many_opts many_out; do
+  if ! command -v "$many_tool" >/dev/null 2>&1 \
+    || { [[ "$many_opts" == *--zip*--split* ]] && ! command -v 7z >/dev/null 2>&1; }; then
+    echo "ℹ️  Skipped many files test ($many_opts: not installed)"
+    continue
+  fi
+  rm -f "$many"/o.*
+  many_status=0
+  (set -f; cd "$many" && "$script_path" in $many_opts -o "$many_out" </dev/null >run.log 2>&1) || many_status=$?
+  # (|| true: under set -e a failed listing would end the suite rather than be reported below)
+  case "$many_opts" in
+    *--zip*--split*) 7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--zip*) unzip -Z1 "$many/$many_out" 2>/dev/null ;;
+    *--7z*--split*) 7z l -slt "$many/$many_out.001" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--7z*) 7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--split*) cat "$many/$many_out" "$many/$many_out".[a-z][a-z] 2>/dev/null | tar -tzf - 2>/dev/null ;;
+    *) tar -tzf "$many/$many_out" 2>/dev/null ;;
+  esac | LC_ALL=C sort > "$many/got.lst" || true
+  many_want=all.lst
+  [[ "$many_opts" == *--exclude* ]] && many_want=kept.lst
+  if [ "$many_status" -ne 0 ] || ! cmp -s "$many/got.lst" "$many/$many_want"; then
+    echo "❌ Many files test failed ($many_opts: status $many_status, $(wc -l < "$many/got.lst") of $(wc -l < "$many/$many_want") names)"
+    tail -3 "$many/run.log"
+    FAILED=1
+  fi
+done <<'EOF'
+tar||o.tar.gz
+tar|--exclude=*.skip|o.tar.gz
+tar|--split-size=64K|o.tar.gz
+zip|--zip|o.zip
+zip|--zip --exclude=*.skip|o.zip
+zip|--zip --split-size=64K|o.zip
+7z|--7z|o.7z
+7z|--7z --exclude=*.skip|o.7z
+7z|--7z --split-size=64K|o.7z
+EOF
+rm -rf "$many"
+
 # Final cleanup
 cleanup
 echo

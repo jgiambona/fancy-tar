@@ -351,18 +351,51 @@ parts_total() {
         END { if (bad || NR == 0) print "n/a", NR; else printf "%.0f %d\n", total, NR }' "$1" 2>/dev/null
 }
 
-# Fill seven_zip_files with the names given, for 7z a or zip: a name starting with - or @
-# is given as ./name, as 7z reads -name as a switch and @name as a list file (p7zip has no
-# --), and zip reads -name as an option. Both store it without the ./.
+# Split the names given (after list file $1) for 7z a or zip: most go to list file $1, a
+# name a line, which 7z reads as @$1 (with -scsUTF-8) and zip as -@ on stdin, so that a long
+# list does not pass the system's limit on arguments (ARG_MAX). seven_zip_files gets the
+# names a list would change, for the command line: 7z trims spaces and tabs at either end of
+# a line and the quotes around it, and splits a line at a carriage return, which zip drops;
+# and 7-Zip cannot read a name from a list that is not UTF-8 (iconv -c drops what is not, so
+# the names it changes are those). Without iconv every name goes on the command line. On
+# the command line a name starting with - or @ is given as ./name, as 7z reads -name as a
+# switch and @name as a list file (p7zip has no --), and zip reads -name as an option. Both
+# store it without the ./.
 seven_zip_names() {
+    local list="$1" f utf8
+    shift
     seven_zip_files=( )
-    local f
+    printf '%s\0' "$@" > "$list.all" || return 1
+    if command -v iconv >/dev/null 2>&1; then
+        iconv -c -f UTF-8 -t UTF-8 < "$list.all" > "$list.utf8" 2>/dev/null
+    else
+        : > "$list.utf8"
+    fi
     for f in "$@"; do
+        IFS= read -r -d '' utf8 <&4 || utf8=""
         case "$f" in
-            -*|@*) f="./$f" ;;
+            [[:space:]\"]*|*[[:space:]\"]|*$'\r'*|*$'\n'*) utf8="" ;;
         esac
-        seven_zip_files+=("$f")
-    done
+        if [ "$utf8" = "$f" ]; then
+            printf '%s\n' "$f" >&5
+        else
+            case "$f" in
+                -*|@*) f="./$f" ;;
+            esac
+            seven_zip_files+=("$f")
+        fi
+    done 4< "$list.utf8" 5> "$list" || return 1
+    rm -f "$list.all" "$list.utf8"
+}
+
+# Write the names given (after list file $1) to list file $1, each ended by a NUL, for tar
+# --null -T, so that a long list does not pass ARG_MAX. GNU tar and bsdtar read every name
+# there as it is: with --null neither reads a name as an option (-C), and GNU tar is given
+# --no-unquote before it (see tar_create_opts).
+tar_names() {
+    local list="$1"
+    shift
+    printf '%s\0' "$@" > "$list"
 }
 
 # As wait_untied, for the background create_split_archive, whose detached_pid the main shell
@@ -493,24 +526,30 @@ create_split_archive() {
     trap cleanup_split_parts ERR
 
     local split_success=false pipe_status=0
-    if [[ "$output" == *.zip ]]; then
-        seven_zip_names "${input_files[@]}"
-        show_command "Creating split ZIP archive" zip -s "$split_size" "$output" "${seven_zip_files[@]}"
-        if zip -s "$split_size" "$output" "${seven_zip_files[@]}"; then
+    # The names go to zip, 7z and tar in a list file (see seven_zip_names and tar_names)
+    local names_list="$file_list_dir/names.lst" tar_list="$file_list_dir/tar.lst"
+    if [[ "$output" == *.zip || "$output" == *.7z ]] \
+        && ! seven_zip_names "$names_list" "${input_files[@]}"; then
+        echo "Error: Could not write the list of files to archive."
+    elif [[ "$output" == *.zip ]]; then
+        show_command "Creating split ZIP archive" zip -s "$split_size" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
+        if zip -s "$split_size" -@ "$output" "${seven_zip_files[@]}" < "$names_list"; then
             split_success=true
         fi
-    elif [[ "$output" == *.7z ]] && seven_zip_names "${input_files[@]}" && have_password; then
+    elif [[ "$output" == *.7z ]] && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
-        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -t7z -spf2 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"
-        if 7z a -sae -t7z -spf2 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}"; then
+        show_command "Creating split 7z archive" 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
+    elif ! tar_names "$tar_list" "${input_files[@]}"; then
+        echo "Error: Could not write the list of files to archive."
     else
         local compression_cmd=""
         if [[ "$output" == *.gz ]]; then
@@ -525,12 +564,12 @@ create_split_archive() {
         # or openssl on file descriptor 3, as stdin carries the archive.
         local encrypt_cmd=( )
         split_encrypt_command encrypt_cmd
-        local shown_stages=( tar -cf - "${tar_create_opts[@]}" -- "${input_files[@]}" )
+        local shown_stages=( tar -cf - "${tar_create_opts[@]}" --null -T "$tar_list" )
         [ -n "$compression_cmd" ] && shown_stages+=( "|" $compression_cmd )
         [ ${#encrypt_cmd[@]} -gt 0 ] && shown_stages+=( "|" "${encrypt_cmd[@]}" )
         shown_stages+=( "|" split -b "$split_size" - "$output." )
         show_command "Creating split tar archive" "${shown_stages[@]}"
-        ( tar -cf - "${tar_create_opts[@]}" -- "${input_files[@]}" | split_compress "$compression_cmd" \
+        ( tar -cf - "${tar_create_opts[@]}" --null -T "$tar_list" | split_compress "$compression_cmd" \
             | split_encrypt "${encrypt_cmd[@]}" | split -b "$split_size" - "$output."
           pipeline_status "tar ${compression_cmd%% *}${compression_cmd:+ }${encrypt_cmd[0]}${encrypt_cmd[0]:+ }split" \
             "${PIPESTATUS[0]}" ${compression_cmd:+"${PIPESTATUS[1]}"} \
@@ -1789,14 +1828,14 @@ human_readable_size() {
     echo "${formatted}${units[$unit]}"
 }
 
-# Function to calculate total size using ls for accuracy
+# Print the total size in bytes of the files in FILTERED_FILES, from one stat for them all
+# rather than a process per file (#62). GNU stat takes -c and BSD stat -f; without -L a
+# symbolic link counts as the link, as tar stores it. A file stat cannot read counts as 0.
 calculate_total_size() {
-    local total=0
-    for file in "${FILTERED_FILES[@]}"; do
-        # For filtered files, use ls directly since they're already individual files
-        size=$(ls -l -- "$file" 2>/dev/null | awk '{print $5}')
-        total=$((total + size))
-    done
+    local total format=(-c %s)
+    stat -c %s / >/dev/null 2>&1 || format=(-f %z)
+    total=$(printf '%s\0' "${FILTERED_FILES[@]}" | xargs -0 stat "${format[@]}" -- 2>/dev/null \
+        | awk '{ total += $1 } END { printf "%.0f\n", total }')
     
     # Debug output
     if [ -n "$DEBUG" ]; then
@@ -2055,7 +2094,7 @@ filter_files() {
             local excluded=false
             while IFS= read -r pattern; do
                 # Use glob matching for exclude
-                if [[ $(basename -- "$file") == $pattern ]]; then
+                if [[ ${file##*/} == $pattern ]]; then
                     excluded=true
                     break
                 fi
@@ -2085,7 +2124,7 @@ filter_files() {
             local included=false
             while IFS= read -r pattern; do
                 # Use glob matching for include
-                if [[ $(basename -- "$file") == $pattern ]]; then
+                if [[ ${file##*/} == $pattern ]]; then
                     included=true
                     break
                 fi
@@ -2134,13 +2173,8 @@ create_archive() {
         done
     fi
     
-    # Get total size for progress indicator
-    local total_size=0
-    for file in "${filtered_files[@]}"; do
-        size=$(ls -l -- "$file" 2>/dev/null | awk '{print $5}')
-        total_size=$((total_size + size))
-    done
-    
+    # The progress indicator uses total_size, from calculate_total_size
+
     # Build the base tar command
     local tar_args=("-c")
     local file_counter=0
@@ -2168,14 +2202,21 @@ create_archive() {
         have_pv=true
     fi
     
+    # The names go to tar in a list file (see tar_names)
+    local tar_list="$file_list_dir/tar.lst"
+    if ! tar_names "$tar_list" "${filtered_files[@]}"; then
+        echo "Error: Could not write the list of files to archive."
+        return 1
+    fi
+
     # Start timing just before compression begins
     start_time=$(date +%s.%N)
     
     if [ "$have_pv" = true ]; then
         # Use pv for progress monitoring. tar writes to the pipe (-f -), not to $TAPE or
-        # its built-in default device. "--" ends the options, so a file named like one
-        # (-v.txt) is archived.
-        local pipe_args=(-c -f - "${tar_create_opts[@]}" -- "${filtered_files[@]}")
+        # its built-in default device. A file named like an option (-v.txt) is archived, as
+        # tar reads none from the list.
+        local pipe_args=(-c -f - "${tar_create_opts[@]}" --null -T "$tar_list")
         if [ -n "$compression_tool" ]; then
             show_command "Creating tar archive with compression and progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" "|" "$compression_tool" ">" "$output"
             if [ -n "$DEBUG" ]; then
@@ -2195,7 +2236,7 @@ create_archive() {
         archive_pid=$!
     else
         # Fall back to regular tar with appropriate compression. The options go before the
-        # file list (bsdtar reads everything after it as files), and "--" before the list.
+        # file list (bsdtar reads everything after it as files).
         tar_args=("-c")
         if [ -n "$compression_tool" ]; then
             case "$compression_tool" in
@@ -2210,7 +2251,7 @@ create_archive() {
                     ;;
             esac
         fi
-        tar_args+=("-f" "$output" "${tar_create_opts[@]}" -- "${filtered_files[@]}")
+        tar_args+=("-f" "$output" "${tar_create_opts[@]}" --null -T "$tar_list")
         
         show_command "Creating tar archive" "tar" "${tar_args[@]}"
         if [ -n "$DEBUG" ]; then
@@ -3032,7 +3073,7 @@ if [ "$show_tree" = true ]; then
                 find "$file" -type f | sed 's/[^/]*\//  /g'
             fi
         else
-            echo "  $(basename -- "$file")"
+            echo "  ${file##*/}"
         fi
     done
     echo
@@ -3051,6 +3092,11 @@ else
     progress_file=$(mktemp)
     sevenz_log=$(mktemp)
     zip_log=$(mktemp)
+fi
+# The list files that give tar, zip and 7z the names to archive (see tar_names)
+if ! file_list_dir=$(mktemp -d); then
+    echo "Error: Could not create a temporary directory for the list of files to archive."
+    exit 1
 fi
 
 # Start progress monitoring in background
@@ -3084,6 +3130,9 @@ cleanup_on_exit() {
     cleanup_progress
     if [ -n "$split_untied_dir" ]; then
         rm -rf "$split_untied_dir"
+    fi
+    if [ -n "$file_list_dir" ]; then
+        rm -rf "$file_list_dir"
     fi
     if [ "$publishing" = true ]; then
         unpublish
@@ -3175,17 +3224,21 @@ elif [ "$use_7z" = true ]; then
     debug_log "Launching 7z with parent PID: $$"
     # -spf2 stores an absolute path as tar does, without the leading /, rather than as a bare
     # name that another file's could collide with (a relative ../ path is still stored bare)
-    seven_zip_names "${FILTERED_FILES[@]}"
+    names_list="$file_list_dir/names.lst"
+    if ! seven_zip_names "$names_list" "${FILTERED_FILES[@]}"; then
+        echo "Error: Could not write the list of files to archive."
+        exit 1
+    fi
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
         # -mhe=on encrypts the headers too, so the names cannot be listed without it
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}")
+        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
         password_via_7z=true
     else
-        cmd_7z=(7z a -sae -t7z -spf2 -mx="$compression_level" "$output" "${seven_zip_files[@]}")
+        cmd_7z=(7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
@@ -3198,13 +3251,17 @@ elif [ "$use_7z" = true ]; then
 elif [ "$use_zip" = true ]; then
     start_time=$(date +%s.%N)
     debug_log "Launching zip with parent PID: $$"
+    names_list="$file_list_dir/names.lst"
+    if ! seven_zip_names "$names_list" "${FILTERED_FILES[@]}"; then
+        echo "Error: Could not write the list of files to archive."
+        exit 1
+    fi
     if have_password && command -v 7z >/dev/null 2>&1; then
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
         # a name starting with @ or - from being read as a list file or a switch.
-        seven_zip_names "${FILTERED_FILES[@]}"
-        cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -p "$output" "${seven_zip_files[@]}")
+        cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         feed_password 2 | "${cmd_zip[@]}" > "$zip_log" 2>&1 &
@@ -3212,16 +3269,14 @@ elif [ "$use_zip" = true ]; then
     elif have_password; then
         echo "⚠️  7z is not installed, so zip gets the password on its command line, where other"
         echo "   local users can see it while zip runs. Install 7z, or use --7z or --encrypt, to avoid this."
-        seven_zip_names "${FILTERED_FILES[@]}"
-        show_command "Creating ZIP archive" zip -e -P "********" "$output" "${seven_zip_files[@]}"
+        show_command "Creating ZIP archive" zip -e -P "********" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
         # Untraced, so --debug does not print the password
-        ( { set +x; } 2>/dev/null; exec zip -e -P "$password" "$output" "${seven_zip_files[@]}" ) > "$zip_log" 2>&1 &
+        ( { set +x; } 2>/dev/null; exec zip -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" > "$zip_log" 2>&1 &
     else
-        seven_zip_names "${FILTERED_FILES[@]}"
-        cmd_zip=(zip "$output" "${seven_zip_files[@]}")
-        show_command "Creating ZIP archive" "${cmd_zip[@]}"
-        debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
-        "${cmd_zip[@]}" > "$zip_log" 2>&1 &
+        cmd_zip=(zip -@ "$output" "${seven_zip_files[@]}")
+        show_command "Creating ZIP archive" "${cmd_zip[@]}" "<" "$names_list"
+        debug_log "zip command: ${cmd_zip[*]} < $names_list > $zip_log 2>&1 &"
+        "${cmd_zip[@]}" < "$names_list" > "$zip_log" 2>&1 &
     fi
     archive_pid=$!
     [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
