@@ -358,7 +358,7 @@ parts_total() {
 # - for both, a name with a carriage return or a line break (7z splits the line there, and
 #   zip drops it), and - (zip reads stdin for it);
 # - for 7z, a name with a space, tab or quote at either end (it trims them, and the quotes
-#   around a line), or a U+FEFF (p7zip rejects the list); and one that is not UTF-8 (7-Zip
+#   around a line), or a U+FEFF or U+FFFE (p7zip rejects the list); and one that is not UTF-8 (7-Zip
 #   cannot read it from a list), or not ASCII when 7z says Utf16=off (p7zip 16.02 in a
 #   locale that is not UTF-8, which does not find such a name from a list). iconv -c drops
 #   the bytes that are not UTF-8, and tr those not ASCII (for Utf16=off, or without iconv),
@@ -386,7 +386,7 @@ seven_zip_names() {
         esac
         if [ "$tool" = 7z ]; then
             case "$f" in
-                [[:space:]\"]*|*[[:space:]\"]|*$'\xef\xbb\xbf'*) kept="" ;;
+                [[:space:]\"]*|*[[:space:]\"]|*$'\xef\xbb\xbf'*|*$'\xef\xbf\xbe'*) kept="" ;;
             esac
         fi
         if [ "$kept" = "$f" ]; then
@@ -2809,6 +2809,8 @@ fi
 stage=""
 keep_stage=false
 publishing=false
+# Set below; cleared here so that the exit trap never removes a directory named in the environment
+file_list_dir=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
