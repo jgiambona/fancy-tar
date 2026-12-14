@@ -34,6 +34,8 @@ echo "Test file" > "$TMP/sample.txt"
 # Check a .sha256 file ($1) with sha256sum or shasum, whichever this machine has (fancy-tar
 # needs neither in particular)
 sha_check() {
+  # (macOS's sha256sum -c passes an empty file)
+  [ -s "$1" ] || return 1
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -c "$1"
   else
