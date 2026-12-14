@@ -2850,6 +2850,8 @@ for many_i in 1 2 3; do
 done
 mkdir -p "$many/$many_dir"
 many_count=$(( $(getconf ARG_MAX) / (${#many_dir} + 12) + 100 ))
+# (ARG_MAX follows the stack limit on Linux: ulimit -s unlimited would ask for millions)
+[ "$many_count" -gt 20000 ] && many_count=20000
 for ((many_i = 0; many_i < many_count; many_i++)); do
   : > "$many/$many_dir/f$many_i.txt"
 done
@@ -2860,7 +2862,8 @@ done
 (cd "$many" && find in -type f | LC_ALL=C sort > all.lst && grep -v '\.skip$' all.lst > kept.lst)
 while IFS='|' read -r many_tool many_opts many_out; do
   if ! command -v "$many_tool" >/dev/null 2>&1 \
-    || { [[ "$many_opts" == *--zip*--split* ]] && ! command -v 7z >/dev/null 2>&1; }; then
+    || { [[ "$many_opts" == *--zip*--split* ]] && ! command -v 7z >/dev/null 2>&1; } \
+    || { [[ "$many_opts" == *--zip* ]] && ! command -v unzip >/dev/null 2>&1; }; then
     echo "ℹ️  Skipped many files test ($many_opts: not installed)"
     continue
   fi
@@ -2895,6 +2898,70 @@ zip|--zip --split-size=64K|o.zip
 7z|--7z --split-size=64K|o.7z
 EOF
 rm -rf "$many"
+
+# Names a list file would change are still archived whole, by each tool that reads a list
+# (#62): - (zip reads stdin for it, and GNU stat measures stdin), -C (tar's chdir, read as a
+# name with --null), a carriage return (7z splits the line there, and zip drops it), a
+# U+FEFF (p7zip rejects the list), and on Linux a name that is not UTF-8 (7-Zip cannot read
+# it from a list). 7z runs in a UTF-8 locale when there is one and in C (p7zip 16.02 does not
+# find a name outside ASCII from a list there). --include keeps the .txt files only. The run
+# archives . from inside the directory, so that the names are given bare (-, not ./-).
+le="$TMP/list-edge"
+le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' 'ok.txt')
+le_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)
+while IFS='|' read -r le_fmt le_opts le_locale; do
+  if ! command -v "$le_fmt" >/dev/null 2>&1 \
+    || { [ "$le_fmt" = zip ] && ! command -v 7z >/dev/null 2>&1; }; then
+    echo "ℹ️  Skipped list edge name test ($le_opts: not installed)"
+    continue
+  fi
+  [ "$le_locale" = utf8 ] && le_locale=$le_utf8
+  if [ -z "$le_locale" ]; then
+    echo "ℹ️  Skipped list edge name test ($le_opts: no UTF-8 locale)"
+    continue
+  fi
+  rm -rf "$le" && mkdir -p "$le/in" "$le/out"
+  le_i=0
+  for le_name in "${le_names[@]}" $'caf\xe9.txt' skip.log; do
+    { printf "%s-$le_i" "$le_name" > "$le/in/$le_name"; } 2>/dev/null || true
+    le_i=$((le_i + 1))
+  done
+  le_status=0
+  (cd "$le/in" && LC_ALL=$le_locale "$script_path" . $le_opts --include='*.txt' --include=- --include=-C \
+    -o "../o.$le_fmt" </dev/null >../run.log 2>&1) || le_status=$?
+  case "$le_opts" in
+    -n) tar -xf "$le/o.tar" -C "$le/out" 2>/dev/null || true ;;
+    *--password*) (cd "$le/out" && 7z x -y -ppw-le ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
+    *--split*) (cd "$le/out" && 7z x -y ../o.$le_fmt.001) </dev/null >/dev/null 2>&1 || true ;;
+    *) (cd "$le/out" && 7z x -y ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
+  esac
+  le_bad=""
+  le_i=0
+  for le_name in "${le_names[@]}" $'caf\xe9.txt' skip.log; do
+    if [ -e "$le/in/$le_name" ] && [ "$le_name" != skip.log ]; then
+      [ "$(cat "$le/out/$le_name" 2>/dev/null)" = "$le_name-$le_i" ] || le_bad+=" $(printf %q "$le_name")"
+    fi
+    le_i=$((le_i + 1))
+  done
+  [ -e "$le/out/skip.log" ] && le_bad+=" skip.log"
+  # The total counts every file but skip.log, - included (GNU stat would give stdin's size)
+  le_total=$(cd "$le/in" && cat -- ./- ./-C ./*.txt 2>/dev/null | wc -c | tr -d ' ')
+  le_shown=$(cd "$le" && eval "$(sed -n '/^human_readable_size() {/,/^}/p' "$script_path")" \
+    && human_readable_size "$le_total" 3)
+  grep -qF "Total size: $le_shown" "$le/run.log" || le_bad+=" (total not $le_shown)"
+  if [ "$le_status" -ne 0 ] || [ -n "$le_bad" ]; then
+    echo "❌ List edge name test failed ($le_opts in $le_locale: status $le_status, wrong:$le_bad)"
+    FAILED=1
+  fi
+done <<'EOF'
+tar|-n|C
+zip|--zip|C
+zip|--zip --password=pw-le|C
+7z|--7z|utf8
+7z|--7z|C
+7z|--7z --split-size=1K|utf8
+EOF
+rm -rf "$le"
 
 # Final cleanup
 cleanup
