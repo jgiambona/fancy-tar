@@ -2841,7 +2841,8 @@ rm -rf "$qn"
 # A directory whose names together pass ARG_MAX is archived whole (#62): tar, zip and 7z get
 # the names in a list file, not as arguments, split or not, with --exclude applied. The
 # paths are long (three 200-character directories, well within macOS's 1024-byte PATH_MAX),
-# so a few thousand empty files are enough. "trail " is one 7z and zip take as an argument.
+# so a few thousand empty files are enough. "trail " goes to 7z as an argument (7z would trim
+# it in a list) and to zip in the list.
 many="$TMP/many"
 rm -rf "$many" && mkdir -p "$many"
 many_dir=in
@@ -2903,8 +2904,8 @@ rm -rf "$many"
 # (#62): - (zip reads stdin for it, and GNU stat measures stdin), -C (tar's chdir, read as a
 # name with --null), a carriage return (7z splits the line there, and zip drops it), a
 # U+FEFF (p7zip rejects the list), and on Linux a name that is not UTF-8 (7-Zip cannot read
-# it from a list). 7z runs in a UTF-8 locale when there is one and in C (p7zip 16.02 does not
-# find a name outside ASCII from a list there). --include keeps the .txt files only. The run
+# it from a list). 7z runs in a UTF-8 locale when there is one and in C (where p7zip 16.02,
+# with Utf16=off, does not find a name outside ASCII from a list). --include keeps the .txt files only. The run
 # archives . from inside the directory, so that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
 le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' 'ok.txt')
@@ -2929,11 +2930,12 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
   le_status=0
   (cd "$le/in" && LC_ALL=$le_locale "$script_path" . $le_opts --include='*.txt' --include=- --include=-C \
     -o "../o.$le_fmt" </dev/null >../run.log 2>&1) || le_status=$?
+  # (extracted in the same locale, as p7zip writes a name outside ASCII by it)
   case "$le_opts" in
-    -n) tar -xf "$le/o.tar" -C "$le/out" 2>/dev/null || true ;;
-    *--password*) (cd "$le/out" && 7z x -y -ppw-le ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
-    *--split*) (cd "$le/out" && 7z x -y ../o.$le_fmt.001) </dev/null >/dev/null 2>&1 || true ;;
-    *) (cd "$le/out" && 7z x -y ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
+    -n) LC_ALL=$le_locale tar -xf "$le/o.tar" -C "$le/out" 2>/dev/null || true ;;
+    *--password*) (cd "$le/out" && LC_ALL=$le_locale 7z x -y -ppw-le ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
+    *--split*) (cd "$le/out" && LC_ALL=$le_locale 7z x -y ../o.$le_fmt.001) </dev/null >/dev/null 2>&1 || true ;;
+    *) (cd "$le/out" && LC_ALL=$le_locale 7z x -y ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
   esac
   le_bad=""
   le_i=0

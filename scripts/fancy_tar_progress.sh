@@ -358,10 +358,11 @@ parts_total() {
 # - for both, a name with a carriage return or a line break (7z splits the line there, and
 #   zip drops it), and - (zip reads stdin for it);
 # - for 7z, a name with a space, tab or quote at either end (it trims them, and the quotes
-#   around a line), or a U+FEFF (p7zip rejects the list), and one that is not ASCII unless
-#   the locale is UTF-8 (p7zip 16.02 does not find it), or then not UTF-8 (7-Zip cannot read
-#   it from a list). iconv -c drops the bytes that are not UTF-8, and tr those not ASCII
-#   (when there is no iconv), so the names they change are those.
+#   around a line), or a U+FEFF (p7zip rejects the list); and one that is not UTF-8 (7-Zip
+#   cannot read it from a list), or not ASCII when 7z says Utf16=off (p7zip 16.02 in a
+#   locale that is not UTF-8, which does not find such a name from a list). iconv -c drops
+#   the bytes that are not UTF-8, and tr those not ASCII (for Utf16=off, or without iconv),
+#   so the names they change are those.
 # On the command line a name starting with - or @ is given as ./name, as 7z reads -name as a
 # switch and @name as a list file (p7zip has no --), and zip reads -name as an option. Both
 # store it without the ./.
@@ -372,7 +373,7 @@ seven_zip_names() {
     printf '%s\0' "$@" > "$list.all" || return 1
     if [ "$tool" = zip ]; then
         : > "$list.kept"
-    elif [ "$(locale charmap 2>/dev/null)" = UTF-8 ] && command -v iconv >/dev/null 2>&1; then
+    elif ! 7z </dev/null 2>/dev/null | grep -q 'Utf16=off' && command -v iconv >/dev/null 2>&1; then
         iconv -c -f UTF-8 -t UTF-8 < "$list.all" > "$list.kept" 2>/dev/null
     else
         LC_ALL=C tr -d '\200-\377' < "$list.all" > "$list.kept" || return 1
@@ -538,7 +539,8 @@ create_split_archive() {
     trap cleanup_split_parts ERR
 
     local split_success=false pipe_status=0
-    # The names go to zip, 7z and tar in a list file (see seven_zip_names and tar_names)
+    # The names go to zip, 7z and tar in a list file (see seven_zip_names and tar_names). A
+    # split zip is always made by zip -s, and a split 7z by 7z.
     local names_list="$file_list_dir/names.lst" tar_list="$file_list_dir/tar.lst"
     if [[ "$output" == *.zip || "$output" == *.7z ]] \
         && ! seven_zip_names "${output##*.}" "$names_list" "${input_files[@]}"; then
