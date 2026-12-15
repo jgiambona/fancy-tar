@@ -3022,21 +3022,29 @@ rm -rf "$fx"
 # named by split_untied_dir and split_untied_file in the environment, and does not signal
 # the process group that file names
 ev="$TMP/env-untied"
-mkdir -p "$ev/keep"
-perl -e 'setpgrp(0, 0); sleep 60' &
-ev_pid=$!
-sleep 0.2
-echo "$ev_pid" > "$ev/keep/pid"
-ev_status=0
-split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
-  $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
-if [ "$ev_status" -ne 0 ] || [ ! -f "$ev/keep/pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
-  echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
-  FAILED=1
+if command -v perl >/dev/null 2>&1; then
+  mkdir -p "$ev/keep"
+  # The process writes the PID file only once it leads its own process group
+  perl -e 'setpgrp(0, 0); open(my $f, ">", "$ARGV[0].tmp") or die; print $f "$$\n"; close $f;
+    rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 60' "$ev/keep/pid" &
+  ev_pid=$!
+  for ev_i in $(seq 1 50); do
+    [ -s "$ev/keep/pid" ] && break
+    sleep 0.1
+  done
+  ev_status=0
+  split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
+    $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
+  if [ "$ev_status" -ne 0 ] || [ ! -s "$ev/keep/pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+    echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+    FAILED=1
+  fi
+  kill "$ev_pid" 2>/dev/null || true
+  wait "$ev_pid" 2>/dev/null || true
+  rm -rf "$ev"
+else
+  echo "ℹ️  Skipped inherited split_untied_dir test (needs perl)"
 fi
-kill "$ev_pid" 2>/dev/null || true
-wait "$ev_pid" 2>/dev/null || true
-rm -rf "$ev"
 
 # Final cleanup
 cleanup
