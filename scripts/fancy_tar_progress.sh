@@ -64,7 +64,7 @@ show_help() {
   echo "                       • text: Flat list of all files (.txt)"
   echo "                       • csv: CSV with columns: Path, Compressed Size, Uncompressed Size, Compression Ratio, File Type, Depth, Attributes, Timestamp (.csv)"
   echo "                       • csvhash: Like csv, but also includes a SHA256 hash per file (.csv)"
-  echo "                       In csv and csvhash, a Path starting with = + - @, a tab or a carriage"
+  echo "                       In csv and csvhash, a Path starting with = + - @ ', a tab or a carriage"
   echo "                       return gets a ' in front, so a spreadsheet does not read it as a formula"
   echo "  --exclude <pattern>   Exclude files matching the pattern (can be used multiple times)"
   echo "  --include <pattern>   Include only files matching the pattern (can be used multiple times)"
@@ -1183,11 +1183,12 @@ write_manifest() {
     # The Path field: a name starting with =, +, -, @, a tab or a carriage return gets a ' in
     # front of it and is quoted, so that a spreadsheet opening the manifest reads it as text,
     # not as a formula (as OWASP advises for CSV files). The name was chosen by whoever made
-    # the file, so the ' is part of the field: strip it to get the name back.
+    # the file. One starting with ' gets one too, so that dropping one leading ' from a Path
+    # that starts with ' always gives the name back.
     csv_path() {
         local v="$1"
         case "$v" in
-            [=+@-]*|$'\t'*|$'\r'*)
+            [=+@-]*|\'*|$'\t'*|$'\r'*)
                 v="'$v"
                 printf '"%s"' "${v//\"/\"\"}"
                 return
@@ -1251,7 +1252,7 @@ write_manifest() {
                 fi
                 row="$row,$(csv_field "$sha256")"
             fi
-            echo "$row" >> "$built" || wrote=false
+            printf '%s\n' "$row" >> "$built" || wrote=false
         done
     elif [[ "$format" == "tree" ]]; then
         echo "Archive Tree View:" > "$built" || wrote=false

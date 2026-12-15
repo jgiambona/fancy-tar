@@ -998,7 +998,8 @@ for mode in pv plain split; do
   listed=$(if [ "$mode" = split ]; then sed 's/ [^ ]*$//' "$dash_out/d.tar.gz.parts.txt" | while IFS= read -r part; do cat "$part"; done
     else cat "$dash_out/d.tar.gz"; fi 2>/dev/null | tar -tzf - 2>/dev/null | sed 's|^\./||')
   # Its manifest row has its size and SHA256 ("v" and a newline)
-  row=$( [ "$mode" = split ] || awk -F, '$1 ~ /-v\.txt$/ { print $3 "," $NF }' "$dash_out/d.tar.gz.csv" 2>/dev/null || true)
+  # (written "'-v.txt", as a spreadsheet would read -v.txt as a formula: #61)
+  row=$( [ "$mode" = split ] || awk -F, -v p="\"'-v.txt\"" '$1 == p { print $3 "," $NF }' "$dash_out/d.tar.gz.csv" 2>/dev/null || true)
   if [ "$dash_status" -ne 0 ] || [ "$listed" != "-v.txt" ] \
     || { [ "$mode" != split ] && [ "$row" != "2,73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d" ]; }; then
     echo "❌ Option-like file name test failed ($mode: status $dash_status, listed '$listed', row '$row')"
@@ -1417,9 +1418,10 @@ if command -v 7z >/dev/null 2>&1; then
     (cd "$TMP/at-in" && "$script_path" . $at_opts --manifest csvhash -o "../check/$at_name" </dev/null >/dev/null 2>&1) \
       || at_status=$?
     at_listed=$(awk -F, 'NF >= 9 && $1 ~ /[-@]/ && $1 != "Path" { print $1 }' "$TMP/check/$at_name.csv" 2>/dev/null | sort | tr '\n' '|')
-    at_hash=$(awk -F, '$1 ~ /-v\.txt$/ { print $NF }' "$TMP/check/$at_name.csv" 2>/dev/null)
+    at_hash=$(awk -F, -v p="\"'-v.txt\"" '$1 == p { print $NF }' "$TMP/check/$at_name.csv" 2>/dev/null)
     case "$at_opts" in *password*) at_want="N/A (encrypted)" ;; *) at_want=73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d ;; esac
-    if [ "$at_status" -ne 0 ] || [ "$at_listed" != '-v.txt|@at.txt|' ] || [ "$at_hash" != "$at_want" ]; then
+    # (each Path with a ' in front and quoted, so no spreadsheet reads it as a formula: #61)
+    if [ "$at_status" -ne 0 ] || [ "$at_listed" != "\"'-v.txt\"|\"'@at.txt\"|" ] || [ "$at_hash" != "$at_want" ]; then
       echo "❌ 7z and zip option-like name test failed ($at_opts: status $at_status, listed '$at_listed', hash '$at_hash')"
       FAILED=1
     fi
@@ -2786,7 +2788,7 @@ if [ -z "$(missing_for 7z)" ]; then
   (cd "$ch/s" && "$script_path" ./-a "./-a " ./@b "./@b " --7z -o ../s.7z --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
   if [ "$ch_status" -ne 0 ] || [ "$(grep -c "$(ch_hash aa)" "$ch/s.7z.csv")" != 1 ] \
     || [ "$(grep -c "$(ch_hash sp)" "$ch/s.7z.csv")" != 1 ] || [ "$(grep -c "$(ch_hash bb)" "$ch/s.7z.csv")" != 1 ] \
-    || ! grep -qE '^@b ,.*('"$(ch_hash bs)"'|N/A \(unreadable\))$' "$ch/s.7z.csv"; then
+    || ! grep -qE '^"'"'"'@b ",.*('"$(ch_hash bs)"'|N/A \(unreadable\))$' "$ch/s.7z.csv"; then
     echo "❌ csvhash 7z trimmed name test failed (status $ch_status)"
     FAILED=1
   fi
@@ -2976,10 +2978,12 @@ zip|--zip --password=pw-le|C
 EOF
 rm -rf "$le"
 
-# A CSV Path starting with =, +, -, @ or a tab gets a ' in front of it and is quoted, so a
-# spreadsheet does not read it as a formula (#61); one with such a character later (a=b,
-# in/-y) is written as it was. The run archives . from inside the directory, so that the
-# names are given bare. (unzip lists a tab as ^I, so the tab name is checked with 7z only.)
+# A CSV Path starting with =, +, -, @, ', a tab or a carriage return gets a ' in front of it
+# and is quoted, so a spreadsheet does not read it as a formula (#61), and dropping one ' gives
+# the name back ('=y is not read as =y); one with such a character later (a=b, sub/-y) is
+# written as it was. The run archives . from inside the directory, so that the names are
+# given bare. tar and unzip list a tab or a carriage return escaped, so those names are
+# checked with 7z only. csvhash, so the hash column comes after the prefixed Path.
 fx="$TMP/formula"
 while IFS='|' read -r fx_tool fx_opts fx_out; do
   if ! command -v "$fx_tool" >/dev/null 2>&1; then
@@ -2987,15 +2991,17 @@ while IFS='|' read -r fx_tool fx_opts fx_out; do
     continue
   fi
   rm -rf "$fx" && mkdir -p "$fx/in/sub"
-  for fx_name in '=1+1.txt' '+b' '-x' '@a' '=q"x' 'a=b' sub/-y; do
+  for fx_name in '=1+1.txt' '+b' '-x' '@a' '=q"x' "'=y" 'a=b' sub/-y; do
     printf x > "$fx/in/$fx_name"
   done
-  fx_want=('"'"'"'=1+1.txt",' '"'"'"'+b",' '"'"'"'-x",' '"'"'"'@a",' '"'"'"'=q""x",' 'a=b,' 'sub/-y,')
-  if [ "$fx_tool" = 7z ] && { printf x > "$fx/in/"$'\t''t'; } 2>/dev/null; then
-    fx_want+=('"'"'"$'\t''t",')
+  fx_want=('"'"'"'=1+1.txt",' '"'"'"'+b",' '"'"'"'-x",' '"'"'"'@a",' '"'"'"'=q""x",' "\"''=y\"," 'a=b,' 'sub/-y,')
+  if [ "$fx_tool" = 7z ]; then
+    for fx_name in $'\t''t' $'\r''r'; do
+      { printf x > "$fx/in/$fx_name"; } 2>/dev/null && fx_want+=("\"'$fx_name\",")
+    done
   fi
   fx_status=0
-  (cd "$fx/in" && "$script_path" . $fx_opts --manifest csv -o "../$fx_out" </dev/null >/dev/null 2>&1) || fx_status=$?
+  (cd "$fx/in" && "$script_path" . $fx_opts --manifest csvhash -o "../$fx_out" </dev/null >/dev/null 2>&1) || fx_status=$?
   fx_bad=""
   for fx_line in "${fx_want[@]}"; do
     awk -v s="$fx_line" 'index($0, s) == 1 { found = 1 } END { exit !found }' "$fx/$fx_out.csv" 2>/dev/null \

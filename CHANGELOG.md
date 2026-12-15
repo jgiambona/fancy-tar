@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### Changed
-- **CSV manifests** (`--manifest csv`/`csvhash`) write a Path starting with `=`, `+`, `-`, `@`, a tab or a carriage return with a `'` in front of it, and quoted, so a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading such a Path back should drop the leading `'`. ([#61](https://github.com/jgiambona/fancy-tar/issues/61))
+- **CSV manifests** (`--manifest csv`/`csvhash`) write a Path starting with `=`, `+`, `-`, `@`, `'`, a tab or a carriage return with a `'` in front of it, and quoted, so a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading the manifest back gets the name by dropping one leading `'` from a Path that starts with one. ([#61](https://github.com/jgiambona/fancy-tar/issues/61))
 
 ### Fixed
 - **Large directories** no longer fail with "Argument list too long": tar, zip and 7z get the file names in a list file, and the size total takes one pass, so 40,000 files take about 35 s instead of failing after ten minutes. ([#62](https://github.com/jgiambona/fancy-tar/issues/62))
