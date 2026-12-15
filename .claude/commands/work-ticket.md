@@ -48,6 +48,12 @@ acting. Does the branch exist (`git branch --list`)? Is a PR open (`gh pr list -
 Pick up from the first incomplete step rather than restarting. Never re-branch or re-open a PR that
 exists.
 
+**One issue per session.** Every turn re-reads the whole conversation, so a second issue pays for
+the first one's history on each step. If this session has already worked another issue, say so in one
+line after the header and recommend `/clear` then `/work-ticket <n>`; carry on if Jason has asked for
+several in a row. The issue, the PR, its gate comment and memory hold everything the next session
+needs, so put decisions there rather than relying on the conversation.
+
 ## Model policy
 
 The main loop's job is judgement: understanding the issue, settling ambiguity, briefing, reading
@@ -138,8 +144,13 @@ These standards hold whoever makes the edits; when delegated, they go in the bri
   against `main`'s script: check that by running it against
   `git show origin/main:scripts/fancy_tar_progress.sh`. A test that passes either way is not
   coverage.
-- **Run the suite on both platforms**, always with stdin from `/dev/null` (`--self-test` otherwise
-  blocks on a `read` prompt, because the Bash tool's stdin is an open non-TTY):
+- **While working, run only the sections the change touches**: `bash tests/test.sh split names
+  </dev/null` (`--list` prints the names). A partial run is for feedback and never counts as a suite
+  result.
+- **Run the whole suite on both platforms once the change is ready**, on the head you send to review
+  (step 6), not after each edit. Always give it stdin from `/dev/null` (`--self-test` otherwise
+  blocks on a `read` prompt, because the Bash tool's stdin is an open non-TTY), and send the output
+  to a scratchpad file, reading back only the result, failures and skips:
 
   ```bash
   bash tests/test.sh </dev/null
@@ -214,8 +225,20 @@ rerun the passes whose files changed and say which SHA the verdict covers.
    A run that exits zero with an empty output file is a failed run, not a clean one. Verify every
    finding against the real code before acting on it.
 
-2. **The gate.** All passes below, none skipped. Run the read-only passes in parallel; run the
-   suites only when no agent is running.
+2. **The gate.** Its size follows the risk of the diff. Choose it before the first pass and name it,
+   with the reason, in the gate comment and at step 7.
+
+   - **Full gate, every pass below:** the diff touches encryption or passwords, splitting, hashing or
+     `--verify`, which files go into an archive, anything that writes, replaces or deletes a file,
+     the installers, packaging or release workflows; or it changes more than about 100 lines outside
+     tests and docs; or Jason asks for it. When unsure, use the full gate.
+   - **Light gate, everything else:** Codex (pass 1), **Bugs**, **Issue coverage** and **Suites**,
+     plus your own check that the new tests fail against `main`'s script. Leave out the separate
+     security, silent-failure, test-coverage and simplification passes, and say so in the comment.
+     If any pass finds a security problem or a real defect in one of the full-gate areas, switch to
+     the full gate.
+
+   Run the read-only passes in parallel; run the suites only when no agent is running.
 
    - **Bugs:** the `code-review` skill on the branch diff. Always pass the level: `medium` for
      ordinary changes and fix deltas, `high` for changes to encryption, splitting, hashing, or
@@ -233,14 +256,15 @@ rerun the passes whose files changed and say which SHA the verdict covers.
      optional.
    - **Issue coverage:** list each thing the issue (and its comments) asks for, and mark it done
      (where), missing, deferred, or unclear. An unclear or deferred item goes to Jason at step 7.
-   - **Suites:** both runs from step 4 on `REVIEWED_SHA`, on a tree you checked is clean with
-     `git status --porcelain` before and after.
+   - **Suites:** both runs from step 4 on `REVIEWED_SHA` (runs already made on that exact commit
+     count), on a tree you checked is clean with `git status --porcelain` before and after.
    - **Hosted CI:** N/A (no PR-triggered workflow). Say so in the gate comment; never call it green.
 
-   Address findings, then re-run only the passes whose input changed. **Bound the re-reviews:** scope
-   each to the fix delta (`<last-reviewed-sha>..HEAD`) and name the findings it fixes. **At most two
-   re-review rounds**; if the second still finds real defects, stop at step 7 rather than starting a
-   third, even under "merge when clean". A head that moved only by a conflict-free rebase onto
+   Address findings, then re-run only the passes whose input changed. While fixing, run the
+   affected test sections; run the whole suites again once, on the final head. **Bound the
+   re-reviews:** scope each to the fix delta (`<last-reviewed-sha>..HEAD`) and name the findings it
+   fixes. **At most two re-review rounds**; if the second still finds real defects, stop at step
+   7 rather than starting a third, even under "merge when clean". A head that moved only by a conflict-free rebase onto
    `main` gets a `low` re-review of `origin/main...HEAD` and does not count as a round.
 
 **Triage in the main loop**, against `git show <REVIEWED_SHA>:<file>`: decide what is real. A real
@@ -262,7 +286,7 @@ as on #59:
 
 ```
 <!-- beam-review-gate -->
-## Review gate: passed at <short REVIEWED_SHA>
+## Review gate (full | light: <why>): passed at <short REVIEWED_SHA>
 
 | Gate | Result |
 |---|---|
@@ -271,7 +295,7 @@ as on #59:
 | New tests against main's script | ... |
 | Codex (<effort>), re-reviews (<sha ranges>) | Fixed: ... Dismissed: ... (why) |
 | code-review (<level>) | ... |
-| Security, silent failures, test coverage, simplification | ... |
+| Security, silent failures, test coverage, simplification | ... (light gate: not run) |
 | Issue coverage (#<n>) | <each item>: done (<where>) |
 ```
 
@@ -281,7 +305,8 @@ The comment must describe the final head you are about to merge, never an earlie
 
 A clean gate is not merge authorization. Stop and report:
 
-- the gate verdict per pass, and the Codex outcome (or that it was skipped, and why);
+- the gate used (full or light, and why), the verdict per pass, and the Codex outcome (or that it
+  was skipped, and why);
 - the issue-coverage list, with each unclear item and each deferral put to Jason as a question;
 - what was fixed vs. consciously dismissed;
 - any security finding (never in public text), and whether the gate comment was withheld for it;
@@ -309,8 +334,10 @@ Only after explicit authorization:
    `MERGED`. Only then delete the remote branch (`git push origin --delete <branch>`), and never
    while another PR is stacked on it. (A GitHub 500 followed by an unconditional branch delete once
    closed a PR unmerged.)
-5. `git switch main && git pull --ff-only`, then run the macOS suite once on the merged result.
-   There is no post-merge CI to catch a bad squash.
+5. `git switch main && git pull --ff-only`, then compare the merged tree with the reviewed one:
+   `git diff --quiet <REVIEWED_SHA> <merge SHA>`. If they are the same, the suites on `REVIEWED_SHA`
+   already cover it. If they differ (`main` had moved), run the macOS suite once on the merged
+   result: there is no post-merge CI to catch a bad squash.
 
 This is not a release. Do not bump the version, tag, or open a release PR unless Jason asks.
 
@@ -325,18 +352,18 @@ This is not a release. Do not bump the version, tag, or open a release PR unless
 - Update docs a convention change touches. Record anything non-obvious and durable in memory.
 - **Follow-ups last.** For each item in the PR's Follow-ups list, first search
   (`gh issue list --state all --search "<words>"`) and memory for an existing issue, then:
-  1. **Do it now** if it needs no decision from Jason and isn't waiting on a release or a person:
-     file or reuse an issue, reference this one, and run it as a fresh `/work-ticket` on its own
-     branch. Its merge needs its own go-ahead; "merge when clean" on this issue does not cover it.
+  1. **Ready to do next** if it needs no decision from Jason and isn't waiting on a release or a person:
+     file or reuse an issue, reference this one, and list it in the Done report as ready for
+     `/work-ticket <n>` in a fresh session. Do not start it in this one unless Jason asks. Its merge
+     needs its own go-ahead; "merge when clean" on this issue does not cover it.
   2. **Add it to an open issue** that already covers it, in the body, not only a comment.
   3. **Otherwise file an issue** (`gh issue create`, with a `bug`/`enhancement`/`documentation`
      label), referencing this one.
 
-  Carry out options 2 and 3 and give the Done report before starting any option-1 run. Security
-  follow-ups never become public issues: tell Jason (step 6).
+  Security follow-ups never become public issues: tell Jason (step 6).
 
 ## Done means
 
-PR squash-merged into `main`, the suite green on merged `main`, the issue closed with a PR-link
+PR squash-merged into `main`, the suite green on the merged tree (step 8), the issue closed with a PR-link
 comment, related issues and docs updated. The Done report says plainly what landed, which follow-ups
-you will do now, and for each of the others, where it was recorded and why it is not being done now.
+are ready to do next, and for each of the others, where it was recorded and why it is not being done now.
