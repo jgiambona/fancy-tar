@@ -11,7 +11,11 @@ if [ "${1:-}" = --list ]; then
   exit 0
 fi
 for arg in "$@"; do
-  if ! grep -qxF -e "$arg" <<< "$all_sections"; then
+  known=false
+  for name in $all_sections; do
+    [ "$name" = "$arg" ] && known=true
+  done
+  if [ "$known" = false ]; then
     echo "Unknown test section: $arg (bash tests/test.sh --list prints them)" >&2
     exit 2
   fi
@@ -26,18 +30,22 @@ section() {
 echo "🔧 Running fancy-tar test suite${only:+ (only: $only)}..."
 
 FAILED=0
-TMP=test-tmp
+# (a directory of its own, so runs at the same time do not remove each other's files)
+TMP=test-tmp/$$
 SCRIPT=./scripts/fancy_tar_progress.sh
 script_path="$PWD/$SCRIPT"
 
 # Function to clean up test files
 gnupg_enc=""
 gnupg_dec=""
+gnupg_own=""
+gnupg_other=""
 cleanup() {
     rm -rf "$TMP"
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
+    rmdir test-tmp 2>/dev/null || true
     local home
-    for home in "$gnupg_enc" "$gnupg_dec"; do
+    for home in "$gnupg_enc" "$gnupg_dec" "$gnupg_own" "$gnupg_other"; do
         [ -n "$home" ] || continue
         GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
         rm -rf "$home"
@@ -55,10 +63,11 @@ echo "Test file" > "$TMP/sample.txt"
 # zip will not split below 64 KB; random data does not compress
 head -c 200000 /dev/urandom > "$TMP/random.bin"
 de_locale=$(locale -a 2>/dev/null | grep -iE '^de_DE\.utf-?8$' | head -n 1 || true)
-# Separate GnuPG homes, so a passphrase cached while encrypting cannot satisfy the check
-# (and no test uses the caller's own)
+# Separate GnuPG homes, so a passphrase cached while encrypting cannot satisfy the check. The
+# first is the default, so no test uses the caller's own.
 gnupg_enc=$(mktemp -d)
 gnupg_dec=$(mktemp -d)
+export GNUPGHOME="$gnupg_enc"
 
 # Check a .sha256 file ($1) with sha256sum or shasum, whichever this machine has (fancy-tar
 # needs neither in particular)
@@ -84,8 +93,8 @@ path_without() {
       case "$hidden" in *" $name "*) continue ;; esac
       [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && links+=("$cmd")
     done
-    # (one ln for the whole entry: one for each command took seconds)
-    [ "${#links[@]}" -eq 0 ] || ln -s "${links[@]}" "$dir/"
+    # (as few ln as ARG_MAX allows: one for each command took seconds)
+    [ "${#links[@]}" -eq 0 ] || printf '%s\0' "${links[@]}" | xargs -0 sh -c 'ln -s "$@" "$0"' "$dir/"
   done
   echo "$dir"
 }
