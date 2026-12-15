@@ -2904,12 +2904,12 @@ rm -rf "$many"
 # (#62): - (zip reads stdin for it, and GNU stat measures stdin), -C (tar's chdir, read as a
 # name with --null), a carriage return (7z splits the line there, and zip drops it), a
 # U+FEFF or U+FFFE (p7zip rejects the list), and on Linux a name that is not UTF-8 (7-Zip
-# cannot read it from a list); and é and café, which 7z takes from a list unless the locale
-# is neither UTF-8 nor C. 7z runs in a UTF-8 locale when there is one, in C (where p7zip
-# 16.02, with Utf16=off, does not find a name outside ASCII from a list) and in Latin-1
-# (where 7z would encode a UTF-8 café from a list as caf\xe9, the other file; that file
-# cannot be made on macOS, so the check bites on Linux). --include keeps the .txt files only. The run
-# archives . from inside the directory, so that the names are given bare (-, not ./-).
+# cannot read it from a list); and é and café, which 7z takes from a list only when the
+# locale is UTF-8 or named C or POSIX and 7z does not say Utf16=off. 7z runs in a UTF-8
+# locale when there is one, in C, and in Latin-1, where 7z would encode a UTF-8 café from a
+# list as caf\xe9, the other file (which macOS cannot make, so that check bites on Linux).
+# --include keeps the .txt files only. The run archives . from inside the directory, so
+# that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
 le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' $'caf\xc3\xa9.txt' 'ok.txt')
 le_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)
