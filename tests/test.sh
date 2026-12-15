@@ -2907,7 +2907,8 @@ rm -rf "$many"
 # cannot read it from a list); and é and café, which 7z takes from a list unless the locale
 # is neither UTF-8 nor C. 7z runs in a UTF-8 locale when there is one, in C (where p7zip
 # 16.02, with Utf16=off, does not find a name outside ASCII from a list) and in Latin-1
-# (where 7z would encode a UTF-8 café from a list as caf\xe9, the other file). --include keeps the .txt files only. The run
+# (where 7z would encode a UTF-8 café from a list as caf\xe9, the other file; that file
+# cannot be made on macOS, so the check bites on Linux). --include keeps the .txt files only. The run
 # archives . from inside the directory, so that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
 le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' $'caf\xc3\xa9.txt' 'ok.txt')

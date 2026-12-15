@@ -361,10 +361,11 @@ parts_total() {
 #   around a line), or a U+FEFF or U+FFFE (p7zip rejects the list); and one that is not
 #   UTF-8 (7-Zip cannot read it from a list). 7z finds a list name by encoding it in the
 #   locale's character set, so one that is not ASCII stays off the list too unless the
-#   locale is UTF-8, or C (ASCII), where 7-Zip 21+ uses UTF-8 and p7zip does unless it says
-#   Utf16=off (16.02). Under Latin-1 a UTF-8 name would find another file. iconv -c drops
-#   the bytes that are not UTF-8, and tr those not ASCII (also without iconv), so the names
-#   they change are those.
+#   locale's character set is UTF-8 or its name is C or POSIX (where 7-Zip uses UTF-8; a
+#   named ASCII locale such as en_US.ASCII it does not), and 7z does not say Utf16=off
+#   (p7zip 16.02 when its own locale is not UTF-8). Under Latin-1 a UTF-8 name would find
+#   another file. iconv -c drops the bytes that are not UTF-8, and tr those not ASCII (also
+#   without iconv), so the names they change are those.
 # On the command line a name starting with - or @ is given as ./name, as 7z reads -name as a
 # switch and @name as a list file (p7zip has no --), and zip reads -name as an option. Both
 # store it without the ./.
@@ -374,11 +375,14 @@ seven_zip_names() {
     seven_zip_files=( )
     printf '%s\0' "$@" > "$list.all" || return 1
     local utf8_list=false
-    case "$(locale charmap 2>/dev/null)" in
-        UTF-8|utf8) utf8_list=true ;;
-        ANSI_X3.4-1968|US-ASCII|ASCII)
-            7z </dev/null 2>/dev/null | grep -q 'Utf16=off' || utf8_list=true ;;
-    esac
+    if [ "$tool" = 7z ] && ! 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
+        case "$(locale charmap 2>/dev/null)" in
+            UTF-8|utf8) utf8_list=true ;;
+        esac
+        case "$(locale 2>/dev/null | sed -n 's/^LC_CTYPE=//p' | tr -d '"')" in
+            C|POSIX) utf8_list=true ;;
+        esac
+    fi
     if [ "$tool" = zip ]; then
         : > "$list.kept"
     elif [ "$utf8_list" = true ] && command -v iconv >/dev/null 2>&1; then
