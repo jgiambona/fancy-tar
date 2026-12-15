@@ -3024,20 +3024,28 @@ rm -rf "$fx"
 ev="$TMP/env-untied"
 if command -v perl >/dev/null 2>&1; then
   mkdir -p "$ev/keep"
-  # The process writes the PID file only once it leads its own process group
-  perl -e 'setpgrp(0, 0); open(my $f, ">", "$ARGV[0].tmp") or die; print $f "$$\n"; close $f;
-    rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 60' "$ev/keep/pid" &
+  # The helper writes the PID file only once it leads its own process group, and records a
+  # TERM it receives in pid.hit
+  perl -e '$SIG{TERM} = sub { open(my $m, ">", "$ARGV[0].hit"); exit 1 };
+    setpgrp(0, 0) or die; open(my $f, ">", "$ARGV[0].tmp") or die; print $f "$$\n"; close $f;
+    rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 600' "$ev/keep/pid" >/dev/null 2>&1 &
   ev_pid=$!
   for ev_i in $(seq 1 50); do
     [ -s "$ev/keep/pid" ] && break
     sleep 0.1
   done
-  ev_status=0
-  split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
-    $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
-  if [ "$ev_status" -ne 0 ] || [ ! -s "$ev/keep/pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
-    echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+  if [ "$(cat "$ev/keep/pid" 2>/dev/null)" != "$ev_pid" ]; then
+    echo "❌ Inherited split_untied_dir test failed (its helper process did not start)"
     FAILED=1
+  else
+    ev_status=0
+    split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
+      $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
+    if [ "$ev_status" -ne 0 ] || [ "$(cat "$ev/keep/pid" 2>/dev/null)" != "$ev_pid" ] \
+      || [ -e "$ev/keep/pid.hit" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+      echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+      FAILED=1
+    fi
   fi
   kill "$ev_pid" 2>/dev/null || true
   wait "$ev_pid" 2>/dev/null || true
