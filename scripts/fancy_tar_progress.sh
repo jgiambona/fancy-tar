@@ -1873,15 +1873,42 @@ human_readable_size() {
     echo "${formatted}${units[$unit]}"
 }
 
-# Print the total size in bytes of the files in FILTERED_FILES, from one stat for them all
-# rather than a process per file (#62). GNU stat takes -c and BSD stat -f; without -L a
-# symbolic link counts as the link, as tar stores it. A file stat cannot read counts as 0. A
-# name starting with - is given as ./name, as GNU stat reads - as stdin even after --.
-calculate_total_size() {
-    local total format=(-c %s)
+# Set size_text to the size $1, a whole number of bytes, as human_readable_size gives it,
+# without starting a process (#65): units of 1000, and each division cut (not rounded) to
+# one decimal place, as bc's scale=1 does there. A size that is not a number gives n/a.
+format_size() {
+    local bytes=$1 tenths unit=1 units=(B KB MB GB TB PB)
+    case "$bytes" in
+        ''|*[!0-9]*) size_text="n/a"; return ;;
+    esac
+    bytes=$((10#$bytes))
+    if [ "$bytes" -lt 1000 ]; then
+        size_text="${bytes}B"
+        return
+    fi
+    tenths=$((bytes / 100))
+    while [ "$tenths" -ge 10000 ] && [ "$unit" -lt 5 ]; do
+        tenths=$((tenths / 1000))
+        unit=$((unit + 1))
+    done
+    size_text="$((tenths / 10)).$((tenths % 10))${units[unit]}"
+}
+
+# Print the size in bytes of each file named, one line for each file stat can read, from one
+# stat for them all rather than a process per file (#62, #65). GNU stat takes -c and BSD stat
+# -f; without -L a symbolic link counts as the link, as tar stores it. A name starting with -
+# is given as ./name, as GNU stat reads - as stdin even after --.
+file_sizes() {
+    local format=(-c %s)
     stat -c %s / >/dev/null 2>&1 || format=(-f %z)
-    total=$(printf '%s\0' "${FILTERED_FILES[@]/#-/./-}" | xargs -0 stat "${format[@]}" -- 2>/dev/null \
-        | awk '{ total += $1 } END { printf "%.0f\n", total }')
+    printf '%s\0' "${@/#-/./-}" | xargs -0 stat "${format[@]}" -- 2>/dev/null
+}
+
+# Print the total size in bytes of the files in FILTERED_FILES. A file stat cannot read
+# counts as 0.
+calculate_total_size() {
+    local total
+    total=$(file_sizes "${FILTERED_FILES[@]}" | awk '{ total += $1 } END { printf "%.0f\n", total }')
     
     # Debug output
     if [ -n "$DEBUG" ]; then
@@ -2211,7 +2238,10 @@ create_archive() {
     local no_recurse="$3"
     shift 3  # Remove the first three arguments
     local filtered_files=("$@")  # Remaining arguments are filtered files
-    
+    # Clear them: bash 3.2 copies the positional parameters on every function call made
+    # from here, which made a call per file take time in proportion to the number of files
+    set --
+
     if [ -n "$DEBUG" ]; then
         echo "Debug: create_archive received ${#filtered_files[@]} files:"
         for file in "${filtered_files[@]}"; do
@@ -2222,11 +2252,25 @@ create_archive() {
     local file_counter=0
     local total_files=${#filtered_files[@]}
 
-    # With --verbose, list each file and its size
+    # With --verbose, list each file and its size. The sizes come from one stat for them all
+    # and are formatted in the shell, so no process starts for each file (#65).
     if [ "$verbose" = true ]; then
+        local sizes=() size size_text
+        while IFS= read -r size; do
+            sizes+=("$size")
+        done < <(file_sizes "${filtered_files[@]}")
+        # A file stat cannot read has no line, so the sizes would not match the names: then
+        # each size is read on its own
+        [ ${#sizes[@]} -eq "$total_files" ] || sizes=()
         for file in "${filtered_files[@]}"; do
             file_counter=$((file_counter + 1))
-            printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "$(basename -- "$file")" "$(human_readable_size $(ls -l -- "$file" 2>/dev/null | awk '{print $5}'))"
+            if [ ${#sizes[@]} -gt 0 ]; then
+                size=${sizes[file_counter - 1]}
+            else
+                size=$(file_sizes "$file")
+            fi
+            format_size "$size"
+            printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "${file##*/}" "$size_text"
         done
     fi
     

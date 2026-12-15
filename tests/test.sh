@@ -3060,6 +3060,62 @@ else
   echo "ℹ️  Skipped inherited split_untied_dir test (needs perl)"
 fi
 
+# --verbose lists each file and its size in the same format as before, without starting a
+# process for each file (#65). Shims log each ls, basename, awk and bc call: none may name a
+# file being archived, and awk and bc together stay far below one call per file (the
+# progress display makes a few). Then a stat that cannot read one file gives n/a for that
+# file alone.
+vb="$TMP/verbose"
+mkdir -p "$vb/in/sub dir" "$vb/in2" "$vb/shim" "$vb/shim2"
+: > "$vb/in/empty"
+head -c 999 /dev/zero > "$vb/in/b999"
+head -c 1000 /dev/zero > "$vb/in/k1"
+head -c 1234000 /dev/zero > "$vb/in/sub dir/m1.2"
+echo x > "$vb/in/-dash"
+echo y > "$vb/in/sp ace"
+for vb_i in $(seq 1 300); do
+  echo "$vb_i" > "$vb/in/vf-$vb_i"
+done
+cp "$vb/in/b999" "$vb/in/k1" "$vb/in/sp ace" "$vb/in2/"
+for vb_cmd in ls basename awk bc; do
+  printf '#!/bin/bash\nprintf "%%s %%s\\n" %q "$*" >> %q\nexec %q "$@"\n' \
+    "$vb_cmd" "$PWD/$vb/calls" "$(type -P "$vb_cmd")" > "$vb/shim/$vb_cmd"
+done
+# This stat skips a name ending in /k1, and fails when no name is left
+printf '#!/bin/bash\nargs=()\nfor a in "$@"; do case "$a" in */k1) ;; *) args+=("$a") ;; esac; done\n[ "${args[${#args[@]}-1]}" = -- ] && exit 1\nexec %q "${args[@]}"\n' \
+  "$(type -P stat)" > "$vb/shim2/stat"
+chmod +x "$vb/shim"/* "$vb/shim2/stat"
+# Whether output $1 has the line "[NNN/$2] Processing: $3"
+vb_has() {
+  printf '%s\n' "$1" | awk -v s="/$2] Processing: $3" \
+    'substr($0, 1, 1) == "[" && substr($0, 5) == s && substr($0, 2, 3) ~ /^[0-9][0-9][0-9]$/ { f = 1 } END { exit !f }'
+}
+vb_status=0
+vb_out=$(env PATH="$PWD/$vb/shim:$PATH" $SCRIPT "$vb/in" --verbose -o "$vb/o.tar.gz" </dev/null 2>&1) || vb_status=$?
+vb_bad=""
+for vb_line in 'empty (0B)' 'b999 (999B)' 'k1 (1.0KB)' 'm1.2 (1.2MB)' '-dash (2B)' 'sp ace (2B)' 'vf-300 (4B)'; do
+  vb_has "$vb_out" 306 "$vb_line" || vb_bad+=" [$vb_line]"
+done
+vb_lines=$(printf '%s\n' "$vb_out" | grep -c '^\[[0-9][0-9][0-9]/306\] Processing: ' || true)
+vb_named=$(grep -cF 'verbose/in/' "$vb/calls" || true)
+vb_tools=$(grep -cE '^(awk|bc) ' "$vb/calls" || true)
+if [ "$vb_status" -ne 0 ] || [ -n "$vb_bad" ] || [ "$vb_lines" -ne 306 ] || [ "$vb_named" -ne 0 ] \
+  || [ "$vb_tools" -ge 150 ]; then
+  echo "❌ Verbose listing test failed (status $vb_status, lines $vb_lines, calls naming a file $vb_named, awk and bc calls $vb_tools, missing:$vb_bad)"
+  FAILED=1
+fi
+vb_status=0
+vb_out=$(env PATH="$PWD/$vb/shim2:$PATH" $SCRIPT "$vb/in2" --verbose -o "$vb/o2.tar.gz" </dev/null 2>&1) || vb_status=$?
+vb_bad=""
+for vb_line in 'k1 (n/a)' 'b999 (999B)' 'sp ace (2B)'; do
+  vb_has "$vb_out" 003 "$vb_line" || vb_bad+=" [$vb_line]"
+done
+if [ "$vb_status" -ne 0 ] || [ -n "$vb_bad" ]; then
+  echo "❌ Verbose listing unreadable size test failed (status $vb_status, missing:$vb_bad)"
+  FAILED=1
+fi
+rm -rf "$vb"
+
 # Final cleanup
 cleanup
 echo
