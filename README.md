@@ -572,6 +572,8 @@ fancy-tar myfolder/ -o archive.tar.gz --manifest csvhash
 - **csv**: CSV with columns: Path, Compressed Size, Uncompressed Size, Compression Ratio, File Type, Depth, Attributes, Timestamp.
 - **csvhash**: Like csv, but also includes a SHA256 hash per file (computed by extracting each file to a temp dir and hashing it).
 
+In csv and csvhash, a Path starting with `=`, `+`, `-`, `@`, a tab or a carriage return is written with a `'` in front of it, and quoted (`"'=1+1.txt"`), so that a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading the manifest back should drop that leading `'` from such a Path.
+
 #### Sample Output
 **CSV:**
 ```

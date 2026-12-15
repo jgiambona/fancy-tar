@@ -64,6 +64,8 @@ show_help() {
   echo "                       • text: Flat list of all files (.txt)"
   echo "                       • csv: CSV with columns: Path, Compressed Size, Uncompressed Size, Compression Ratio, File Type, Depth, Attributes, Timestamp (.csv)"
   echo "                       • csvhash: Like csv, but also includes a SHA256 hash per file (.csv)"
+  echo "                       In csv and csvhash, a Path starting with = + - @, a tab or a carriage"
+  echo "                       return gets a ' in front, so a spreadsheet does not read it as a formula"
   echo "  --exclude <pattern>   Exclude files matching the pattern (can be used multiple times)"
   echo "  --include <pattern>   Include only files matching the pattern (can be used multiple times)"
   echo "  --files-from <file>   Read list of files to include from the specified file"
@@ -1178,6 +1180,22 @@ write_manifest() {
         printf '%s' "$v"
     }
 
+    # The Path field: a name starting with =, +, -, @, a tab or a carriage return gets a ' in
+    # front of it and is quoted, so that a spreadsheet opening the manifest reads it as text,
+    # not as a formula (as OWASP advises for CSV files). The name was chosen by whoever made
+    # the file, so the ' is part of the field: strip it to get the name back.
+    csv_path() {
+        local v="$1"
+        case "$v" in
+            [=+@-]*|$'\t'*|$'\r'*)
+                v="'$v"
+                printf '"%s"' "${v//\"/\"\"}"
+                return
+                ;;
+        esac
+        csv_field "$v"
+    }
+
     # CSV and CSVHASH
     if [[ "$format" == "csv" || "$format" == "csvhash" ]]; then
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
@@ -1206,7 +1224,7 @@ write_manifest() {
             attr=$(echo "${m_attr[$i]}" | tr ',' ';')
             # Every field is quoted where it needs it: a tar device's size is listed as
             # "major,minor"
-            row="$(csv_field "$f"),$(csv_field "$csize"),$(csv_field "$usize"),$ratio,$type,$depth"
+            row="$(csv_path "$f"),$(csv_field "$csize"),$(csv_field "$usize"),$ratio,$type,$depth"
             row="$row,$(csv_field "$attr"),$(csv_field "${m_stamp[$i]}")"
             if [[ "$format" == "csvhash" ]]; then
                 # The files of a password zip or 7z cannot be read without it (have_password

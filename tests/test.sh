@@ -2976,6 +2976,42 @@ zip|--zip --password=pw-le|C
 EOF
 rm -rf "$le"
 
+# A CSV Path starting with =, +, -, @ or a tab gets a ' in front of it and is quoted, so a
+# spreadsheet does not read it as a formula (#61); one with such a character later (a=b,
+# in/-y) is written as it was. The run archives . from inside the directory, so that the
+# names are given bare. (unzip lists a tab as ^I, so the tab name is checked with 7z only.)
+fx="$TMP/formula"
+while IFS='|' read -r fx_tool fx_opts fx_out; do
+  if ! command -v "$fx_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped CSV formula test ($fx_out: $fx_tool not installed)"
+    continue
+  fi
+  rm -rf "$fx" && mkdir -p "$fx/in/sub"
+  for fx_name in '=1+1.txt' '+b' '-x' '@a' '=q"x' 'a=b' sub/-y; do
+    printf x > "$fx/in/$fx_name"
+  done
+  fx_want=('"'"'"'=1+1.txt",' '"'"'"'+b",' '"'"'"'-x",' '"'"'"'@a",' '"'"'"'=q""x",' 'a=b,' 'sub/-y,')
+  if [ "$fx_tool" = 7z ] && { printf x > "$fx/in/"$'\t''t'; } 2>/dev/null; then
+    fx_want+=('"'"'"$'\t''t",')
+  fi
+  fx_status=0
+  (cd "$fx/in" && "$script_path" . $fx_opts --manifest csv -o "../$fx_out" </dev/null >/dev/null 2>&1) || fx_status=$?
+  fx_bad=""
+  for fx_line in "${fx_want[@]}"; do
+    awk -v s="$fx_line" 'index($0, s) == 1 { found = 1 } END { exit !found }' "$fx/$fx_out.csv" 2>/dev/null \
+      || fx_bad+=" $(printf %q "$fx_line")"
+  done
+  if [ "$fx_status" -ne 0 ] || [ -n "$fx_bad" ]; then
+    echo "❌ CSV formula test failed ($fx_out: status $fx_status, missing:$fx_bad)"
+    FAILED=1
+  fi
+done <<'EOF'
+tar||o.tar.gz
+zip|--zip|o.zip
+7z|--7z|o.7z
+EOF
+rm -rf "$fx"
+
 # Final cleanup
 cleanup
 echo
