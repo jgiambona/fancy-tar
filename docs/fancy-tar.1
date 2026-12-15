@@ -123,6 +123,8 @@ Generate a manifest file listing the contents of the archive in the specified fo
   text     - Flat list of all files in the archive
   csv      - CSV with columns: Path, Compressed Size, Uncompressed Size, Compression Ratio, File Type, Depth, Attributes, Timestamp
   csvhash  - Like csv, but also includes a SHA256 hash per file (computed by extracting each file to a temp dir and hashing it)
+.IP
+In csv and csvhash, a Path starting with =, +, \-, @, ', a tab or a carriage return is written with a ' in front of it, and quoted, so that a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading the manifest back gets the name by dropping one leading ' from a Path that starts with one.
 .TP
 .B \-\-exclude <pattern>
 Exclude files matching the given pattern (can be used multiple times)
