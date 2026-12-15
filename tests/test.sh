@@ -2838,6 +2838,144 @@ for qn_fmt in tar zip 7z; do
 done
 rm -rf "$qn"
 
+# A directory whose names together pass ARG_MAX is archived whole (#62): tar, zip and 7z get
+# the names in a list file, not as arguments, split or not, with --exclude applied. The
+# paths are long (three 200-character directories, well within macOS's 1024-byte PATH_MAX),
+# so a few thousand empty files are enough. "trail " goes to 7z as an argument (7z would trim
+# it in a list) and to zip in the list.
+many="$TMP/many"
+rm -rf "$many" && mkdir -p "$many"
+many_dir=in
+for many_i in 1 2 3; do
+  many_dir="$many_dir/$(printf 'd%.0s' {1..200})$many_i"
+done
+mkdir -p "$many/$many_dir"
+many_count=$(( $(getconf ARG_MAX) / (${#many_dir} + 12) + 100 ))
+# (ARG_MAX follows the stack limit on Linux: ulimit -s unlimited would ask for millions)
+[ "$many_count" -gt 20000 ] && many_count=20000
+for ((many_i = 0; many_i < many_count; many_i++)); do
+  : > "$many/$many_dir/f$many_i.txt"
+done
+for many_i in 1 2 3 4 5; do
+  : > "$many/$many_dir/f$many_i.skip"
+done
+: > "$many/$many_dir/trail "
+(cd "$many" && find in -type f | LC_ALL=C sort > all.lst && grep -v '\.skip$' all.lst > kept.lst)
+while IFS='|' read -r many_tool many_opts many_out; do
+  if ! command -v "$many_tool" >/dev/null 2>&1 \
+    || { [[ "$many_opts" == *--zip*--split* ]] && ! command -v 7z >/dev/null 2>&1; } \
+    || { [[ "$many_opts" == *--zip* ]] && ! command -v unzip >/dev/null 2>&1; }; then
+    echo "ℹ️  Skipped many files test ($many_opts: not installed)"
+    continue
+  fi
+  rm -f "$many"/o.*
+  many_status=0
+  (set -f; cd "$many" && "$script_path" in $many_opts -o "$many_out" </dev/null >run.log 2>&1) || many_status=$?
+  # (|| true: under set -e a failed listing would end the suite rather than be reported below)
+  case "$many_opts" in
+    *--zip*--split*) 7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--zip*) unzip -Z1 "$many/$many_out" 2>/dev/null ;;
+    *--7z*--split*) 7z l -slt "$many/$many_out.001" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--7z*) 7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--split*) cat "$many/$many_out" "$many/$many_out".[a-z][a-z] 2>/dev/null | tar -tzf - 2>/dev/null ;;
+    *) tar -tzf "$many/$many_out" 2>/dev/null ;;
+  esac | LC_ALL=C sort > "$many/got.lst" || true
+  many_want=all.lst
+  [[ "$many_opts" == *--exclude* ]] && many_want=kept.lst
+  if [ "$many_status" -ne 0 ] || ! cmp -s "$many/got.lst" "$many/$many_want"; then
+    echo "❌ Many files test failed ($many_opts: status $many_status, $(wc -l < "$many/got.lst") of $(wc -l < "$many/$many_want") names)"
+    tail -3 "$many/run.log"
+    FAILED=1
+  fi
+done <<'EOF'
+tar||o.tar.gz
+tar|--exclude=*.skip|o.tar.gz
+tar|--split-size=64K|o.tar.gz
+zip|--zip|o.zip
+zip|--zip --exclude=*.skip|o.zip
+zip|--zip --split-size=64K|o.zip
+7z|--7z|o.7z
+7z|--7z --exclude=*.skip|o.7z
+7z|--7z --split-size=64K|o.7z
+EOF
+rm -rf "$many"
+
+# Names a list file would change are still archived whole, by each tool that reads a list
+# (#62): - (zip reads stdin for it, and GNU stat measures stdin), -C (tar's chdir, read as a
+# name with --null), a carriage return (7z splits the line there, and zip drops it), a
+# U+FEFF or U+FFFE (p7zip rejects the list), and on Linux a name that is not UTF-8 (7-Zip
+# cannot read it from a list); and é and café, which 7z takes from a list only when the
+# locale is UTF-8 or named C or POSIX and 7z does not say Utf16=off. 7z runs in a UTF-8
+# locale when there is one, in C, and in Latin-1, where 7z would encode a UTF-8 café from a
+# list as caf\xe9, the other file (which macOS cannot make, so that check bites on Linux).
+# --include keeps the .txt files only. The run archives . from inside the directory, so
+# that the names are given bare (-, not ./-).
+le="$TMP/list-edge"
+le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' $'caf\xc3\xa9.txt' 'ok.txt')
+le_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)
+le_latin1=""
+for le_l in de_DE.ISO8859-1 de_DE.iso88591 de_DE en_US.ISO8859-1; do
+  case "$(LC_ALL=$le_l locale charmap 2>/dev/null)" in
+    ISO-8859-1|ISO8859-1) le_latin1=$le_l; break ;;
+  esac
+done
+while IFS='|' read -r le_fmt le_opts le_locale; do
+  if ! command -v "$le_fmt" >/dev/null 2>&1 \
+    || { [ "$le_fmt" = zip ] && ! command -v 7z >/dev/null 2>&1; }; then
+    echo "ℹ️  Skipped list edge name test ($le_opts: not installed)"
+    continue
+  fi
+  [ "$le_locale" = utf8 ] && le_locale=$le_utf8
+  [ "$le_locale" = latin1 ] && le_locale=$le_latin1
+  if [ -z "$le_locale" ]; then
+    echo "ℹ️  Skipped list edge name test ($le_opts: no UTF-8 or Latin-1 locale)"
+    continue
+  fi
+  rm -rf "$le" && mkdir -p "$le/in" "$le/out"
+  le_i=0
+  for le_name in "${le_names[@]}" $'caf\xe9.txt' skip.log; do
+    { printf "%s-$le_i" "$le_name" > "$le/in/$le_name"; } 2>/dev/null || true
+    le_i=$((le_i + 1))
+  done
+  le_status=0
+  (cd "$le/in" && LC_ALL=$le_locale "$script_path" . $le_opts --include='*.txt' --include=- --include=-C \
+    -o "../o.$le_fmt" </dev/null >../run.log 2>&1) || le_status=$?
+  # (extracted in the same locale, as p7zip writes a name outside ASCII by it)
+  case "$le_opts" in
+    -n) LC_ALL=$le_locale tar -xf "$le/o.tar" -C "$le/out" 2>/dev/null || true ;;
+    *--password*) (cd "$le/out" && LC_ALL=$le_locale 7z x -y -ppw-le ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
+    *--split*) (cd "$le/out" && LC_ALL=$le_locale 7z x -y ../o.$le_fmt.001) </dev/null >/dev/null 2>&1 || true ;;
+    *) (cd "$le/out" && LC_ALL=$le_locale 7z x -y ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
+  esac
+  le_bad=""
+  le_i=0
+  for le_name in "${le_names[@]}" $'caf\xe9.txt' skip.log; do
+    if [ -e "$le/in/$le_name" ] && [ "$le_name" != skip.log ]; then
+      [ "$(cat "$le/out/$le_name" 2>/dev/null)" = "$le_name-$le_i" ] || le_bad+=" $(printf %q "$le_name")"
+    fi
+    le_i=$((le_i + 1))
+  done
+  [ -e "$le/out/skip.log" ] && le_bad+=" skip.log"
+  # The total counts every file but skip.log, - included (GNU stat would give stdin's size)
+  le_total=$(cd "$le/in" && cat -- ./- ./-C ./*.txt 2>/dev/null | wc -c | tr -d ' ')
+  le_shown=$(cd "$le" && eval "$(sed -n '/^human_readable_size() {/,/^}/p' "$script_path")" \
+    && human_readable_size "$le_total" 3)
+  grep -qF "Total size: $le_shown" "$le/run.log" || le_bad+=" (total not $le_shown)"
+  if [ "$le_status" -ne 0 ] || [ -n "$le_bad" ]; then
+    echo "❌ List edge name test failed ($le_opts in $le_locale: status $le_status, wrong:$le_bad)"
+    FAILED=1
+  fi
+done <<'EOF'
+tar|-n|C
+zip|--zip|C
+zip|--zip --password=pw-le|C
+7z|--7z|utf8
+7z|--7z|C
+7z|--7z|latin1
+7z|--7z --split-size=1K|utf8
+EOF
+rm -rf "$le"
+
 # Final cleanup
 cleanup
 echo
