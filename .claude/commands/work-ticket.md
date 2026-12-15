@@ -310,7 +310,7 @@ as on #59:
 | New tests against main's script | ... |
 | Codex (<effort>), re-reviews (<sha ranges>) | Fixed: ... Dismissed: ... (why) |
 | code-review (<level>) | ... |
-| Security, silent failures, test coverage, simplification | ... (light gate: not run) |
+| Security, silent failures, test coverage, simplification | ... (light gate: not run, except Security if Codex was skipped) |
 | Issue coverage (#<n>) | <each item>: done (<where>) |
 ```
 
@@ -344,9 +344,11 @@ Only after explicit authorization:
    too: a new comment since the coverage check means re-checking coverage.
    Then `git fetch origin` and check that `main` has not moved past the reviewed base:
    `git merge-base --is-ancestor origin/main <REVIEWED_SHA>`. If it has, the squash would land a tree
-   no suite has run on: rebase, push (`--force-with-lease`), run both suites and the `low` re-review
-   (step 6) on the new head, and update `REVIEWED_SHA` and the gate comment. Then ask Jason again,
-   unless he said "merge when clean" and the rebase had no conflicts.
+   no suite has run on: rebase, push (`--force-with-lease`), then run both suites and the `low`
+   re-review (step 6) on the new head. If the rebase had conflicts, treat the resolution as a fix
+   instead: choose the gate again and rerun the affected passes at their normal level. Update
+   `REVIEWED_SHA`, and the gate comment under step 6's posting rule. Then ask Jason again, unless he
+   said "merge when clean" and the rebase had no conflicts.
 2. `gh pr ready <n>` if it is still a draft.
 3. **Squash-merge with an SHA guard:**
    `gh pr merge <n> --squash --match-head-commit <REVIEWED_SHA>`.
@@ -357,7 +359,8 @@ Only after explicit authorization:
 5. `git switch main && git pull --ff-only`, then compare the merged tree with the reviewed one:
    `git diff --quiet <REVIEWED_SHA> <merge SHA>`. If they are the same, the suites on `REVIEWED_SHA`
    already cover it. If they differ (`main` moved between the check and the merge), run both suites on
-   the merged result: there is no post-merge CI to catch a bad squash.
+   the merge commit itself, not on whatever `main` is by then: there is no post-merge CI to catch a
+   bad squash.
 
 This is not a release. Do not bump the version, tag, or open a release PR unless Jason asks.
 
