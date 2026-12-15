@@ -346,7 +346,8 @@ Only after explicit authorization:
    `git merge-base --is-ancestor origin/main <REVIEWED_SHA>`. If it has, the squash would land a tree
    no suite has run on: rebase, push (`--force-with-lease`), then run both suites and the `low`
    re-review (step 6) on the new head. If the rebase had conflicts, treat the resolution as a fix
-   instead: choose the gate again and rerun the affected passes at their normal level. Update
+   instead: choose the gate again and rerun the affected passes at their normal level, scoped to how
+   the PR's own changes differ from before (`git range-diff`), not to what `main` brought in. Update
    `REVIEWED_SHA`, and the gate comment under step 6's posting rule. Then ask Jason again, unless he
    said "merge when clean" and the rebase had no conflicts.
 2. `gh pr ready <n>` if it is still a draft.
