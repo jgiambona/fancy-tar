@@ -3018,6 +3018,26 @@ zip|--zip|o.zip
 EOF
 rm -rf "$fx"
 
+# The exit cleanup of a run that does not split leaves alone a directory and a PID file
+# named by split_untied_dir and split_untied_file in the environment, and does not signal
+# the process group that file names
+ev="$TMP/env-untied"
+mkdir -p "$ev/keep"
+perl -e 'setpgrp(0, 0); sleep 60' &
+ev_pid=$!
+sleep 0.2
+echo "$ev_pid" > "$ev/keep/pid"
+ev_status=0
+split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
+  $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
+if [ "$ev_status" -ne 0 ] || [ ! -f "$ev/keep/pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+  echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+  FAILED=1
+fi
+kill "$ev_pid" 2>/dev/null || true
+wait "$ev_pid" 2>/dev/null || true
+rm -rf "$ev"
+
 # Final cleanup
 cleanup
 echo
