@@ -52,7 +52,9 @@ exists.
 the first one's history on each step. If this session has already worked another issue, say so in one
 line after the header and recommend `/clear` then `/work-ticket <n>`; carry on if Jason has asked for
 several in a row. The issue, the PR, its gate comment and memory hold everything the next session
-needs, so put decisions there rather than relying on the conversation.
+needs, so put decisions there rather than relying on the conversation. The exception is a security
+finding: it never goes in public text (step 6), so tell Jason and get his decision on where to record
+it before recommending `/clear`.
 
 ## Model policy
 
@@ -147,8 +149,8 @@ These standards hold whoever makes the edits; when delegated, they go in the bri
 - **While working, run only the sections the change touches**: `bash tests/test.sh split names
   </dev/null` (`--list` prints the names). A partial run is for feedback and never counts as a suite
   result.
-- **Run the whole suite on both platforms once the change is ready**, on the head you send to review
-  (step 6), not after each edit. Always give it stdin from `/dev/null` (`--self-test` otherwise
+- **Run the whole suite on both platforms once the change is ready and committed**, on the head you
+  send to review (step 6), not after each edit. Always give it stdin from `/dev/null` (`--self-test` otherwise
   blocks on a `read` prompt, because the Bash tool's stdin is an open non-TTY), and send the output
   to a scratchpad file, reading back only the result, failures and skips:
 
@@ -182,7 +184,8 @@ its acceptance criteria, the files `Explore` found, every step 2 decision with i
 footguns above, the test and both-platform requirements, and the scope boundary. Spawn one
 `general-purpose` agent at `model: "opus"`. Do not run the suite in the main loop while it runs (it
 writes `test-tmp/` and `test.*` in the repo root). On return, read the actual `git diff` and re-run
-both suites yourself; report those results, not the agent's. A one- or two-line change is not worth a
+the affected sections yourself, then both whole suites once the change is committed and ready; report
+those results, not the agent's. A one- or two-line change is not worth a
 brief: make it in the main loop and say so.
 
 ## 5. Open the PR
@@ -228,15 +231,27 @@ rerun the passes whose files changed and say which SHA the verdict covers.
 2. **The gate.** Its size follows the risk of the diff. Choose it before the first pass and name it,
    with the reason, in the gate comment and at step 7.
 
-   - **Full gate, every pass below:** the diff touches encryption or passwords, splitting, hashing or
-     `--verify`, which files go into an archive, anything that writes, replaces or deletes a file,
-     the installers, packaging or release workflows; or it changes more than about 100 lines outside
-     tests and docs; or Jason asks for it. When unsure, use the full gate.
+   - **Full gate:** Codex and every pass below. Use it when the diff touches any of these:
+     - encryption or passwords, splitting, hashing or `--verify`;
+     - which files go into an archive, or anything that writes, replaces or deletes a file;
+     - anything that builds or runs a command from a name or an option (`eval`, `osascript`, the
+       commands printed for pasting), signals a process, or runs in the user's shell (`completions/`);
+     - the installers, packaging or release workflows;
+     - how `tests/test.sh` chooses, runs or reports its tests (adding or editing a test is not this);
+     - the rules in this command.
+
+     Use it too when the diff changes more than about 100 lines outside tests and docs, when Jason
+     asks, and whenever you are unsure.
    - **Light gate, everything else:** Codex (pass 1), **Bugs**, **Issue coverage** and **Suites**,
      plus your own check that the new tests fail against `main`'s script. Leave out the separate
-     security, silent-failure, test-coverage and simplification passes, and say so in the comment.
-     If any pass finds a security problem or a real defect in one of the full-gate areas, switch to
-     the full gate.
+     security, silent-failure, test-coverage and simplification passes, and say so in the comment. If
+     Codex was skipped, run **Security** as well.
+
+   **Choose again after every fix**, from the whole `origin/main...HEAD` diff, and move from light to
+   full when the diff now meets the list above, or when a pass finds a security problem or a real
+   defect in one of those areas. Never move from full to light. The passes this adds review the whole
+   `origin/main...HEAD`, not the fix delta, and do not count as a re-review round. The reason given in
+   public is only the area touched ("changes splitting"), never a security finding.
 
    Run the read-only passes in parallel; run the suites only when no agent is running.
 
@@ -327,6 +342,11 @@ Only after explicit authorization:
 1. **Revalidate the head:** `gh pr view <n> --json headRefOid,mergeable,mergeStateStatus`. If the
    head is not `REVIEWED_SHA`, do not merge; re-review the new head and ask again. Re-read the issue
    too: a new comment since the coverage check means re-checking coverage.
+   Then `git fetch origin` and check that `main` has not moved past the reviewed base:
+   `git merge-base --is-ancestor origin/main <REVIEWED_SHA>`. If it has, the squash would land a tree
+   no suite has run on: rebase, push (`--force-with-lease`), run both suites and the `low` re-review
+   (step 6) on the new head, and update `REVIEWED_SHA` and the gate comment. Then ask Jason again,
+   unless he said "merge when clean" and the rebase had no conflicts.
 2. `gh pr ready <n>` if it is still a draft.
 3. **Squash-merge with an SHA guard:**
    `gh pr merge <n> --squash --match-head-commit <REVIEWED_SHA>`.
@@ -336,8 +356,8 @@ Only after explicit authorization:
    closed a PR unmerged.)
 5. `git switch main && git pull --ff-only`, then compare the merged tree with the reviewed one:
    `git diff --quiet <REVIEWED_SHA> <merge SHA>`. If they are the same, the suites on `REVIEWED_SHA`
-   already cover it. If they differ (`main` had moved), run the macOS suite once on the merged
-   result: there is no post-merge CI to catch a bad squash.
+   already cover it. If they differ (`main` moved between the check and the merge), run both suites on
+   the merged result: there is no post-merge CI to catch a bad squash.
 
 This is not a release. Do not bump the version, tag, or open a release PR unless Jason asks.
 
