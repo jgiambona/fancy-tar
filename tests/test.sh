@@ -655,8 +655,9 @@ for opts in "" --zip --7z; do
 done
 
 # 11c2b. Test human_readable_size prints n/a for what is not a number, and formats whole
-#        and decimal sizes (the progress line passes a speed with decimals)
-eval "$(sed -n '/^human_readable_size() {/,/^}/p' "$SCRIPT")"
+#        and decimal sizes (the progress line passes a speed with decimals); whole ones
+#        go to format_size
+eval "$(sed -n '/^human_readable_size() {/,/^}/p; /^format_size() {/,/^}/p' "$SCRIPT")"
 while IFS='|' read -r given expected; do
   got=$(human_readable_size "$given")
   if [ "$got" != "$expected" ]; then
@@ -3131,6 +3132,8 @@ if [ -n "$de_locale" ]; then
     vb_has "$vb_out" 002 "$vb_line" || vb_bad+=" [$vb_line]"
   done
   printf '%s\n' "$vb_out" | grep -qF 'Total size: 1.2MB' || vb_bad+=" [Total size: 1.2MB]"
+  # Nor does any other size line (the archive size, the progress line) get a comma
+  printf '%s\n' "$vb_out" | grep -qE '[0-9],[0-9]+[KMGTP]?B' && vb_bad+=" [a size with a comma]"
   if [ "$vb_status" -ne 0 ] || [ -n "$vb_bad" ]; then
     echo "❌ Verbose listing locale test failed ($de_locale: status $vb_status, missing:$vb_bad)"
     FAILED=1

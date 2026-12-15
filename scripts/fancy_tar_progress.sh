@@ -1851,8 +1851,9 @@ human_readable_size() {
         ''|.|*[!0-9.]*|*.*.*) echo "n/a"; return ;;
     esac
 
-    # A whole number of bytes at one decimal place is formatted in the shell (format_size)
-    if [ "$precision" = 1 ] && [[ "$bytes" != *.* ]]; then
+    # A whole number of bytes at one decimal place is formatted in the shell (format_size),
+    # up to 18 digits (bash arithmetic stops at 2^63)
+    if [ "$precision" = 1 ] && [[ "$bytes" != *.* ]] && [ ${#bytes} -le 18 ]; then
         local size_text
         format_size "$bytes"
         echo "$size_text"
@@ -2267,7 +2268,7 @@ create_archive() {
     # for each lookup.
     if [ "$verbose" = true ]; then
         local sizes_file="$file_list_dir/verbose-sizes" size_lines size size_text in_turn=false
-        file_sizes "${filtered_files[@]}" > "$sizes_file" 2>/dev/null || true
+        { file_sizes "${filtered_files[@]}" > "$sizes_file"; } 2>/dev/null
         [ -r "$sizes_file" ] || sizes_file=/dev/null
         # A file stat cannot read has no line, so the sizes would not match the names: then
         # each size is read on its own
