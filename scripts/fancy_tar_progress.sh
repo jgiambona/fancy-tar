@@ -1851,23 +1851,32 @@ human_readable_size() {
         ''|.|*[!0-9.]*|*.*.*) echo "n/a"; return ;;
     esac
 
+    # A whole number of bytes at one decimal place is formatted in the shell (format_size)
+    if [ "$precision" = 1 ] && [[ "$bytes" != *.* ]]; then
+        local size_text
+        format_size "$bytes"
+        echo "$size_text"
+        return
+    fi
+
     # Use bc for floating point arithmetic
     size=$bytes
     while [ $(echo "$size >= $base" | bc -l) -eq 1 ] && [ $unit -lt $((${#units[@]} - 1)) ]; do
         size=$(echo "scale=$precision; $size / $base" | bc -l)
         unit=$((unit + 1))
     done
-    
-    # Sanitize $size to ensure it's a valid float
-    size=$(echo "$size" | awk '{printf "%f", $0}')
-    
+
+    # Sanitize $size to ensure it's a valid float. awk runs in the C locale: BSD awk would
+    # print a decimal comma in, say, de_DE, and read "1,2" back as 1.
+    size=$(echo "$size" | LC_ALL=C awk '{printf "%f", $0}')
+
     # Format with exactly one decimal place for consistency with Finder
     if [ $unit -gt 0 ]; then
         # Force one decimal place for units larger than bytes
-        formatted=$(awk -v val="$size" 'BEGIN {printf "%.1f", val}')
+        formatted=$(LC_ALL=C awk -v val="$size" 'BEGIN {printf "%.1f", val}')
     else
         # For bytes, show as integer
-        formatted=$(awk -v val="$size" 'BEGIN {printf "%d", val}')
+        formatted=$(LC_ALL=C awk -v val="$size" 'BEGIN {printf "%d", val}')
     fi
     
     echo "${formatted}${units[$unit]}"
@@ -2253,25 +2262,29 @@ create_archive() {
     local total_files=${#filtered_files[@]}
 
     # With --verbose, list each file and its size. The sizes come from one stat for them all
-    # and are formatted in the shell, so no process starts for each file (#65).
+    # and are formatted in the shell, so no process starts for each file (#65). They are read
+    # in turn from a file, not looked up in an array: bash 3.2 walks an array from its start
+    # for each lookup.
     if [ "$verbose" = true ]; then
-        local sizes=() size size_text
-        while IFS= read -r size; do
-            sizes+=("$size")
-        done < <(file_sizes "${filtered_files[@]}")
+        local sizes_file="$file_list_dir/verbose-sizes" size_lines size size_text in_turn=false
+        file_sizes "${filtered_files[@]}" > "$sizes_file" 2>/dev/null || true
+        [ -r "$sizes_file" ] || sizes_file=/dev/null
         # A file stat cannot read has no line, so the sizes would not match the names: then
         # each size is read on its own
-        [ ${#sizes[@]} -eq "$total_files" ] || sizes=()
+        size_lines=$(wc -l < "$sizes_file")
+        size_lines=${size_lines//[!0-9]/}
+        [ "${size_lines:-0}" -eq "$total_files" ] && in_turn=true
         for file in "${filtered_files[@]}"; do
             file_counter=$((file_counter + 1))
-            if [ ${#sizes[@]} -gt 0 ]; then
-                size=${sizes[file_counter - 1]}
+            if [ "$in_turn" = true ]; then
+                IFS= read -r size <&3 || size=""
             else
                 size=$(file_sizes "$file")
             fi
             format_size "$size"
             printf "[%03d/%03d] Processing: %s (%s)\n" "$file_counter" "$total_files" "${file##*/}" "$size_text"
-        done
+        done 3< "$sizes_file"
+        [ "$sizes_file" = /dev/null ] || rm -f "$sizes_file"
     fi
     
     # Check for pv availability
