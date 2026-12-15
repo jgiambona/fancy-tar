@@ -2904,12 +2904,20 @@ rm -rf "$many"
 # (#62): - (zip reads stdin for it, and GNU stat measures stdin), -C (tar's chdir, read as a
 # name with --null), a carriage return (7z splits the line there, and zip drops it), a
 # U+FEFF or U+FFFE (p7zip rejects the list), and on Linux a name that is not UTF-8 (7-Zip
-# cannot read it from a list); and é, which goes in the 7z list in either locale. 7z runs in a UTF-8 locale when there is one and in C (where p7zip 16.02,
-# with Utf16=off, does not find a name outside ASCII from a list). --include keeps the .txt files only. The run
+# cannot read it from a list); and é and café, which 7z takes from a list unless the locale
+# is neither UTF-8 nor C. 7z runs in a UTF-8 locale when there is one, in C (where p7zip
+# 16.02, with Utf16=off, does not find a name outside ASCII from a list) and in Latin-1
+# (where 7z would encode a UTF-8 café from a list as caf\xe9, the other file). --include keeps the .txt files only. The run
 # archives . from inside the directory, so that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
-le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' 'ok.txt')
+le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' $'caf\xc3\xa9.txt' 'ok.txt')
 le_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)
+le_latin1=""
+for le_l in de_DE.ISO8859-1 de_DE.iso88591 de_DE en_US.ISO8859-1; do
+  case "$(LC_ALL=$le_l locale charmap 2>/dev/null)" in
+    ISO-8859-1|ISO8859-1) le_latin1=$le_l; break ;;
+  esac
+done
 while IFS='|' read -r le_fmt le_opts le_locale; do
   if ! command -v "$le_fmt" >/dev/null 2>&1 \
     || { [ "$le_fmt" = zip ] && ! command -v 7z >/dev/null 2>&1; }; then
@@ -2917,8 +2925,9 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
     continue
   fi
   [ "$le_locale" = utf8 ] && le_locale=$le_utf8
+  [ "$le_locale" = latin1 ] && le_locale=$le_latin1
   if [ -z "$le_locale" ]; then
-    echo "ℹ️  Skipped list edge name test ($le_opts: no UTF-8 locale)"
+    echo "ℹ️  Skipped list edge name test ($le_opts: no UTF-8 or Latin-1 locale)"
     continue
   fi
   rm -rf "$le" && mkdir -p "$le/in" "$le/out"
@@ -2961,6 +2970,7 @@ zip|--zip|C
 zip|--zip --password=pw-le|C
 7z|--7z|utf8
 7z|--7z|C
+7z|--7z|latin1
 7z|--7z --split-size=1K|utf8
 EOF
 rm -rf "$le"
