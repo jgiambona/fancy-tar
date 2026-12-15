@@ -39,6 +39,7 @@ __pycache__/
 *.bottle.tar.gz
 
 # Test files and archives
+test-tmp.*/
 test.tar*
 test.7z*
 test.zip*

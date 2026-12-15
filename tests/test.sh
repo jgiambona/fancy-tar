@@ -1,20 +1,49 @@
 #!/bin/bash
 set -e
 
-echo "🔧 Running fancy-tar test suite..."
+# Usage: bash tests/test.sh [section...]
+# With section names, run only those sections; --list prints the names. A section is the code
+# between "if section NAME; then" and its "fi" (left unindented); a name may have several.
+# Sections share only what is set up before the first one, so each also runs by itself.
+all_sections=$(sed -n 's/^if section \([a-z0-9-]*\); then$/\1/p' "$0" | awk '!seen[$0]++')
+if [ "${1:-}" = --list ]; then
+  echo "$all_sections"
+  exit 0
+fi
+for arg in "$@"; do
+  known=false
+  for name in $all_sections; do
+    [ "$name" = "$arg" ] && known=true
+  done
+  if [ "$known" = false ]; then
+    echo "Unknown test section: $arg (bash tests/test.sh --list prints them)" >&2
+    exit 2
+  fi
+done
+only="$*"
+section() {
+  [ -z "$only" ] && return 0
+  case " $only " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+echo "🔧 Running fancy-tar test suite${only:+ (only: $only)}..."
 
 FAILED=0
-TMP=test-tmp
+TMP=""
 SCRIPT=./scripts/fancy_tar_progress.sh
+script_path="$PWD/$SCRIPT"
 
 # Function to clean up test files
 gnupg_enc=""
 gnupg_dec=""
+gnupg_own=""
+gnupg_other=""
 cleanup() {
     rm -rf "$TMP"
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
     local home
-    for home in "$gnupg_enc" "$gnupg_dec"; do
+    for home in "$gnupg_enc" "$gnupg_dec" "$gnupg_own" "$gnupg_other"; do
         [ -n "$home" ] || continue
         GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
         rm -rf "$home"
@@ -23,14 +52,27 @@ cleanup() {
 
 # Ensure cleanup happens even on script exit
 trap cleanup EXIT
+# (bash 3.2 can skip the EXIT trap on Ctrl-C without this. No trap on TERM: the EXIT trap runs
+# at once without one, but only after the command in progress with one.)
+trap 'exit 130' INT
 
 # Initial cleanup
 cleanup
 
-mkdir -p "$TMP"
+# A directory of its own, so runs at the same time do not remove each other's files; readable,
+# because run as root some tests use it as nobody
+TMP=$(mktemp -d test-tmp.XXXXXX)
+chmod 755 "$TMP"
 echo "Test file" > "$TMP/sample.txt"
+# zip will not split below 64 KB; random data does not compress
+head -c 200000 /dev/urandom > "$TMP/random.bin"
+de_locale=$(locale -a 2>/dev/null | grep -iE '^de_DE\.utf-?8$' | head -n 1 || true)
+# Separate GnuPG homes, so a passphrase cached while encrypting cannot satisfy the check. The
+# first is the default, so no test uses the caller's own.
+gnupg_enc=$(mktemp -d)
+gnupg_dec=$(mktemp -d)
+export GNUPGHOME="$gnupg_enc"
 
-# Print a directory to use as PATH that has every command on PATH except the ones named
 # Check a .sha256 file ($1) with sha256sum or shasum, whichever this machine has (fancy-tar
 # needs neither in particular)
 sha_check() {
@@ -43,20 +85,41 @@ sha_check() {
   fi
 }
 
+# Print a directory to use as PATH that has every command on PATH except the ones named
 path_without() {
-  local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name
+  local hidden=" $* " dir="$PWD/$TMP/path-without-$(echo "$@" | tr ' ' '-')" entry cmd name links
   mkdir -p "$dir"
   local IFS=:
   for entry in $PATH; do
+    links=()
     for cmd in "$entry"/*; do
       name=${cmd##*/}
       case "$hidden" in *" $name "*) continue ;; esac
-      [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && ln -s "$cmd" "$dir/$name"
+      [ -x "$cmd" ] && [ ! -e "$dir/$name" ] && links+=("$cmd")
     done
+    # (as few ln as ARG_MAX allows: one for each command took seconds)
+    [ "${#links[@]}" -eq 0 ] || printf '%s\0' "${links[@]}" | xargs -0 sh -c 'ln -s "$@" "$0"' "$dir/"
   done
   echo "$dir"
 }
+# Print the tools missing for a password test: a password zip is made by 7z, checked with unzip
+missing_for() {
+  local tool missing=""
+  for tool in $1 $([ "$1" = zip ] && echo "7z unzip"); do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  echo "$missing"
+}
+# Wait until file $1 has something in it, for at most $2 seconds
+wait_for() {
+  local i
+  for ((i = 0; i < $2 * 10; i++)); do
+    [ -s "$1" ] && return 0
+    sleep 0.1
+  done
+}
 
+if section basic; then
 # 1. Test --version
 if ! $SCRIPT --version | grep -q "fancy-tar"; then
   echo "❌ Version test failed"
@@ -75,6 +138,7 @@ $SCRIPT "$TMP/sample.txt" -o "$TMP/test2.tar.gz" --hash
 if [ ! -f "$TMP/test2.tar.gz.sha256" ]; then
   echo "❌ Hash generation failed"
   FAILED=1
+fi
 fi
 
 # Run a command (after $1, the number of seconds it may take) with stdin a pipe that stays
@@ -108,6 +172,7 @@ with_watchdog() {
   ' "$@"
 }
 
+if section self-test; then
 # 4. Test --self-test with stdin open but never written to, so that waiting for input in the
 #    self-test itself would hang, and then on a terminal, where a case that prompts would
 #    hang. The watchdog stops either after 300 seconds. Without perl there is no watchdog,
@@ -142,7 +207,9 @@ if command -v perl >/dev/null 2>&1 && command -v script >/dev/null 2>&1; then
 else
   echo "ℹ️  Skipped self-test on a terminal (needs perl and script)"
 fi
+fi
 
+if section output; then
 # 5. Test writing to a device (/dev/null), with and without --force:
 #    no overwrite or rename handling, no size errors
 for flag in "" "--force"; do
@@ -270,7 +337,9 @@ if [ "$(id -u)" -eq 0 ] && id nobody >/dev/null 2>&1; then
 else
   echo "ℹ️  Skipped foreign-owner symlink tests (need root to give a link to 'nobody')"
 fi
+fi
 
+if section zip-7z-names; then
 # 11. Test --zip with an extensionless name reports and writes the .zip file zip creates
 if command -v zip >/dev/null 2>&1; then
   zip_out=$($SCRIPT "$TMP/sample.txt" --zip -o "$TMP/zipout" 2>&1 </dev/null) || true
@@ -444,15 +513,15 @@ EOF
 else
   echo "ℹ️  Skipped extensionless --7z test (7z not installed)"
 fi
+fi
 
+if section split; then
 # 11c. Test the printed command that opens split parts works as pasted, for a name with a
 #      space and glob characters, and does not take in the .sha256 or part lists: it runs
 #      in a copy of the parts and their sidecar files (gzip -t fails on anything joined after
 #      the parts). The manifest gives the same command. For zip, the name has a *, which 7z
 #      must not take as a wildcard: a decoy archive it would match sits beside the parts.
 #      A second run with the same name is renamed around the existing parts.
-# zip will not split below 64 KB; random data does not compress
-head -c 200000 /dev/urandom > "$TMP/random.bin"
 while IFS='|' read -r opts name hint_start check; do
   if [ -n "$opts" ] && ! command -v 7z >/dev/null 2>&1; then
     echo "ℹ️  Skipped split $opts hint test (7z not installed)"
@@ -774,7 +843,9 @@ if [ "$size_ok" != 200000 ] || [ "$size_missing" != "?" ] || [ "$size_failed" !=
   echo "❌ file_size test failed ('$size_ok', '$size_missing', '$size_failed')"
   FAILED=1
 fi
+fi
 
+if section tar-status; then
 # 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
 #      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the
 #      archive and exits 1. A tar shim runs the real tar, then exits as told and names itself
@@ -835,7 +906,7 @@ while IFS='|' read -r case_name case_env mode ext opt expect blame; do
   [ "$mode" = plain ] && case_path="$plain_path"
   out="$TMP/pipe-$case_name.$ext"
   extra=()
-  [ "$mode" = split ] && extra=(--split-size=1K)
+  [ "$mode" = split ] && extra=(--split-size=64K)
   [ -n "$opt" ] && extra+=("$opt")
   case_status=0
   case_out=$(env PATH="$case_path" $case_env $SCRIPT "$TMP/random.bin" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
@@ -1008,7 +1079,9 @@ for mode in pv plain split; do
   fi
 done
 rm -rf "$TMP/dash-in" "$dash_out"
+fi
 
+if section notify; then
 # 11e. Test the desktop notification gets the archive name as an argument, never inside
 #      the AppleScript it runs. An osascript shim records its arguments; notify-send is hidden.
 note_dir="$PWD/$TMP/shims-note"
@@ -1026,7 +1099,9 @@ if [ "$note_status" -ne 0 ] || [ "$(tail -1 "$TMP/note.log" 2>/dev/null)" != "Ar
   FAILED=1
 fi
 rm -rf "$TMP/note" "$TMP/note.log"
+fi
 
+if section manifest; then
 # 11f. Test a failed --verify or hash stops the run with exit 2 before anything is written:
 #      with --force, the old file is kept and nothing else appears. Shims fail gzip -t,
 #      unzip -t, 7z t, sha256sum and shasum. Cancel at the overwrite prompt also exits 2.
@@ -1100,7 +1175,6 @@ mkdir -p "$TMP/man-in/sub"
 echo a > "$TMP/man-in/a.txt"
 echo b > "$TMP/man-in/sub/b c.txt"
 printf 'pw\n' > "$TMP/man-key"
-script_path="$PWD/$SCRIPT"
 # The CSV row of a.txt gives its path and size (2 bytes), with GNU tar or bsdtar
 while IFS='|' read -r case_name tool opts name; do
   command -v "$tool" >/dev/null 2>&1 || continue
@@ -1246,7 +1320,6 @@ print("|".join(rows[0][i] for i in (2, 4, 5, 8)) if len(rows) == 1 and len(rows[
 done
 # The compression ratio is written with a decimal point in a locale whose decimal mark is a
 # comma (1,00 would split the field)
-de_locale=$(locale -a 2>/dev/null | grep -iE '^de_DE\.utf-?8$' | head -n 1 || true)
 if [ -n "$de_locale" ] && command -v zip >/dev/null 2>&1; then
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"
   (cd "$TMP" && LC_ALL="$de_locale" "$script_path" man-in --zip --manifest csv -o check/de.zip </dev/null >/dev/null 2>&1) || true
@@ -1508,7 +1581,9 @@ else
   fi
   rm -rf "$TMP/check" "$TMP/cancel.out" "$TMP/cancel.status"
 fi
+fi
 
+if section password; then
 # 12. Test a password never reaches a tool's command line (visible to other users in ps)
 #     or the --debug output, and the archive opens with that password and no other.
 #     Shims on PATH log the arguments each tool is started with.
@@ -1526,17 +1601,6 @@ exec "$real" "\$@"
 EOF
   chmod +x "$shim_dir/$tool"
 done
-# Separate GnuPG homes, so a passphrase cached while encrypting cannot satisfy the check
-gnupg_enc=$(mktemp -d)
-gnupg_dec=$(mktemp -d)
-# Print the tools missing for a password test: a password zip is made by 7z, checked with unzip
-missing_for() {
-  local tool missing=""
-  for tool in $1 $([ "$1" = zip ] && echo "7z unzip"); do
-    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
-  done
-  echo "$missing"
-}
 # Succeed when command $1 opens archive $2 (in $TMP) with password $3
 opens_with() {
   (cd "$TMP" && GNUPGHOME="$gnupg_dec" PW="$3" ARCHIVE="$2" bash -o pipefail -c "$1") </dev/null >/dev/null 2>&1
@@ -1868,7 +1932,7 @@ else
       pty=(script -q /dev/null bash -c "$run")
     fi
     # Type the password and its confirmation once the prompt is up
-    { sleep 2; printf '%s\n' "$long_pw"; sleep 1; printf '%s\n' "$long_pw"; sleep 8; } \
+    { sleep 2; printf '%s\n' "$long_pw"; sleep 1; printf '%s\n' "$long_pw"; wait_for "$TMP/longpw.status" 8; } \
       | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
     # Decrypt to a file and test the zip; the first 128 bytes alone must not open it
     gpg_check='rm -f longpw-dec.zip; printf "%s\n" "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -o longpw-dec.zip -d "$ARCHIVE" && unzip -tq longpw-dec.zip'
@@ -1887,7 +1951,7 @@ else
     else
       pty=(script -q /dev/null bash -c "$run")
     fi
-    { sleep 2; printf '\n'; sleep 1; printf '\n'; sleep 1; printf '%s\n' "$secret"; sleep 1; printf '%s\n' "$secret"; sleep 8; } \
+    { sleep 2; printf '\n'; sleep 1; printf '\n'; sleep 1; printf '%s\n' "$secret"; sleep 1; printf '%s\n' "$secret"; wait_for "$TMP/emptypw.status" 8; } \
       | perl -e 'alarm 30; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
     ossl_check='openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt'
     if [ "$(cat "$TMP/emptypw.status" 2>/dev/null)" != 0 ] || ! grep -q "cannot be empty" "$TMP/emptypw.out" 2>/dev/null \
@@ -2095,7 +2159,9 @@ done <<EOF
 --encrypt=openssl|a\rb|line break
 --7z|$long|longer than 128 bytes
 EOF
+fi
 
+if section publish; then
 # 13. Test files written beside the archive never follow a symlink at their name, whether it
 #     was there before the run (renamed around, or replaced with --force) or appeared during it
 target="$PWD/$TMP/link-target"
@@ -2109,7 +2175,7 @@ while IFS='|' read -r opts suffix; do
     rm -f "$target"
     ln -s "$target" "$TMP/side/out.tar.gz$suffix"
     side_status=0
-    GNUPGHOME="${gnupg_enc:-$GNUPGHOME}" $SCRIPT "$TMP/sample.txt" $opts $flag -o "$TMP/side/out.tar.gz" \
+    GNUPGHOME="$gnupg_enc" $SCRIPT "$TMP/sample.txt" $opts $flag -o "$TMP/side/out.tar.gz" \
       </dev/null >/dev/null 2>&1 || side_status=$?
     if [ "$side_status" -ne 0 ] || [ -e "$target" ]; then
       echo "❌ Sidecar symlink test failed ($opts ${flag:-no flag}): wrote through the link"
@@ -2478,9 +2544,10 @@ if ! $SCRIPT "$TMP/sample.txt" --force -o "$TMP/hidden/.replaced" </dev/null >/d
 fi
 
 # Files written beside the archive name it by its final path, never the staging directory
-if ! grep -q " $TMP/test2.tar.gz$" "$TMP/test2.tar.gz.sha256" 2>/dev/null; then
+$SCRIPT "$TMP/sample.txt" --hash -o "$TMP/hashname.tar.gz" </dev/null >/dev/null 2>&1 || true
+if ! grep -q " $TMP/hashname.tar.gz$" "$TMP/hashname.tar.gz.sha256" 2>/dev/null; then
   echo "❌ Hash file contents test failed"
-  cat "$TMP/test2.tar.gz.sha256"
+  cat "$TMP/hashname.tar.gz.sha256" || true
   FAILED=1
 fi
 
@@ -2524,7 +2591,9 @@ if [ -n "$leftover" ]; then
   echo "❌ Staging directory left behind: $leftover"
   FAILED=1
 fi
+fi
 
+if section version; then
 # update_version.sh updates every version, the README's included, on a copy of the files,
 # with BSD or GNU sed, keeps the script executable, and fails when one is left behind
 uv="$TMP/update-version"
@@ -2559,7 +2628,9 @@ uv="$TMP/update-version"
   fi
 }
 rm -rf "$uv"
+fi
 
+if section names; then
 # Names starting with -: an output under a directory named -dir (given as ./-dir), with the
 # files written beside it; the default name taken from an input named -in.txt (-in.tar.gz
 # and so on); and a directory holding a file named -l, which is read as "./-l" or "-l"
@@ -2840,7 +2911,9 @@ for qn_fmt in tar zip 7z; do
   fi
 done
 rm -rf "$qn"
+fi
 
+if section many-files; then
 # A directory whose names together pass ARG_MAX is archived whole (#62): tar, zip and 7z get
 # the names in a list file, not as arguments, split or not, with --exclude applied. The
 # paths are long (three 200-character directories, well within macOS's 1024-byte PATH_MAX),
@@ -2902,7 +2975,9 @@ zip|--zip --split-size=64K|o.zip
 7z|--7z --split-size=64K|o.7z
 EOF
 rm -rf "$many"
+fi
 
+if section names; then
 # Names a list file would change are still archived whole, by each tool that reads a list
 # (#62): - (zip reads stdin for it, and GNU stat measures stdin), -C (tar's chdir, read as a
 # name with --null), a carriage return (7z splits the line there, and zip drops it), a
@@ -2978,7 +3053,9 @@ zip|--zip --password=pw-le|C
 7z|--7z --split-size=1K|utf8
 EOF
 rm -rf "$le"
+fi
 
+if section manifest; then
 # A CSV Path starting with =, +, -, @, ', a tab or a carriage return gets a ' in front of it
 # and is quoted, so a spreadsheet does not read it as a formula (#61), and dropping one ' gives
 # the name back ('=y is not read as =y); one with such a character later (a=b, sub/-y) is
@@ -3018,7 +3095,9 @@ zip|--zip|o.zip
 7z|--7z|o.7z
 EOF
 rm -rf "$fx"
+fi
 
+if section publish; then
 # The exit cleanup of a run that does not split leaves alone a directory and a PID file
 # named by split_untied_dir and split_untied_file in the environment, and does not signal
 # the process group that file names
@@ -3060,7 +3139,9 @@ if command -v perl >/dev/null 2>&1; then
 else
   echo "ℹ️  Skipped inherited split_untied_dir test (needs perl)"
 fi
+fi
 
+if section verbose; then
 # --verbose lists each file and its size in the same format as before, without starting a
 # process for each file (#65). Shims log each ls, basename, awk, bc and stat call: only stat
 # may name a file being archived, in a call or two for them all, and awk and bc together
@@ -3142,9 +3223,16 @@ else
   echo "ℹ️  Skipped verbose listing locale test (no de_DE.UTF-8 locale)"
 fi
 rm -rf "$vb"
+fi
 
 # Final cleanup
 cleanup
 echo
-[ "$FAILED" -eq 0 ] && echo "✅ All tests passed!" || echo "⚠️ Some tests failed"
+if [ "$FAILED" -ne 0 ]; then
+  echo "⚠️ Some tests failed"
+elif [ -n "$only" ]; then
+  echo "✅ Passed, but this was not the whole suite (only: $only)"
+else
+  echo "✅ All tests passed!"
+fi
 exit "$FAILED"
