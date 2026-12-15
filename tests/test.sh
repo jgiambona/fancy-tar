@@ -52,9 +52,9 @@ cleanup() {
 
 # Ensure cleanup happens even on script exit
 trap cleanup EXIT
-# (bash 3.2 can skip the EXIT trap on Ctrl-C without these)
+# (bash 3.2 can skip the EXIT trap on Ctrl-C without this. No trap on TERM: the EXIT trap runs
+# at once without one, but only after the command in progress with one.)
 trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # Initial cleanup
 cleanup
