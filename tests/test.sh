@@ -3018,6 +3018,48 @@ zip|--zip|o.zip
 EOF
 rm -rf "$fx"
 
+# The exit cleanup of a run that does not split leaves alone a directory and a PID file
+# named by split_untied_dir and split_untied_file in the environment, and does not signal
+# the process group that file names
+ev="$TMP/env-untied"
+if command -v perl >/dev/null 2>&1; then
+  mkdir -p "$ev/keep"
+  # The helper writes the PID file only once it leads its own process group, and records a
+  # TERM it receives in $ev/hit
+  perl -e '$SIG{TERM} = sub { open(my $m, ">", $ARGV[1]); exit 1 };
+    setpgrp(0, 0) or die; open(my $f, ">", "$ARGV[0].tmp") or die; print $f "$$\n"; close $f;
+    rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 600' "$ev/keep/pid" "$ev/hit" >/dev/null 2>&1 &
+  ev_pid=$!
+  for ev_i in $(seq 1 50); do
+    [ -s "$ev/keep/pid" ] && break
+    sleep 0.1
+  done
+  if [ "$(cat "$ev/keep/pid" 2>/dev/null)" != "$ev_pid" ]; then
+    echo "❌ Inherited split_untied_dir test failed (its helper process did not start)"
+    FAILED=1
+  else
+    ev_status=0
+    split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
+      $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
+    # Give a TERM sent at fancy-tar's exit time to reach the helper
+    for ev_i in $(seq 1 10); do
+      [ -e "$ev/hit" ] && break
+      sleep 0.1
+    done
+    printf '%s\n' "$ev_pid" > "$ev/want"
+    if [ "$ev_status" -ne 0 ] || ! cmp -s "$ev/want" "$ev/keep/pid" \
+      || [ -e "$ev/hit" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+      echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+      FAILED=1
+    fi
+  fi
+  kill "$ev_pid" 2>/dev/null || true
+  wait "$ev_pid" 2>/dev/null || true
+  rm -rf "$ev"
+else
+  echo "ℹ️  Skipped inherited split_untied_dir test (needs perl)"
+fi
+
 # Final cleanup
 cleanup
 echo

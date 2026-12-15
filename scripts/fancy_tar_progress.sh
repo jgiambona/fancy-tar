@@ -2840,8 +2840,11 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# Set below; cleared here so that the exit trap never removes a directory named in the environment
+# Set below; cleared here so that the exit trap never acts on a name or PID file from the
+# environment
 file_list_dir=""
+split_untied_dir=""
+split_untied_file=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
