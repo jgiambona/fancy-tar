@@ -30,8 +30,7 @@ section() {
 echo "🔧 Running fancy-tar test suite${only:+ (only: $only)}..."
 
 FAILED=0
-# (a directory of its own, so runs at the same time do not remove each other's files)
-TMP=test-tmp/$$
+TMP=""
 SCRIPT=./scripts/fancy_tar_progress.sh
 script_path="$PWD/$SCRIPT"
 
@@ -43,7 +42,6 @@ gnupg_other=""
 cleanup() {
     rm -rf "$TMP"
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
-    rmdir test-tmp 2>/dev/null || true
     local home
     for home in "$gnupg_enc" "$gnupg_dec" "$gnupg_own" "$gnupg_other"; do
         [ -n "$home" ] || continue
@@ -54,11 +52,17 @@ cleanup() {
 
 # Ensure cleanup happens even on script exit
 trap cleanup EXIT
+# (bash 3.2 can skip the EXIT trap on Ctrl-C without these)
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Initial cleanup
 cleanup
 
-mkdir -p "$TMP"
+# A directory of its own, so runs at the same time do not remove each other's files; readable,
+# because run as root some tests use it as nobody
+TMP=$(mktemp -d test-tmp.XXXXXX)
+chmod 755 "$TMP"
 echo "Test file" > "$TMP/sample.txt"
 # zip will not split below 64 KB; random data does not compress
 head -c 200000 /dev/urandom > "$TMP/random.bin"
