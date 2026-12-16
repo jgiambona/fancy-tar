@@ -710,6 +710,10 @@ create_split_archive() {
     else
         echo "   $(tar_test_command "$output" "$(join_target "$output")")"
     fi
+    # p7zip opens every part at once, and a shell's limit can be as low as 256 (macOS)
+    if [[ "$output" == *.7z || "$output" == *.zip ]] && [ ${#parts[@]} -gt 200 ]; then
+        echo "   (If 7z cannot open this many parts, first run: ulimit -Sn $((${#parts[@]} + 100)))"
+    fi
     echo ""
 
     # After split archive creation, if 7z and --verify, run 7z t on the first part:
@@ -1082,8 +1086,11 @@ write_manifest() {
             # 7z lists such a name as stored, but breaks the line at a newline in it: a name 7z
             # gives is taken where unzip shows it the same way, in the same place. Where it
             # does not, or without 7z, the name keeps the form unzip shows. It gets no hash if
-            # it may hold a control character (^ and a letter, or C1 BF), or if unzip shows
-            # another member the same way, as a lookup by that form could read the other member.
+            # it may hold a control character (^ and a letter), or if unzip shows another
+            # member the same way, as a lookup by that form could read the other member. A name
+            # that itself holds C1 BF (as in GBK) is found by them too, so where unzip shows
+            # two names alike with those bytes, or as ?? when 7z does not give the other one as
+            # ??, neither lookup is safe and they get no hash.
             if [ "$listed" = true ] \
                 && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$listing" == *$'\xc1\xbf'* ]]; then
                 local named="" line_note="name not exactly readable without 7z"
@@ -1118,17 +1125,20 @@ write_manifest() {
                     }
                     { unz[++n] = $0; seen[$0]++ }
                     END {
+                        # (changed: the members 7z names otherwise than unzip shows them)
+                        for (k = 1; k <= n; k++) if (path[k] != unz[k]) changed[unz[k]]++
                         for (k = 1; k <= n; k++) {
                             if (n7 == n) {
                                 name = path[k] ((folder[k] && unz[k] ~ /\/$/) ? "/" : "")
-                                if (shown(name, "?") == unz[k] || shown(name, "\177") == unz[k] \
-                                    || (seen[unz[k]] == 1 && (shown(name, "\301\277") == unz[k] \
-                                        || shown(name, "??") == unz[k]))) {
+                                if ((seen[unz[k]] == 1 || unz[k] !~ /\301\277/) \
+                                    && (shown(name, "?") == unz[k] || shown(name, "\177") == unz[k] \
+                                        || shown(name, "\301\277") == unz[k] \
+                                        || (changed[unz[k]] == 1 && shown(name, "??") == unz[k]))) {
                                     print "=" name
                                     continue
                                 }
                             }
-                            print ((unz[k] ~ /\^[@-_]|\301\277/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
+                            print ((unz[k] ~ /\^[@-_]/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
                         }
                     }' <(printf '%s\n' "$named") <(printf '%s\n' "$listing"))
                 [ "${#m_path[@]}" -eq "$n" ] || listed=false
@@ -3525,11 +3535,12 @@ if [ -n "$split_size" ]; then
             exit 2
         fi
     fi
-    # p7zip holds every part open while it writes or reads a set, so the soft limit on open
-    # files (256 in a macOS terminal, 1024 on most Linux) would cap the number of parts:
-    # raise it to the hard limit. Where that fails, or is too low, 7z stops with its error.
+    # p7zip holds every part open while it writes or reads a set (the manifest lists a split
+    # zip with it), so the soft limit on open files (256 in a macOS terminal, 1024 on most
+    # Linux) would cap the number of parts: raise it to the hard limit. Where that fails, or
+    # is too low, making or listing the set fails.
     case "$output" in
-        *.7z|*.zip) ulimit -Sn "$(ulimit -Hn)" 2>/dev/null ;;
+        *.7z|*.zip) ulimit -Sn hard 2>/dev/null || debug_log "Could not raise the limit on open files" ;;
     esac
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
