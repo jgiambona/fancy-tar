@@ -3594,6 +3594,125 @@ zip|--zip --password=pw-le|C
 7z|--7z --split-size=1K|utf8
 EOF
 rm -rf "$le"
+# A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
+# would match beside it, one left out with --exclude and a symlink (which a directory's
+# listing leaves out), are not archived (#108). The name ending in a space is one
+# seven_zip_names gives on the command line rather than in the list. The command --debug
+# prints has -spd as well (a split run's is written out apart from the one run). p7zip looks
+# a directory up as a pattern even with -spd, and takes the first match on disk: the order
+# varies, so there are several, also nested ones, each with two siblings (their files differ in
+# size), and two such directories archived with the one they match. The decomposed accent is one p7zip on macOS does not find
+# from a list in a directory with such names unless it is composed (hence the sed). One file is
+# given twice, as 7z stores it once there. A name on
+# the command line keeps its directory when that starts with @ or -, and csvhash reads the
+# file back by it (it hashes none in an archive with a password). ./ changes neither which file is found (./top, with files that a? would
+# match) nor where one in such a directory is stored; PERL_UNICODE does not change names. On
+# macOS the accent is also given composed, which is the same file, also with a GNU stat first
+# in PATH (a shim that takes -c %s but not -f %l). So are r/h and x1*/f, which
+# 7z would refuse twice, and x3*/f has a double slash. p7zip cannot always archive a file given
+# as ./q/h beside such a directory, and 7-Zip 26 not when a file there has its name: the run
+# then says what to do. A file deleted before 7z
+# reads it, which 7z leaves out there with exit 0, fails the run: a 7z shim deletes it. A file
+# stored twice (by ./ as well) does not make up for it.
+if command -v 7z >/dev/null 2>&1; then
+  wc_dir="$TMP/wild"
+  mkdir -p "$TMP/wild-bin" "$TMP/wild-stat"
+  if [ "$(uname)" = Darwin ]; then
+    printf '#!/bin/bash\n[ "$1" = -c ] || exit 1\nshift 2\nexec /usr/bin/stat -f %%z "$@"\n' > "$TMP/wild-stat/stat"
+    chmod +x "$TMP/wild-stat/stat"
+  fi
+  wc_path="$PWD/$TMP/wild-stat:$PATH"
+  printf '#!/bin/bash\n[ "$1" != a ] || rm -f "$GONE_DIR"/gone*\nexec %q "$@"\n' "$(command -v 7z)" > "$TMP/wild-bin/7z"
+  chmod +x "$TMP/wild-bin/7z"
+  wc_want='-e/t :4|@e/t :4|a?/f:6|d/*/f:6|d/a*.txt:7|d/b?.txt:7|d/c* :4|d/caf-accent:6|d/plain.txt:10|d/q?/f:6|d/qz/f:7|'
+  for wc_i in 1 2 3 4 5 6 7 8; do
+    wc_want+="n$wc_i*/u?/f:6|"
+  done
+  for wc_i in 1 2 3 4 5 6 7 8; do
+    wc_want+="p/u$wc_i?/f:6|"
+  done
+  wc_want+='r/h:3|top:3|x1*/f:6|x2*/f:6|x3*/f:6|'
+  while IFS='|' read -r wc_name wc_opts; do
+    rm -rf "$wc_dir" && mkdir -p "$wc_dir/tmp" "$wc_dir/d/*" "$wc_dir/d/q?" "$wc_dir/d/qz"
+    echo other > "$wc_dir/other"
+    for wc_file in 'a*.txt' 'b?.txt' 'c* ' plain.txt a1.txt b1.txt 'c1 '; do
+      echo "$wc_file" > "$wc_dir/d/$wc_file"
+    done
+    for wc_file in a2.txt b2.txt 'c2 '; do
+      ln -s ../other "$wc_dir/d/$wc_file"
+    done
+    echo plain > "$wc_dir/d/"$'cafe\xcc\x81.txt'
+    printf wanted | tee "$wc_dir/d/*/f" > "$wc_dir/d/q?/f"
+    printf sibling > "$wc_dir/d/qz/f"
+    wc_args=()
+    for wc_i in 1 2 3 4 5 6 7 8; do
+      mkdir -p "$wc_dir/n$wc_i*/u?" "$wc_dir/p/u$wc_i?"
+      printf wanted | tee "$wc_dir/n$wc_i*/u?/f" > "$wc_dir/p/u$wc_i?/f"
+      for wc_file in "n$wc_i!/uz" "n${wc_i}z/uz" "p/u$wc_i!" "p/u${wc_i}z"; do
+        mkdir -p "$wc_dir/$wc_file"
+        printf sibling > "$wc_dir/$wc_file/f"
+      done
+      wc_args+=("n$wc_i*" "p/u$wc_i?")
+    done
+    mkdir "$wc_dir/a?" "$wc_dir/x1*" "$wc_dir/x2*" "$wc_dir/x3*" "$wc_dir/r"
+    printf wanted | tee "$wc_dir/a?/f" "$wc_dir/x1*/f" "$wc_dir/x2*/f" > "$wc_dir/x3*/f"
+    for wc_file in ab 'a!' az top r/h; do
+      printf top > "$wc_dir/$wc_file"
+    done
+    wc_args+=('a?' ./top './x1*/f' 'x1*/./f' '././x2*/f' 'x3*//f' r/h r/h)
+    [ ! -e "$wc_dir/d/"$'caf\xc3\xa9.txt' ] || wc_args+=($'d/caf\xc3\xa9.txt')
+    for wc_file in @e -e; do
+      mkdir "$wc_dir/$wc_file"
+      printf edge > "$wc_dir/$wc_file/t "
+    done
+    wc_status=0
+    (cd "$wc_dir" && TMPDIR="$PWD/tmp" PATH="$wc_path" PERL_UNICODE=O "$script_path" d 'd/a*.txt' @e ./-e "${wc_args[@]}" $wc_opts --manifest csvhash --debug --exclude a1.txt \
+      --exclude b1.txt --exclude 'c1 ' -o "$wc_name" </dev/null >run.log 2>&1) || wc_status=$?
+    wc_first="$wc_dir/$wc_name"
+    [ -e "$wc_first" ] || wc_first="$wc_first.001"
+    wc_got=$(7z l -ba -slt -spd -ppw "$wc_first" </dev/null 2>/dev/null \
+      | LC_ALL=C awk '/^Path = / { path = substr($0, 8) } /^Size = / { print path ":" $3 }' \
+      | LC_ALL=C sed 's|^d/caf.*\.txt:|d/caf-accent:|' | LC_ALL=C sort | tr '\n' '|')
+    wc_hash=$(LC_ALL=C grep -a '@e/t ' "$wc_dir/$wc_name.csv" 2>/dev/null | grep -cE ',"?[0-9a-f]{64}"?$' || true)
+    wc_printed=$(grep -A1 '^🔧 Creating .*:$' "$wc_dir/run.log" | grep -c ' 7z a .*-spd ' || true)
+    if [ "$wc_status" -ne 0 ] || [ "$wc_got" != "$wc_want" ] || [ "$wc_printed" -ne 1 ] \
+      || { [[ "$wc_opts" != *password* ]] && [ "$wc_hash" -ne 1 ]; }; then
+      echo "❌ 7z wildcard name test failed ($wc_opts: status $wc_status, stored '$wc_got', printed with -spd: $wc_printed, hashed: $wc_hash)"
+      FAILED=1
+    fi
+    mkdir -p "$wc_dir/g" "$wc_dir/out"
+    wc_status=0
+    wc_out=$(cd "$wc_dir" && printf x | tee r/ab 'r/a!' 'r/a?' > r/az && "$script_path" ./r/h 'a?' $wc_opts \
+      -o "out/$wc_name" </dev/null 2>&1) || wc_status=$?
+    if [ "$wc_status" -ne 2 ] || [ -n "$(ls -A "$wc_dir/out")" ] \
+      || [[ "$wc_out" != *"Give the path without ./ or ../"* ]]; then
+      echo "❌ 7z ./ path test failed ($wc_opts: status $wc_status)"
+      echo "$wc_out" | tail -5
+      FAILED=1
+    fi
+    rm -rf "$wc_dir/out" && mkdir "$wc_dir/out"
+    echo kept > "$wc_dir/g/kept.txt"
+    echo gone > "$wc_dir/g/gone*.txt"
+    wc_status=0
+    wc_out=$(PATH="$PWD/$TMP/wild-bin:$PATH" GONE_DIR="$PWD/$wc_dir/g" $SCRIPT "$wc_dir/g" "./$wc_dir/g/kept.txt" $wc_opts \
+      -o "$wc_dir/out/$wc_name" </dev/null 2>&1) || wc_status=$?
+    if [ "$wc_status" -ne 2 ] || [ -n "$(ls -A "$wc_dir/out")" ] \
+      || [[ "$wc_out" != *"7z left 1 of 3 files out"*"cannot be found"*"gone*.txt'"* ]]; then
+      echo "❌ 7z deleted file test failed ($wc_opts: status $wc_status)"
+      echo "$wc_out" | tail -5
+      FAILED=1
+    fi
+  done <<'EOF'
+w.7z|--7z
+w.7z|--7z --password=pw
+w.7z|--7z --split-size=1K
+w.7z|--7z --split-size=1K --password=pw
+w.zip|--zip --password=pw
+EOF
+  rm -rf "$wc_dir" "$TMP/wild-bin" "$TMP/wild-stat"
+else
+  echo "ℹ️  Skipped 7z wildcard name test (7z not installed)"
+fi
 fi
 
 if section manifest; then

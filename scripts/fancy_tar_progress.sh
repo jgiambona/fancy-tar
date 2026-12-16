@@ -372,16 +372,82 @@ parts_total() {
 #   (p7zip 16.02 when its own locale is not UTF-8). Under Latin-1 a UTF-8 name would find
 #   another file. iconv -c drops the bytes that are not UTF-8, and tr those not ASCII (also
 #   without iconv), so the names they change are those.
-# On the command line a name starting with - or @ is given as ./name, as 7z reads -name as a
-# switch and @name as a list file (p7zip has no --), and zip reads -name as an option. Both
-# store it without the ./.
+# On the command line 7z reads -name as a switch and @name as a list file (p7zip has no --), so
+# a name starting with - or @ is given as -i!name (as ./@dir/name it would be stored as name
+# alone). zip reads -name as an option, and stores ./name without the ./.
+# Each "7z a" gets -spd, or 7z would read a name holding * or ?, in the list or on the command
+# line, as a pattern and add the other files it matches (#108).
+# p7zip still looks up a directory named like that as a pattern, and takes the first match, so
+# that a?/f could be read from ab/f. It reads the names in the directory above, and compares
+# them as they are, when it is also to look for a name with a * there: each such directory
+# gets one, too long to exist. (Not for a path with .., whose directories p7zip opens as they
+# are.) In a directory read that way, also for a file's name holding * or ?, any 7z leaves out
+# a file it does not find without a word: see seven_zip_is_complete, which takes the number of
+# names from $2.count. Elsewhere it refuses a file given twice. So with such a name in the
+# run, the names are first made alike, and each is given once: one slash for several; no ./
+# before a name alone or in a path through such a directory (7z would look in the directory
+# again for it, and store ./a?/f as f); and on macOS in composed form (NFC), as p7zip compares
+# them there, which opens the same files (perl may be told by the environment to read or write
+# other than bytes). Other paths with ./ or ../ stay: see seven_zip_path_hint.
 seven_zip_names() {
-    local tool="$1" list="$2" f kept
+    local tool="$1" list="$2" f kept none about="" names=( )
     shift 2
     seven_zip_files=( )
+    if [ "$tool" = 7z ]; then
+        about=$($seven_zip_env 7z </dev/null 2>/dev/null)
+        echo $# > "$list.count" || return 1
+    fi
+    if [ "$tool" = 7z ] && printf '%s\n' "$@" | LC_ALL=C grep '[*?]' >/dev/null; then
+        printf '%s\n' "$@" | LC_ALL=C sed -e 's|//*|/|g' -e 's|^\(\./\)\{1,\}\([^/]*\)$|\2|' \
+            -e '/[*?].*\//!b' -e ':a' -e 's|/\./|/|' -e 'ta' -e 's|^\./||' > "$list.names" || return 1
+        if [ "$(uname)" = Darwin ] && env -u PERL5OPT -u PERL_UNICODE -u PERLIO perl -MUnicode::Normalize -ne '
+                my $name = $_;
+                if (utf8::decode($name)) { $name = NFC($name); utf8::encode($name); $_ = $name }
+                print' < "$list.names" > "$list.nfc" 2>/dev/null; then
+            # Some volumes (HFS+) keep two forms of a name as two files, which 7z cannot both
+            # be given: only two forms of one file (with one name) may become one. By its path,
+            # as a GNU stat may come first in PATH.
+            LC_ALL=C awk 'NR == FNR { raw[FNR] = $0; next }
+                !($0 in first) { first[$0] = raw[FNR]; next }
+                first[$0] != raw[FNR] { print first[$0]; print raw[FNR] }' \
+                "$list.names" "$list.nfc" > "$list.twins" || return 1
+            while { IFS= LC_ALL=C read -r f && IFS= LC_ALL=C read -r kept; } 2>/dev/null; do
+                if ! [ "$f" -ef "$kept" ] || [ "$(/usr/bin/stat -f %l -- "$f" 2>/dev/null)" != 1 ]; then
+                    echo "Error: 7z cannot archive two files whose names differ only in how an accent is stored:"
+                    printf '   %s\n' "$(paste_quote "$f")" "$(paste_quote "$kept")"
+                    return 1
+                fi
+            done < "$list.twins" || return 1
+            mv -f "$list.nfc" "$list.names" || return 1
+            rm -f "$list.twins"
+        fi
+        LC_ALL=C awk '!($0 in seen) { seen[$0]; print }' "$list.names" > "$list.once" || return 1
+        while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
+            names+=("$f")
+        done < "$list.once" || return 1
+        echo ${#names[@]} > "$list.count" || return 1
+        set -- "${names[@]}"
+        rm -f "$list.names" "$list.nfc" "$list.once"
+        if [[ "$about" == *p7zip* ]]; then
+            printf '%s\n' "$@" | LC_ALL=C awk -F/ '
+                /^\.\.\// || /\/\.\.\// { next }
+                { dir = ""
+                  for (i = 1; i < NF; i++) {
+                      if ($i ~ /[*?]/ && !(dir in seen)) { seen[dir]; print dir }
+                      dir = dir $i "/"
+                  } }' > "$list.dirs" || return 1
+            printf -v none '*%0300d' 0
+            names=( )
+            while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
+                names+=("$f$none")
+            done < "$list.dirs" || return 1
+            set -- "$@" "${names[@]}"
+            rm -f "$list.dirs"
+        fi
+    fi
     printf '%s\0' "$@" > "$list.all" || return 1
     local utf8_list=false
-    if [ "$tool" = 7z ] && ! $seven_zip_env 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
+    if [ "$tool" = 7z ] && [[ "$about" != *Utf16=off* ]]; then
         case "$(locale charmap 2>/dev/null)" in
             UTF-8|utf8) utf8_list=true ;;
         esac
@@ -411,7 +477,7 @@ seven_zip_names() {
             printf '%s\n' "$f" >&5 || return 1
         else
             case "$f" in
-                -*|@*) f="./$f" ;;
+                -*|@*) [ "$tool" = 7z ] && f="-i!$f" || f="./$f" ;;
             esac
             seven_zip_files+=("$f")
         fi
@@ -536,6 +602,26 @@ zip_is_complete() {
     fi
 }
 
+# Check in the output of "7z a", file $1, that 7z found every file to archive: $2 has their
+# number. It can leave one out and still exit 0 (see seven_zip_names). It prints how many it
+# found after "Scanning the drive:", as "1 file, 2 bytes" or "1 folder, 3 files, 2 bytes".
+seven_zip_is_complete() {
+    local expected found
+    expected=$(tr -cd 0-9 < "$2" 2>/dev/null)
+    found=$(LC_ALL=C awk '
+        scanned && /^([0-9]+ folders?, )?[0-9]+ files?, / { sub(/^[0-9]+ folders?, /, ""); print $1; exit }
+        /^Scanning the drive/ { scanned = 1 }' "$1" 2>/dev/null)
+    if [ -z "$expected" ] || [ -z "$found" ]; then
+        echo "Error: Could not count the files 7z archived."
+        return 1
+    elif [ "$found" -lt "$expected" ]; then
+        echo "Error: 7z left $((expected - found)) of $((expected)) files out of the archive."
+        echo "   Beside a name holding * or ?, some 7z versions do not find a file given through a"
+        echo "   symlink to a directory, or in another letter case: give its real path."
+        return 1
+    fi
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -603,13 +689,13 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        show_command "Creating split 7z archive" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif ! tar_names "$tar_list" "${input_files[@]}"; then
@@ -1299,11 +1385,9 @@ write_manifest() {
             [ $? -eq 11 ] && [[ "$name" == *$'\177'* ]] \
                 && $seven_zip_env unzip -p "$read" "${quoted//$'\177'/$'\xc1\xbf'}"
         elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
-            # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
-            # a name starting with -). A list file would trim a space at its end ("-a " read
-            # as "-a"). An @name ending in a space: p7zip reads nothing after --, and the
-            # member is then marked unreadable rather than hashed as "@name".
-            $seven_zip_env 7z e -so -spd "$read" -- "$name" </dev/null
+            # As -i!name, as 7z reads -name as a switch and @name as a list file. A list file
+            # would trim a space at its end ("-a " read as "-a").
+            $seven_zip_env 7z e -so -spd "$read" "-i!$name" </dev/null
         elif [[ "$name" == @* ]]; then
             # A list file, as 7z reads @name as one (p7zip takes no @name after --)
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
@@ -3736,14 +3820,14 @@ elif [ "$use_7z" = true ]; then
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
         # -mhe=on encrypts the headers too, so the names cannot be listed without it
-        cmd_7z=("${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_7z=("${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         { feed_password 2 | "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
             8> "$sevenz_log" || log_failed "$sevenz_log"
         password_via_7z=true
     else
-        cmd_7z=($seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_7z=($seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         { "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
@@ -3770,7 +3854,7 @@ elif [ "$use_zip" = true ]; then
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
         # a name starting with @ or - from being read as a list file or a switch.
-        cmd_zip=("${no_terminal[@]}" $seven_zip_env 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_zip=("${no_terminal[@]}" $seven_zip_env 7z a -sae -tzip -mem=ZipCrypto -spf2 -spd -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         { feed_password 2 | "${cmd_zip[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
@@ -3815,6 +3899,20 @@ fi
 detached_pid=""
 # (zip_tool is empty for a split zip, which create_split_archive has checked)
 if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ] && ! zip_is_complete "$output"; then
+    archive_status=1
+fi
+seven_zip_output=""
+seven_zip_incomplete=false
+if [ -n "$split_size" ]; then
+    [[ "$output" != *.7z ]] || seven_zip_output=$split_output_file
+elif [ "$use_7z" = true ]; then
+    seven_zip_output=$sevenz_log
+elif [ "$zip_tool" = 7z ]; then
+    seven_zip_output=$zip_log
+fi
+if [ -n "$seven_zip_output" ] && [ "${archive_status:-1}" -eq 0 ] \
+    && ! seven_zip_is_complete "$seven_zip_output" "$run_dir/names.lst.count"; then
+    seven_zip_incomplete=true
     archive_status=1
 fi
 # A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.
@@ -3871,8 +3969,20 @@ verify_with_kind() {
     fi
 }
 
+# After a failed 7z: p7zip looks for a directory named with * or ? again beside each file given
+# with ./ or ../ in its path, and fails (E_FAIL; 7-Zip 26, errno=22, when a file there has that
+# very name). Two such paths can also be stored under one name. $1 is the output of 7z.
+seven_zip_path_hint() {
+    LC_ALL=C grep -E 'E_FAIL|errno=22|^Duplicate filename' "$1" >/dev/null 2>&1 || return 0
+    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C grep '[*?].*/' >/dev/null || return 0
+    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C grep -E '(^|/)\.\.?/' >/dev/null || return 0
+    echo "   A directory to archive has * or ? in its name, and a file is given with ./ or ../ in its"
+    echo "   path, which some 7z versions cannot always combine. Give the path without ./ or ../"
+    echo "   (q/file or /full/path/file, not ./q/file), or rename the directory."
+}
+
 # Name the files to archive that cannot be found any more, or read, as zip -MM stops at the
-# first (7z and tar name each one)
+# first, and 7z can leave one out without a word (else 7z and tar name each one)
 report_unusable_files() {
     local f max=20 unusable=( )
     for f in "${FILTERED_FILES[@]}"; do
@@ -4123,8 +4233,11 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     [ "$tar_warned" = true ] && exit 1
     exit 0
 else
-    if [ "$zip_tool" = zip ] || [[ -n "$split_size" && "$output" == *.zip ]]; then
+    if [ "$zip_tool" = zip ] || [ "$seven_zip_incomplete" = true ] \
+        || [[ -n "$split_size" && "$output" == *.zip ]]; then
         report_unusable_files
+    elif [ -n "$seven_zip_output" ]; then
+        seven_zip_path_hint "$seven_zip_output"
     fi
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."
