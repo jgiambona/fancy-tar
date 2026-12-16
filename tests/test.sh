@@ -3180,7 +3180,7 @@ fi
 
 if section publish; then
 # The exit cleanup of a run that does not split leaves alone a directory and a PID file
-# named by split_untied_dir and split_untied_file in the environment, and does not signal
+# named by run_dir and split_untied_file in the environment, and does not signal
 # the process group that file names
 ev="$TMP/env-untied"
 if command -v perl >/dev/null 2>&1; then
@@ -3196,11 +3196,11 @@ if command -v perl >/dev/null 2>&1; then
     sleep 0.1
   done
   if [ "$(cat "$ev/keep/pid" 2>/dev/null)" != "$ev_pid" ]; then
-    echo "❌ Inherited split_untied_dir test failed (its helper process did not start)"
+    echo "❌ Inherited run_dir test failed (its helper process did not start)"
     FAILED=1
   else
     ev_status=0
-    split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
+    run_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
       $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
     # Give a TERM sent at fancy-tar's exit time to reach the helper
     for ev_i in $(seq 1 10); do
@@ -3210,7 +3210,7 @@ if command -v perl >/dev/null 2>&1; then
     printf '%s\n' "$ev_pid" > "$ev/want"
     if [ "$ev_status" -ne 0 ] || ! cmp -s "$ev/want" "$ev/keep/pid" \
       || [ -e "$ev/hit" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
-      echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+      echo "❌ Inherited run_dir test failed (status $ev_status)"
       FAILED=1
     fi
   fi
@@ -3218,8 +3218,272 @@ if command -v perl >/dev/null 2>&1; then
   wait "$ev_pid" 2>/dev/null || true
   rm -rf "$ev"
 else
-  echo "ℹ️  Skipped inherited split_untied_dir test (needs perl)"
+  echo "ℹ️  Skipped inherited run_dir test (needs perl)"
 fi
+fi
+
+if section temp-files; then
+# A run leaves nothing in the temporary directory, whether it succeeds, fails or is
+# interrupted (#78), except the logs --debug keeps. A shim sends each mktemp call that names
+# no place to $tf/left (macOS's ignores TMPDIR). Other shims stall or fail one tool, in the
+# call that does the work, not in one that asks for its version.
+tf="$PWD/$TMP/temp-files"
+mkdir -p "$tf/in" "$tf/shim" "$tf/left" "$tf/o"
+head -c 300000 /dev/urandom > "$tf/in/random.bin"
+tf_mktemp=$(type -P mktemp)
+cat > "$tf/shim/mktemp" <<EOF
+#!/bin/bash
+[ "\$FAIL" = mktemp ] && exit 1
+case "\$*" in
+  ""|-d)
+    left=$(printf '%q' "$tf/left")
+    made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-\$left}/tmp.XXXXXX") || exit 1
+    [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
+    # A log that cannot be opened: there is a directory at its name
+    case "\$FAIL" in log-*) mkdir "\$made/\${FAIL#log-}" ;; esac
+    echo "\$made"
+    exit 0
+    ;;
+esac
+exec $(printf '%q' "$tf_mktemp") "\$@"
+EOF
+# Wait until the test makes $tf/go, for at most 20 seconds
+cat > "$tf/wait-go" <<EOF
+#!/bin/bash
+for ((i = 0; i < 200; i++)); do [ -e $(printf '%q' "$tf/go") ] && exit; sleep 0.1; done
+EOF
+chmod +x "$tf/wait-go"
+for tf_tool in find tar zip split; do
+  type -P "$tf_tool" >/dev/null || continue
+  cat > "$tf/shim/$tf_tool" <<EOF
+#!/bin/bash
+case "$tf_tool \$*" in
+  tar*--null*|find*|zip*-@*|split*)
+    [ "\$FAIL" = $tf_tool ] && exit 2
+    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\n/b\n'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
+    [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
+    ;;
+esac
+exec $(printf '%q' "$(type -P "$tf_tool")") "\$@"
+EOF
+done
+chmod +x "$tf/shim"/*
+# Check that run $1 ended with status $2, as $3, and left nothing in the temporary directory
+tf_check() {
+  local left
+  left=$(ls -A "$tf/left" | tr '\n' ' ')
+  if [ "$2" != "$3" ] || [ -n "$left" ]; then
+    echo "❌ Temporary files test failed ($1: status $2, expected $3; left: $left)"
+    FAILED=1
+  fi
+  rm -rf "$tf/left" "$tf/o"
+  mkdir -p "$tf/left" "$tf/o"
+}
+# name|tool needed|tool made to fail|expected status|options
+while IFS='|' read -r tf_name tf_tool tf_fail tf_want tf_opts; do
+  if ! command -v "$tf_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped $tf_name temporary files test (needs $tf_tool)"
+    continue
+  fi
+  tf_status=0
+  FAIL="$tf_fail" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" $tf_opts \
+    </dev/null >/dev/null 2>&1 || tf_status=$?
+  tf_check "$tf_name" "$tf_status" "$tf_want"
+done <<EOF
+tar|tar||0|-o $TMP/temp-files/o/a.tar.gz
+zip|zip||0|--zip -o $TMP/temp-files/o/a.zip
+7z|7z||0|--7z -o $TMP/temp-files/o/a.7z
+split|split||0|--split-size=100K -o $TMP/temp-files/o/a.tar.gz
+stream|tar||0|-o /dev/null
+no match|tar||2|--include nothing -o $TMP/temp-files/o/a.tar.gz
+failed tar|tar|tar|2|-o $TMP/temp-files/o/a.tar.gz
+failed zip|zip|zip|2|--zip -o $TMP/temp-files/o/a.zip
+failed split|split|split|2|--split-size=100K -o $TMP/temp-files/o/a.tar.gz
+EOF
+# The run leaves alone a file descriptor 8 its caller opened (it uses that number itself)
+tf_names=$(PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o /dev/fd/8 8>&1 </dev/null >/dev/null 2>&1 | tar -tzf - 2>/dev/null \
+  | sed 's|.*/||' | tr '\n' ' ' || true)
+if [ "$tf_names" != "random.bin " ]; then
+  echo "❌ Temporary files test failed (-o /dev/fd/8: archived $tf_names)"
+  FAILED=1
+fi
+tf_check "-o /dev/fd/8" 0 0
+# When mktemp fails, the run says so before it lists any file
+tf_status=0
+tf_out=$(FAIL=mktemp PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" </dev/null 2>&1) || tf_status=$?
+if [ "$tf_out" != "Error: Could not create a temporary directory." ]; then
+  echo "❌ Temporary files test failed (failed mktemp: $tf_out)"
+  FAILED=1
+fi
+tf_check "failed mktemp" "$tf_status" 2
+# A log that cannot be opened stops the run, and what --force would replace stays
+for tf_case in progress.log:tar.gz split.out:tar.gz zip.log:zip 7z.log:7z; do
+  tf_ext=${tf_case#*:}
+  case "$tf_ext" in
+    zip|7z) tf_opts="--$tf_ext" ;;
+    *) tf_opts="" ;;
+  esac
+  [ "${tf_case%:*}" = split.out ] && tf_opts=--split-size=100K
+  if [ "$tf_ext" != tar.gz ] && ! command -v "$tf_ext" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped unwritable ${tf_case%:*} test (needs $tf_ext)"
+    continue
+  fi
+  echo old > "$tf/o/a.$tf_ext"
+  tf_status=0
+  tf_out=$(FAIL="log-${tf_case%:*}" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" $tf_opts --force -o "$tf/o/a.$tf_ext" \
+    </dev/null 2>&1) || tf_status=$?
+  if [ "$(cat "$tf/o/a.$tf_ext" 2>/dev/null)" != old ] || ! printf '%s\n' "$tf_out" | grep -q 'Error: Could not write to'; then
+    echo "❌ Temporary files test failed (unwritable ${tf_case%:*}: $(printf '%s\n' "$tf_out" | tail -n 1))"
+    FAILED=1
+  fi
+  tf_check "unwritable ${tf_case%:*}" "$tf_status" 2
+done
+# Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM only
+# fancy-tar. It stops at once, though the tool is stalled for 20 seconds. (mktemp is stalled
+# with the directory made but its name not printed yet, find while the files are listed.)
+if command -v perl >/dev/null 2>&1; then
+  for tf_case in mktemp:TERM find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
+    tf_tool=${tf_case%:*}
+    if ! command -v "$tf_tool" >/dev/null 2>&1; then
+      echo "ℹ️  Skipped interrupted $tf_tool temporary files test (needs $tf_tool)"
+      continue
+    fi
+    case "$tf_tool" in
+      zip) tf_opts="--zip -o $TMP/temp-files/o/a.zip" ;;
+      split) tf_opts="--split-size=100K -o $TMP/temp-files/o/a.tar.gz" ;;
+      *) tf_opts="-o $TMP/temp-files/o/a.tar.gz" ;;
+    esac
+    rm -f "$tf/mark"
+    STALL="$tf_tool" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" \
+      perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" $tf_opts \
+      </dev/null >/dev/null 2>&1 &
+    tf_pid=$!
+    wait_for "$tf/mark" 10
+    # (also check that the run does put its files there)
+    if [ ! -s "$tf/mark" ] || [ -z "$(ls -A "$tf/left")" ]; then
+      echo "❌ Temporary files test failed (interrupted $tf_tool: it did not start, or used another directory)"
+      FAILED=1
+    fi
+    tf_start=$SECONDS
+    if [ "${tf_case#*:}" = INT ]; then
+      tf_want=130
+      kill -INT -"$tf_pid" 2>/dev/null || true
+    else
+      tf_want=143
+      kill -TERM "$tf_pid" 2>/dev/null || true
+    fi
+    [ "$tf_tool" = mktemp ] && : > "$tf/go"
+    tf_status=0
+    wait "$tf_pid" 2>/dev/null || tf_status=$?
+    if [ $((SECONDS - tf_start)) -ge 10 ]; then
+      echo "❌ Temporary files test failed (interrupted $tf_case: took $((SECONDS - tf_start))s to stop)"
+      FAILED=1
+    fi
+    # The stalled tool, which SIGTERM to fancy-tar alone leaves running
+    kill -KILL -"$tf_pid" 2>/dev/null || true
+    tf_check "interrupted $tf_case" "$tf_status" "$tf_want"
+  done
+else
+  echo "ℹ️  Skipped interrupted temporary files tests (needs perl)"
+fi
+# A run ended by SIGTERM while it lists files or splits does not hold its stdout open until
+# the tools it started end: a reader of it gets the end of the output at once
+command -v perl >/dev/null 2>&1 && for tf_tool in find split; do
+  rm -f "$tf/mark"
+  rm -f "$tf/pipe"
+  mkfifo "$tf/pipe"
+  cat "$tf/pipe" > /dev/null &
+  tf_reader=$!
+  STALL="$tf_tool" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" \
+    perl -e 'setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" --split-size=100K -o "$tf/o/a.tar.gz" \
+    </dev/null >"$tf/pipe" 2>/dev/null &
+  tf_pid=$!
+  wait_for "$tf/mark" 10
+  kill -TERM "$tf_pid" 2>/dev/null || true
+  tf_status=0
+  wait "$tf_pid" 2>/dev/null || tf_status=$?
+  for tf_i in $(seq 1 50); do
+    kill -0 "$tf_reader" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [ ! -s "$tf/mark" ] || kill -0 "$tf_reader" 2>/dev/null; then
+    echo "❌ Temporary files test failed ($tf_tool ended by SIGTERM: its stdout stays open)"
+    FAILED=1
+  fi
+  kill -KILL -"$tf_pid" 2>/dev/null || true
+  wait "$tf_reader" 2>/dev/null || true
+  tf_check "$tf_tool with a reader" "$tf_status" 143
+done
+# A listing that goes on after SIGTERM ended the run does not look for the removed list
+rm -f "$tf/mark" "$tf/go"
+STALL=late-find TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \
+  </dev/null >"$tf/late.out" 2>&1 &
+tf_pid=$!
+wait_for "$tf/mark" 10
+kill -TERM "$tf_pid" 2>/dev/null || true
+tf_status=0
+wait "$tf_pid" 2>/dev/null || tf_status=$?
+: > "$tf/go"
+wait_for "$tf/late-done" 20
+# (time for the reader of the names to get them)
+sleep 1
+if [ ! -s "$tf/late-done" ] || grep -q 'No such file' "$tf/late.out"; then
+  echo "❌ Temporary files test failed (late listing: $(tail -n 1 "$tf/late.out"))"
+  FAILED=1
+fi
+tf_check "late listing" "$tf_status" 143
+# The temporary directory inside the source: the run's own files are not archived
+tf_status=0
+echo keep > "$tf/left/keep.txt"
+PATH="$tf/shim:$PATH" $SCRIPT "$tf/left" -o "$tf/o/a.tar.gz" </dev/null >/dev/null 2>&1 || tf_status=$?
+tf_names=$(tar -tzf "$tf/o/a.tar.gz" 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')
+if [ "$tf_names" != "keep.txt " ]; then
+  echo "❌ Temporary files test failed (temporary directory in the source: archived $tf_names)"
+  FAILED=1
+fi
+rm -f "$tf/left/keep.txt"
+tf_check "temporary directory in the source" "$tf_status" 0
+# Nor with --files-from, when a pattern matches them
+tf_status=0
+echo keep > "$tf/left/keep.txt"
+printf '%s\n' "$TMP/temp-files/left/*.txt" "$TMP/temp-files/left/*/*" > "$tf/list"
+PATH="$tf/shim:$PATH" $SCRIPT --files-from "$tf/list" -o "$tf/o/a.tar.gz" </dev/null >/dev/null 2>&1 || tf_status=$?
+tf_names=$(tar -tzf "$tf/o/a.tar.gz" 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')
+if [ "$tf_names" != "keep.txt " ]; then
+  echo "❌ Temporary files test failed (temporary directory in --files-from: archived $tf_names)"
+  FAILED=1
+fi
+rm -f "$tf/left/keep.txt"
+tf_check "temporary directory in --files-from" "$tf_status" 0
+# A relative temporary directory whose name starts with a dash
+mkdir "$tf/-dash"
+tf_status=0
+tf_out=$(cd "$tf" && LEFT=-dash PATH="$tf/shim:$PATH" "$script_path" in --split-size=100K -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
+if [ -n "$(ls -A "$tf/-dash")" ] || ! printf '%s\n' "$tf_out" | grep -q 'Split archive created successfully'; then
+  echo "❌ Temporary files test failed (-dash: left $(ls -A "$tf/-dash" | tr '\n' ' '))"
+  FAILED=1
+fi
+tf_check "-dash" "$tf_status" 0
+# --debug keeps its logs, in its own directory, and nothing else stays
+for tf_tool in zip 7z; do
+  if ! command -v "$tf_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped --debug --$tf_tool temporary files test (needs $tf_tool)"
+    continue
+  fi
+  tf_status=0
+  TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" "--$tf_tool" --debug -o "$tf/o/a.$tf_tool" \
+    </dev/null >/dev/null 2>&1 || tf_status=$?
+  tf_left=$(ls -A "$tf/left" | sed 's/\.[^.]*$//' | tr '\n' ' ')
+  if [ "$tf_left" != "fancy-tar-debug " ] \
+    || [ ! -s "$tf/left"/fancy-tar-debug.*/"$tf_tool.log" ] \
+    || [ ! -f "$tf/left"/fancy-tar-debug.*/progress.log ]; then
+    echo "❌ Temporary files test failed (--debug --$tf_tool: left: $tf_left)"
+    FAILED=1
+  fi
+  rm -rf "$tf/left"/fancy-tar-debug.*
+  tf_check "--debug --$tf_tool" "$tf_status" 0
+done
+rm -rf "$tf"
 fi
 
 if section verbose; then
