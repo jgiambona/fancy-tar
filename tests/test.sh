@@ -3351,7 +3351,11 @@ case "\$*" in
     made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-\$left}/tmp.XXXXXX") || exit 1
     [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
     # A log that cannot be opened: there is a directory at its name
-    case "\$FAIL" in log-*) mkdir "\$made/\${FAIL#log-}" ;; esac
+    # or one on a full disk
+    case "\$FAIL" in
+      log-*) mkdir "\$made/\${FAIL#log-}" ;;
+      full-*) ln -s /dev/full "\$made/\${FAIL#full-}" ;;
+    esac
     echo "\$made"
     exit 0
     ;;
@@ -3372,6 +3376,8 @@ case "$tf_tool \$*" in
   tar*--null*|find*|zip*-@*|split*)
     [ "\$FAIL" = $tf_tool ] && exit 2
     [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\n/b\n'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
+    # The run's own list of files comes last in the listing
+    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | grep \$v '/all_files\.txt\$'; done; exit 0; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
@@ -3575,9 +3581,8 @@ if [ -n "$(ls -A "$tf/-dash")" ] || ! printf '%s\n' "$tf_out" | grep -q 'Split a
   FAILED=1
 fi
 tf_check "-dash" "$tf_status" 0
-# A list of names or patterns that cannot be written in full stops the run (#83). A file size
-# limit of 2 or 4 KB stands in for a full disk; each line is 64 bytes, so the lists were cut
-# between two names, and the files left were archived as if they were all.
+# A list of names or patterns that cannot be written in full stops the run with exit 2 (#83):
+# it went on with the names written, as if they were all, or without some exclude patterns
 mkdir "$tf/full" "$tf/few"
 for ((i = 1; i <= 100; i++)); do
   : > "$tf/full/$(printf '%058d' "$i")"
@@ -3585,45 +3590,71 @@ for ((i = 1; i <= 100; i++)); do
 done > "$tf/patterns"
 echo a > "$tf/few/a.txt"
 echo b > "$tf/few/b.txt"
-(cd "$tf" && printf '%s\n' full/* > full-names && echo 'full/*' > full-pattern)
-tf_limited() { trap '' XFSZ; ulimit -f 4; "$@"; }
-# macOS applies the limit to a file kept open, but not to one opened again for each line
-(tf_limited eval 'while IFS= read -r line; do printf "%s\n" "$line" >> "$tf/probe"; done < "$tf/patterns"') 2>/dev/null || true
-tf_reopened=true
-cmp -s "$tf/patterns" "$tf/probe" && tf_reopened=false
-for tf_case in directory no-recursion arguments files-from files-from-pattern exclude include; do
-  tf_args=()
-  case "$tf_case" in
-    directory) tf_args=(full) ;;
-    no-recursion) tf_args=(--no-recursion full) ;;
-    *)
-      if [ "$tf_reopened" = false ]; then
-        echo "ℹ️  Skipped unwritable list test ($tf_case: the file size limit does not stop >> here)"
-        continue
-      fi
-      ;;
-  esac
-  case "$tf_case" in
-    arguments) for i in "$tf/full"/*; do tf_args+=("full/${i##*/}"); done ;;
-    files-from) tf_args=(--files-from full-names) ;;
-    files-from-pattern) tf_args=(--files-from full-pattern) ;;
-    # The pattern that counts is the last, which the cut list does not have
-    exclude|include)
-      while IFS= read -r line; do tf_args+=("--$tf_case" "$line"); done < "$tf/patterns"
-      tf_args+=("--$tf_case" b.txt)
-      [ "$tf_case" = exclude ] || tf_args=(--include a.txt "${tf_args[@]}")
-      tf_args+=(few)
-      ;;
-  esac
-  tf_status=0
-  tf_out=$(cd "$tf" && tf_limited env TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "$script_path" "${tf_args[@]}" \
-    -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
-  if ! printf '%s\n' "$tf_out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")" ]; then
-    echo "❌ Temporary files test failed (unwritable list, $tf_case: $(tar -tzf "$tf/o/a.tar.gz" 2>/dev/null | grep -c '[^/]$') files archived, no error)"
+(cd "$tf" && printf '%s\n' full/* > full-names && echo 'full/*' > full-pattern && echo few/a.txt > few-names)
+# Run the script in $tf, with the options given after the name of the case, and check that it
+# stops because of the list
+tf_unwritable() {
+  local name="$1" status=0 out
+  shift
+  out=$(cd "$tf" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "${tf_run[@]}" "$script_path" "$@" </dev/null 2>&1) || status=$?
+  if ! printf '%s\n' "$out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")" ]; then
+    echo "❌ Temporary files test failed (unwritable list, $name: status $status, output: $(ls -A "$tf/o"); $(printf '%s\n' "$out" | tail -n 1))"
     FAILED=1
   fi
-  tf_check "unwritable list, $tf_case" "$tf_status" 2
+  tf_check "unwritable list, $name" "$status" 2
+}
+# A file size limit of 2 or 4 KB stands in for a full disk. Each line is 64 bytes, so the lists
+# were cut between two names. Each pattern list is cut before the pattern that counts.
+tf_limited() { (trap '' XFSZ; ulimit -f 4; "$@"); }
+tf_run=(tf_limited)
+tf_args=()
+while IFS= read -r line; do tf_args+=(--exclude "$line"); done < "$tf/patterns"
+tf_unwritable "exclude patterns" "${tf_args[@]}" --exclude b.txt few -o o/a.tar.gz
+tf_unwritable "include patterns" --include a.txt "${tf_args[@]/#--exclude/--include}" --include b.txt few -o o/a.tar.gz
+tf_unwritable "no-recursion" --no-recursion full -o o/a.tar.gz
+# The run's own list, in the source, ends the listing: passing over it hid the failed writes
+LEFT="$tf/full" LIST_LAST=find tf_unwritable "directory" full -o o/a.tar.gz
+# macOS applies the limit to a file kept open, but not to one opened again for each name
+(while IFS= read -r line; do tf_limited printf '%s\n' "$line" >> "$tf/probe"; done < "$tf/patterns") 2>/dev/null || true
+if [ "$(uname)" = Darwin ] && cmp -s "$tf/patterns" "$tf/probe"; then
+  echo "ℹ️  Skipped unwritable list tests for arguments and --files-from (macOS does not limit their writes)"
+else
+  tf_args=()
+  for i in "$tf/full"/*; do tf_args+=("full/${i##*/}"); done
+  tf_unwritable "arguments" "${tf_args[@]}" -o o/a.tar.gz
+  tf_unwritable "files-from" --files-from full-names -o o/a.tar.gz
+  tf_unwritable "files-from pattern" --files-from full-pattern -o o/a.tar.gz
+  # --files-from replaces the arguments: they are not written, so it does not matter that they
+  # would not fit
+  tf_status=0
+  tf_out=$(cd "$tf" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" tf_limited "$script_path" "${tf_args[@]}" --files-from few-names \
+    -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
+  if printf '%s\n' "$tf_out" | grep -q 'write error'; then
+    echo "❌ Temporary files test failed (arguments ignored for --files-from: they were written to the list)"
+    FAILED=1
+  fi
+  tf_check "arguments ignored for --files-from" "$tf_status" 0
+fi
+# A list that cannot be opened: there is a directory at its name
+tf_run=(env)
+FAIL=log-exclude_list.txt tf_unwritable "exclude_list.txt" --exclude b.txt few -o o/a.tar.gz
+FAIL=log-temp_list.txt tf_unwritable "temp_list.txt, exclude" --exclude b.txt few -o o/a.tar.gz
+FAIL=log-temp_list.txt tf_unwritable "temp_list.txt, include" --include a.txt few -o o/a.tar.gz
+for tf_tool in zip 7z; do
+  if ! command -v "$tf_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped unwritable list test (--$tf_tool: needs $tf_tool)"
+    continue
+  fi
+  FAIL=log-names.lst tf_unwritable "names.lst, $tf_tool" "--$tf_tool" few -o "o/a.$tf_tool"
 done
+# The filtered list on a full disk. A file that is left out comes last, as that hid the failure.
+if [ -e /dev/full ] && command -v timeout >/dev/null 2>&1; then
+  tf_run=(timeout 20)
+  FAIL=full-temp_list.txt tf_unwritable "full temp_list.txt, exclude" --exclude b.txt few/a.txt few/b.txt -o o/a.tar.gz
+  FAIL=full-temp_list.txt tf_unwritable "full temp_list.txt, include" --include a.txt few/a.txt few/b.txt -o o/a.tar.gz
+else
+  echo "ℹ️  Skipped unwritable list tests for temp_list.txt on a full disk (needs /dev/full and timeout)"
+fi
 # --debug keeps its logs, in its own directory, and nothing else stays
 for tf_tool in zip 7z; do
   if ! command -v "$tf_tool" >/dev/null 2>&1; then

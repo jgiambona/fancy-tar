@@ -2137,6 +2137,8 @@ filter_files() {
     
     # Collect all files from input sources
     for source in "${input_files[@]}"; do
+        # (--files-from replaces them, below)
+        [ -n "$files_from" ] && break
         # For path resolution, we need to handle both relative and absolute paths
         # but preserve the original path structure for tar
         local resolved_source=""
@@ -2254,11 +2256,7 @@ filter_files() {
     # Apply --exclude patterns
     if [ ${#exclude_patterns[@]} -gt 0 ]; then
         local exclude_list="$run_dir/exclude_list.txt"
-        : > "$exclude_list" || list_failed || return 1
-        
-        for pattern in "${exclude_patterns[@]}"; do
-            printf '%s\n' "$pattern" >> "$exclude_list" || list_failed || return 1
-        done
+        printf '%s\n' "${exclude_patterns[@]}" > "$exclude_list" || list_failed || return 1
         
         # Filter out excluded files
         local temp_list="$run_dir/temp_list.txt"
@@ -2284,11 +2282,7 @@ filter_files() {
     # Apply --include patterns (if specified, only include matching files)
     if [ ${#include_patterns[@]} -gt 0 ]; then
         local include_list="$run_dir/include_list.txt"
-        : > "$include_list" || list_failed || return 1
-        
-        for pattern in "${include_patterns[@]}"; do
-            printf '%s\n' "$pattern" >> "$include_list" || list_failed || return 1
-        done
+        printf '%s\n' "${include_patterns[@]}" > "$include_list" || list_failed || return 1
         
         # Filter to only included files
         local temp_list="$run_dir/temp_list.txt"
@@ -3491,7 +3485,7 @@ elif [ "$use_7z" = true ]; then
     names_list="$run_dir/names.lst"
     if ! seven_zip_names 7z "$names_list" "${FILTERED_FILES[@]}"; then
         echo "Error: Could not write the list of files to archive."
-        exit 1
+        exit 2
     fi
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
@@ -3522,7 +3516,7 @@ elif [ "$use_zip" = true ]; then
     names_list="$run_dir/names.lst"
     if ! seven_zip_names "$zip_tool" "$names_list" "${FILTERED_FILES[@]}"; then
         echo "Error: Could not write the list of files to archive."
-        exit 1
+        exit 2
     fi
     if [ "$zip_tool" = 7z ]; then
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
