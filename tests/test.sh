@@ -3060,8 +3060,9 @@ if section manifest; then
 # and is quoted, so a spreadsheet does not read it as a formula (#61), and dropping one ' gives
 # the name back ('=y is not read as =y); one with such a character later (a=b, sub/-y) is
 # written as it was. The run archives . from inside the directory, so that the names are
-# given bare. tar and unzip list a tab or a carriage return escaped, so those names are
-# checked with 7z only. csvhash, so the hash column comes after the prefixed Path.
+# given bare. A name starting with a tab or a carriage return is checked for zip only where
+# 7z is installed (unzip shows those characters as ^I and ^M, and the names come from 7z).
+# csvhash, so the hash column comes after the prefixed Path.
 fx="$TMP/formula"
 while IFS='|' read -r fx_tool fx_opts fx_out; do
   if ! command -v "$fx_tool" >/dev/null 2>&1; then
@@ -3073,7 +3074,7 @@ while IFS='|' read -r fx_tool fx_opts fx_out; do
     printf x > "$fx/in/$fx_name"
   done
   fx_want=('"'"'"'=1+1.txt",' '"'"'"'+b",' '"'"'"'-x",' '"'"'"'@a",' '"'"'"'=q""x",' "\"''=y\"," 'a=b,' 'sub/-y,')
-  if [ "$fx_tool" = 7z ]; then
+  if [ "$fx_tool" != zip ] || command -v 7z >/dev/null 2>&1; then
     for fx_name in $'\t''t' $'\r''r'; do
       { printf x > "$fx/in/$fx_name"; } 2>/dev/null && fx_want+=("\"'$fx_name\",")
     done
@@ -3095,6 +3096,86 @@ zip|--zip|o.zip
 7z|--7z|o.7z
 EOF
 rm -rf "$fx"
+# A name holding a tab, a carriage return or DEL, or a \, ^ or $, gets its row under the
+# name as stored, with its own hash (#67), and so does a hard link to one. bsdtar lists such
+# a name escaped (a tab as \t), and unzip shows a tab as ^I, as it shows a name holding "^I",
+# and DEL as ?, as it shows del?; libarchive reads a pattern's first ^ and last $ as
+# anchors. A zip's exact names come from 7z. Without them (no 7z, or a 7z that fails), a
+# name unzip shows with ^ and a letter, or shows as it shows another member, keeps that form
+# and gets no hash, never another member's. Each row is "Path|SHA256".
+cn="$TMP/ctl-names"
+rm -rf "$cn" && mkdir -p "$cn/in" "$cn/fail-7z"
+printf '#!/bin/sh\nexit 1\n' > "$cn/fail-7z/7z"
+chmod +x "$cn/fail-7z/7z"
+# (DEL and \001 from printf: bash 3.2 puts \001 before them in a $'...' inside an array)
+cn_del=$(printf '\177')
+cn_soh=$(printf '\001')
+# (x<001>5: bsdtar lists it as x\0015, which printf %b would read as x<CR>)
+cn_names=($'\t''t' $'in\tner' '^It' 'b\sl' $'cr\r' "del$cn_del" 'del?' 'end$' '^lead' "x${cn_soh}5")
+cn_data=(tab inner lit bsl cr del qm end lead oct)
+cn_made=true
+for ((cn_i = 0; cn_i < ${#cn_names[@]}; cn_i++)); do
+  { printf '%s' "${cn_data[$cn_i]}" > "$cn/in/${cn_names[$cn_i]}"; } 2>/dev/null || cn_made=false
+done
+# (The link's target is listed escaped too: x\0015)
+ln "$cn/in/x${cn_soh}5" "$cn/in/hl"$'\t'"k" 2>/dev/null || cn_made=false
+cn_names+=($'hl\tk')
+cn_inner=33bf6fbd7cd8379785a21e233d8e09f824e7bab459168a96312c1c882c1d7e1f
+cn_end="end\$|361e48d0308f20e32dba5fb56328baf18d72ef0ccb43b84f5c262d2a6a1fc6c8
+^lead|e3456bc1f4d270f4a97933758645fdc21e39642b31ca343c1818f7972ac27906"
+cn_exact="\"'"$'\t'"t\"|7508386a20565f5cbc526eee8b3c9f39edeecd576ee90cb3dbb5ce5ac3fe9566
+in"$'\t'"ner|$cn_inner
+hl"$'\t'"k|65e10716f363b5a652c29abf06e4ec50b64951850bf239ce56e5ae4b278b2fbf
+^It|a3c7f8cabebcea5261cb9ffe51a847d6d74fe8c90c76d886d4748c8f74119383
+b\\sl|9869bf660fcd599baf1b9781ccd17796a0509f17a1b3af41e37192f538cccfd3
+\"cr"$'\r'"\"|2b6bdfb2a0c30eaf5b7e128575ecc13354d74315c22edafa1141ea3445cefc5d
+del$cn_del|75e3090289e2955dfaecfe21eabbe80b7146ab62339454a3dcd1a0ca53111381
+del?|1dc1a057de09d1ce65500de53bc00ce231d9656c934cf73844f62646957152df
+x${cn_soh}5|65e10716f363b5a652c29abf06e4ec50b64951850bf239ce56e5ae4b278b2fbf
+$cn_end"
+while IFS='|' read -r cn_case cn_opts cn_need; do
+  cn_missing=""
+  for cn_tool in $cn_need; do
+    command -v "$cn_tool" >/dev/null 2>&1 || cn_missing+=" $cn_tool"
+  done
+  if [ "$cn_made" = false ] || [ -n "$cn_missing" ]; then
+    echo "ℹ️  Skipped control character name test ($cn_case:${cn_missing:- a name cannot be made here})"
+    continue
+  fi
+  cn_path=$PATH
+  [ "$cn_case" = zip-no-7z ] && cn_path=$(path_without 7z)
+  [ "$cn_case" = zip-7z-fails ] && cn_path="$PWD/$cn/fail-7z:$PATH"
+  cn_file="$PWD/$cn/$cn_case.tar"
+  [ -n "$cn_opts" ] && cn_file="$PWD/$cn/$cn_case.zip"
+  cn_status=0
+  cn_out=$(cd "$cn/in" && PATH="$cn_path" "$script_path" "${cn_names[@]}" $cn_opts --manifest csvhash -o "$cn_file" </dev/null 2>&1) \
+    || cn_status=$?
+  cn_rows=$(awk -F, 'NR > 1 { print $1 "|" $NF }' "$cn_file.csv" 2>/dev/null | LC_ALL=C sort || true)
+  cn_want=$cn_exact
+  if [ "$cn_case" != tar ] && [ "$cn_case" != zip ]; then
+    cn_note="N/A (name not exactly readable)"
+    [ "$cn_case" = zip-no-7z ] && cn_note="N/A (name not exactly readable without 7z)"
+    cn_want=$cn_end
+    for cn_shown in '^It' '^It' 'in^Iner' 'hl^Ik' 'cr^M' 'del?' 'del?' 'x^A5'; do
+      cn_want+=$'\n'"$cn_shown|$cn_note"
+    done
+    # (b\sl is read by 7z alone)
+    cn_rows=$(printf '%s\n' "$cn_rows" | LC_ALL=C grep -v '^b\\sl|' || true)
+    echo "$cn_out" | grep -q "may show their names changed" || cn_status="$cn_status, no warning"
+  fi
+  cn_want=$(printf '%s\n' "$cn_want" | LC_ALL=C sort)
+  if [ "$cn_status" != 0 ] || [ "$cn_rows" != "$cn_want" ]; then
+    echo "❌ Control character name test failed ($cn_case: status $cn_status, rows $(printf %q "$cn_rows"))"
+    echo "$cn_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+tar||
+zip|--zip|zip 7z
+zip-no-7z|--zip|zip
+zip-7z-fails|--zip|zip
+EOF
+rm -rf "$cn"
 fi
 
 if section publish; then

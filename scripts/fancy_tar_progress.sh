@@ -933,13 +933,44 @@ write_manifest() {
         tar "$mode" -f "$read" "$@"
     }
 
+    # Set name to the name bsdtar's listing shows as $1, as stored: the listing writes a
+    # backslash as \\, a tab, newline and the like as \t, \n..., and any other byte it
+    # cannot print as \ooo, always three digits. (Not printf %b, which reads \0015 as
+    # one byte, 015, where bsdtar means \001 then 5.)
+    bsdtar_name() {
+        local shown="$1" c k
+        name=""
+        if [[ "$shown" != *'\'* ]]; then
+            name=$shown
+            return
+        fi
+        for ((k = 0; k < ${#shown}; k++)); do
+            c=${shown:k:1}
+            if [ "$c" = '\' ]; then
+                if [[ "${shown:k+1:3}" =~ ^[0-7]{3}$ ]]; then
+                    printf -v c "\\${shown:k+1:3}"
+                    k=$((k + 3))
+                elif [[ "${shown:k+1:1}" == [abfnrtv] ]]; then
+                    printf -v c "\\${shown:k+1:1}"
+                    k=$((k + 1))
+                else
+                    c=${shown:k+1:1}
+                    k=$((k + 1))
+                fi
+            fi
+            name+=$c
+        done
+    }
+
     # One listing of the archive gives every row: m_path, m_csize (compressed size),
     # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order, and
-    # m_link, the member a tar hard link names. The listings are kept in memory, not written
-    # out.
-    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( )
-    local gnu_tar=false
+    # m_link, the member a tar hard link names. m_note gives a reason a member has no hash,
+    # for a zip member whose name could not be read exactly. The listings are kept in
+    # memory, not written out.
+    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_note=( )
+    local gnu_tar=false bsd_tar=false
     tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true
+    tar --version 2>/dev/null | grep -q bsdtar && bsd_tar=true
     local listed=true listing long line name n i
     if [ "$kind" = 7z ]; then
         # The technical listing (-slt; -spd: the archive's name is not a wildcard) gives each
@@ -1035,6 +1066,55 @@ write_manifest() {
                 i=$((i + 1))
             done < <(printf '%s\n' "$long" | tail -n $((n + 1)) | head -n "$n")
             [ "$i" -eq "$n" ] || listed=false
+            # unzip shows a control character in a name as ^ and a letter (a tab as ^I, as it
+            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. 7z lists
+            # such a name as stored, but breaks the line at a newline in it: a name 7z gives
+            # is taken where unzip shows it the same way, in the same place. Where it does
+            # not, or without 7z, the name keeps the form unzip shows. It gets no hash if it
+            # may hold a control character (^ and a letter), or if unzip shows another member
+            # the same way, as a lookup by that form could read the other member.
+            if [ "$listed" = true ] && [[ "$listing" == *'^'* || "$listing" == *'?'* ]]; then
+                local named="" line_note="name not exactly readable without 7z"
+                if command -v 7z >/dev/null 2>&1; then
+                    line_note="name not exactly readable"
+                    named=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || named=""
+                fi
+                m_path=( )
+                while IFS= read -r line; do
+                    m_path+=("${line#?}")
+                    if [ "${line:0:1}" = "?" ]; then
+                        m_note+=("$line_note")
+                    else
+                        m_note+=("")
+                    fi
+                done < <(LC_ALL=C awk '
+                    BEGIN { for (k = 1; k < 32; k++) ctl[sprintf("%c", k)] = "^" sprintf("%c", k + 64); ctl["\177"] = "?" }
+                    function shown(s,   out, k, c) {
+                        out = ""
+                        for (k = 1; k <= length(s); k++) {
+                            c = substr(s, k, 1)
+                            out = out ((c in ctl) ? ctl[c] : c)
+                        }
+                        return out
+                    }
+                    FILENAME == ARGV[1] {
+                        if ($0 == "----------") p = 1
+                        else if (p && sub(/^Path = /, "")) path[++n7] = $0
+                        else if (p && $0 == "Folder = +") folder[n7] = 1
+                        next
+                    }
+                    { unz[++n] = $0; seen[$0]++ }
+                    END {
+                        for (k = 1; k <= n; k++) {
+                            if (n7 == n) {
+                                name = path[k] ((folder[k] && unz[k] ~ /\/$/) ? "/" : "")
+                                if (shown(name) == unz[k]) { print "=" name; continue }
+                            }
+                            print ((unz[k] ~ /\^[@-_]/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
+                        }
+                    }' <(printf '%s\n' "$named") <(printf '%s\n' "$listing"))
+                [ "${#m_path[@]}" -eq "$n" ] || listed=false
+            fi
         else
             listed=false
         fi
@@ -1092,6 +1172,21 @@ write_manifest() {
                 i=$((i + 1))
             done < <(printf '%s\n' "$long")
             [ "$i" -eq "$n" ] || listed=false
+            # The -tv lines are matched above by the escaped names; the manifest gives the
+            # names as stored
+            if [ "$listed" = true ] && [ "$bsd_tar" = true ] && [[ "$listing$long" == *'\'* ]]; then
+                local stored=( ) links=( )
+                for name in "${m_path[@]}"; do
+                    bsdtar_name "$name"
+                    stored+=("$name")
+                done
+                for name in "${m_link[@]}"; do
+                    bsdtar_name "$name"
+                    links+=("$name")
+                done
+                m_path=("${stored[@]}")
+                m_link=("${links[@]}")
+            fi
         else
             listed=false
         fi
@@ -1106,10 +1201,9 @@ write_manifest() {
     # Write member $1 of the archive to stdout, its name taken literally (never as a
     # pattern), and its first copy only (bsdtar takes ./a for a, and a file given twice is
     # archived twice): GNU tar with --no-wildcards, --no-unquote and --occurrence=1, bsdtar
-    # with -q and *, ? and [ escaped (a backslash in
-    # its listing is already an escape, which its pattern matching reads); unzip with *,
-    # ? and [ in brackets (it cannot take a \, which 7z reads from a zip); 7z from a list file
-    # with -spd, which also takes a name starting with - or @
+    # with -q and *, ?, [, \, ^ and $ escaped (a pattern's first ^ and last $ anchor it); unzip
+    # with *, ? and [ in brackets (it cannot take a \, which 7z reads from a zip); 7z from a
+    # list file with -spd, which also takes a name starting with - or @
     member_stream() {
         local name="$1" quoted="" c k
         if [ "$kind" = tar ]; then
@@ -1120,25 +1214,7 @@ write_manifest() {
                 for ((k = 0; k < ${#name}; k++)); do
                     c=${name:k:1}
                     case "$c" in
-                        '*'|'?'|'[') quoted+="\\$c" ;;
-                        '\')
-                            # The listing writes a control character as \ooo, which as a
-                            # pattern would match the name "ooo": give the byte itself
-                            if [[ "${name:k+1:3}" =~ ^[0-7]{3}$ ]]; then
-                                printf -v c "\\${name:k+1:3}"
-                                quoted+="$c"
-                                k=$((k + 3))
-                            elif [[ "${name:k+1:1}" == [abfnrtv] ]]; then
-                                # And a tab, newline and the like as \t, \n...
-                                printf -v c "\\${name:k+1:1}"
-                                quoted+="$c"
-                                k=$((k + 1))
-                            else
-                                # \\ (a backslash), kept as the escape it is
-                                quoted+="$c${name:k+1:1}"
-                                k=$((k + 1))
-                            fi
-                            ;;
+                        '*'|'?'|'['|'\'|'^'|'$') quoted+="\\$c" ;;
                         *) quoted+="$c" ;;
                     esac
                 done
@@ -1202,7 +1278,7 @@ write_manifest() {
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
         [[ "$format" == "csvhash" ]] && header="$header,SHA256"
         echo "$header" > "$built" || wrote=false
-        local f type depth attr usize csize ratio sha256 row source hash_tool no_tool=0
+        local f type depth attr usize csize ratio sha256 row source hash_tool no_tool=0 inexact=0
         hash_tool=$(sha256_command)
         for ((i = 0; i < ${#m_path[@]}; i++)); do
             f=${m_path[$i]}
@@ -1237,6 +1313,9 @@ write_manifest() {
                     sha256="N/A (encrypted)"
                 elif [ "$type" = directory ] || [ "$type" = symlink ]; then
                     sha256="N/A ($type)"
+                elif [ -n "${m_note[$i]:-}" ]; then
+                    sha256="N/A (${m_note[$i]})"
+                    inexact=$((inexact + 1))
                 elif [ -z "$hash_tool" ]; then
                     sha256="N/A (no hash tool)"
                     no_tool=$((no_tool + 1))
@@ -1290,6 +1369,9 @@ write_manifest() {
     rm -rf "$tempdir"
     if [ "$copied" = true ] && [ "$unreadable" -gt 0 ]; then
         echo "⚠️  $unreadable file(s) have no SHA256 in the manifest: they could not be read back from the archive."
+    fi
+    if [ "$copied" = true ] && [ "${inexact:-0}" -gt 0 ]; then
+        echo "⚠️  $inexact file(s) have no SHA256 in the manifest: unzip's listing may show their names changed (a tab as ^I, DEL as ?), and 7z did not give them as stored."
     fi
     if [ "$copied" = true ] && [ "${no_tool:-0}" -gt 0 ]; then
         echo "⚠️  $no_tool file(s) have no SHA256 in the manifest: sha256sum, shasum or openssl is needed, and none is installed."
