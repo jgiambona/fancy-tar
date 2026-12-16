@@ -3600,9 +3600,11 @@ rm -rf "$le"
 # seven_zip_names gives on the command line rather than in the list. The command --debug
 # prints has -spd as well (a split run's is written out apart from the one run). p7zip looks
 # a directory up as a pattern even with -spd, and takes the first match on disk: the order
-# varies, so there are several pairs (their files differ in size), and two such directories
-# archived with the one they match. The decomposed accent is one p7zip on macOS does not find
-# from a list in a directory with such names (it stores it composed, hence the sed). A file
+# varies, so there are several, also nested ones, each with two siblings (their files differ in
+# size), and two such directories archived with the one they match. The decomposed accent is one p7zip on macOS does not find
+# from a list in a directory with such names unless it is composed (hence the sed). One file is
+# given twice, as 7z stores it once there. A name on
+# the command line keeps its directory when that starts with @ or -. A file
 # deleted before 7z reads it, which 7z leaves out there with exit 0, fails the run: a 7z shim
 # deletes it.
 if command -v 7z >/dev/null 2>&1; then
@@ -3610,9 +3612,12 @@ if command -v 7z >/dev/null 2>&1; then
   mkdir -p "$TMP/wild-bin"
   printf '#!/bin/bash\n[ "$1" != a ] || rm -f "$GONE_DIR"/gone*\nexec %q "$@"\n' "$(command -v 7z)" > "$TMP/wild-bin/7z"
   chmod +x "$TMP/wild-bin/7z"
-  wc_want='d/*/f:6|d/a*.txt:7|d/b?.txt:7|d/c* :4|d/caf-accent:6|d/plain.txt:10|d/q?/f:6|d/qz/f:7|'
+  wc_want='-e/t :4|@e/t :4|d/*/f:6|d/a*.txt:7|d/b?.txt:7|d/c* :4|d/caf-accent:6|d/plain.txt:10|d/q?/f:6|d/qz/f:7|'
   for wc_i in 1 2 3 4 5 6 7 8; do
     wc_want+="n$wc_i*/u?/f:6|"
+  done
+  for wc_i in 1 2 3 4 5 6 7 8; do
+    wc_want+="p/u$wc_i?/f:6|"
   done
   while IFS='|' read -r wc_name wc_opts; do
     rm -rf "$wc_dir" && mkdir -p "$wc_dir/tmp" "$wc_dir/d/*" "$wc_dir/d/q?" "$wc_dir/d/qz"
@@ -3628,13 +3633,20 @@ if command -v 7z >/dev/null 2>&1; then
     printf sibling > "$wc_dir/d/qz/f"
     wc_args=()
     for wc_i in 1 2 3 4 5 6 7 8; do
-      mkdir -p "$wc_dir/n$wc_i*/u?" "$wc_dir/n${wc_i}z/uz"
-      printf wanted > "$wc_dir/n$wc_i*/u?/f"
-      printf sibling > "$wc_dir/n${wc_i}z/uz/f"
-      wc_args+=("n$wc_i*")
+      mkdir -p "$wc_dir/n$wc_i*/u?" "$wc_dir/p/u$wc_i?"
+      printf wanted | tee "$wc_dir/n$wc_i*/u?/f" > "$wc_dir/p/u$wc_i?/f"
+      for wc_file in "n$wc_i!/uz" "n${wc_i}z/uz" "p/u$wc_i!" "p/u${wc_i}z"; do
+        mkdir -p "$wc_dir/$wc_file"
+        printf sibling > "$wc_dir/$wc_file/f"
+      done
+      wc_args+=("n$wc_i*" "p/u$wc_i?")
+    done
+    for wc_file in @e -e; do
+      mkdir "$wc_dir/$wc_file"
+      printf edge > "$wc_dir/$wc_file/t "
     done
     wc_status=0
-    (cd "$wc_dir" && TMPDIR="$PWD/tmp" "$script_path" d "${wc_args[@]}" $wc_opts --debug --exclude a1.txt \
+    (cd "$wc_dir" && TMPDIR="$PWD/tmp" "$script_path" d 'd/a*.txt' @e ./-e "${wc_args[@]}" $wc_opts --debug --exclude a1.txt \
       --exclude b1.txt --exclude 'c1 ' -o "$wc_name" </dev/null >run.log 2>&1) || wc_status=$?
     wc_first="$wc_dir/$wc_name"
     [ -e "$wc_first" ] || wc_first="$wc_first.001"

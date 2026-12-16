@@ -372,40 +372,55 @@ parts_total() {
 #   (p7zip 16.02 when its own locale is not UTF-8). Under Latin-1 a UTF-8 name would find
 #   another file. iconv -c drops the bytes that are not UTF-8, and tr those not ASCII (also
 #   without iconv), so the names they change are those.
-# On the command line a name starting with - or @ is given as ./name, as 7z reads -name as a
-# switch and @name as a list file (p7zip has no --), and zip reads -name as an option. Both
-# store it without the ./.
+# On the command line 7z reads -name as a switch and @name as a list file (p7zip has no --), so
+# a name starting with - or @ is given as -i!name (as ./@dir/name it would be stored as name
+# alone). zip reads -name as an option, and stores ./name without the ./.
 # Each "7z a" gets -spd, or 7z would read a name holding * or ?, in the list or on the command
 # line, as a pattern and add the other files it matches (#108).
 # p7zip still looks up a directory named like that as a pattern, and takes the first match, so
 # that a?/f could be read from ab/f. It reads the names in the directory above, and compares
 # them as they are, when it is also to look for a name with a * there: each such directory
-# gets one, too long to exist. In a directory read that way (also for a file's name holding *
-# or ?) 7z leaves out a file it does not find without a word (see seven_zip_is_complete), and
-# p7zip on macOS does not find a name with a decomposed accent from the list, so those go on
-# the command line.
+# gets one, too long to exist. (Not for a path with . or .., whose directories p7zip opens as
+# they are.) In a directory read that way, also for a file's name holding * or ?, any 7z
+# leaves out a file it does not find without a word: see seven_zip_is_complete. On macOS it
+# compares the names there in composed form (NFC), so they are given in that form, which opens
+# the same files.
 seven_zip_names() {
-    local tool="$1" list="$2" f kept none from=UTF-8 unfound=( )
+    local tool="$1" list="$2" f kept none about="" names=( )
     shift 2
     seven_zip_files=( )
+    [ "$tool" != 7z ] || about=$($seven_zip_env 7z </dev/null 2>/dev/null)
     if [ "$tool" = 7z ] && printf '%s\n' "$@" | LC_ALL=C grep '[*?]' >/dev/null; then
-        [ "$(uname)" = Darwin ] && from=UTF-8-MAC
-        printf '%s\n' "$@" | LC_ALL=C awk -F/ '
-            { dir = ""
-              for (i = 1; i < NF; i++) {
-                  if ($i ~ /[*?]/ && !(dir in seen)) { seen[dir]; print dir }
-                  dir = dir $i "/"
-              } }' > "$list.dirs" || return 1
-        printf -v none '*%0300d' 0
-        while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
-            unfound+=("$f$none")
-        done < "$list.dirs" || return 1
-        set -- "$@" "${unfound[@]}"
-        rm -f "$list.dirs"
+        if [ "$(uname)" = Darwin ]; then
+            while IFS= read -r -d '' f; do
+                names+=("$f")
+            done < <(printf '%s\0' "$@" | perl -MUnicode::Normalize -0 -ne '
+                my $name = $_;
+                if (utf8::decode($name)) { $name = NFC($name); utf8::encode($name); $_ = $name }
+                print' 2>/dev/null)
+            # (without perl the names stay as they are)
+            [ ${#names[@]} -ne $# ] || set -- "${names[@]}"
+        fi
+        if [[ "$about" == *p7zip* ]]; then
+            printf '%s\n' "$@" | LC_ALL=C awk -F/ '
+                /^\.\.?\// || /\/\.\.?\// { next }
+                { dir = ""
+                  for (i = 1; i < NF; i++) {
+                      if ($i ~ /[*?]/ && !(dir in seen)) { seen[dir]; print dir }
+                      dir = dir $i "/"
+                  } }' > "$list.dirs" || return 1
+            printf -v none '*%0300d' 0
+            names=( )
+            while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
+                names+=("$f$none")
+            done < "$list.dirs" || return 1
+            set -- "$@" "${names[@]}"
+            rm -f "$list.dirs"
+        fi
     fi
     printf '%s\0' "$@" > "$list.all" || return 1
     local utf8_list=false
-    if [ "$tool" = 7z ] && ! $seven_zip_env 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
+    if [ "$tool" = 7z ] && [[ "$about" != *Utf16=off* ]]; then
         case "$(locale charmap 2>/dev/null)" in
             UTF-8|utf8) utf8_list=true ;;
         esac
@@ -416,7 +431,7 @@ seven_zip_names() {
     if [ "$tool" = zip ]; then
         : > "$list.kept"
     elif [ "$utf8_list" = true ] && command -v iconv >/dev/null 2>&1; then
-        iconv -c -f "$from" -t UTF-8 < "$list.all" > "$list.kept" 2>/dev/null
+        iconv -c -f UTF-8 -t UTF-8 < "$list.all" > "$list.kept" 2>/dev/null
     else
         LC_ALL=C tr -d '\200-\377' < "$list.all" > "$list.kept" || return 1
     fi
@@ -435,7 +450,7 @@ seven_zip_names() {
             printf '%s\n' "$f" >&5 || return 1
         else
             case "$f" in
-                -*|@*) f="./$f" ;;
+                -*|@*) [ "$tool" = 7z ] && f="-i!$f" || f="./$f" ;;
             esac
             seven_zip_files+=("$f")
         fi
@@ -562,17 +577,22 @@ zip_is_complete() {
 
 # Check in the output of "7z a", file $1, that 7z found every file to archive. It can leave one
 # out and still exit 0 (see seven_zip_names). It prints how many it found after "Scanning the
-# drive:", as "1 file, 2 bytes" or "1 folder, 3 files, 2 bytes", and refuses one given twice.
+# drive:", as "1 file, 2 bytes" or "1 folder, 3 files, 2 bytes". A file given twice can count
+# once (elsewhere 7z refuses it), also when its path is spelled in another way.
 seven_zip_is_complete() {
-    local found
+    local expected found
+    expected=$(set -o pipefail; printf '%s\n' "${FILTERED_FILES[@]}" \
+        | LC_ALL=C sed -e 's|//*|/|g' -e ':a' -e 's|/\./|/|' -e 'ta' -e 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
     found=$(LC_ALL=C awk '
         scanned && /^([0-9]+ folders?, )?[0-9]+ files?, / { sub(/^[0-9]+ folders?, /, ""); print $1; exit }
         /^Scanning the drive/ { scanned = 1 }' "$1" 2>/dev/null)
-    if [ -z "$found" ]; then
-        echo "Error: Could not count the files in the 7z output."
+    if [ -z "$expected" ] || [ -z "$found" ]; then
+        echo "Error: Could not count the files 7z archived."
         return 1
-    elif [ "$found" -lt "${#FILTERED_FILES[@]}" ]; then
-        echo "Error: 7z left $((${#FILTERED_FILES[@]} - found)) of ${#FILTERED_FILES[@]} files out of the archive."
+    elif [ "$found" -lt "$expected" ]; then
+        echo "Error: 7z left $((expected - found)) of $((expected)) files out of the archive."
+        echo "   Beside a name holding * or ?, some 7z versions do not find a file given through a"
+        echo "   symlink to a directory, or in another letter case: give its real path."
         return 1
     fi
 }
