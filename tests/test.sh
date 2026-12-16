@@ -3300,8 +3300,8 @@ rm -rf "$fx"
 # A name holding a tab, a carriage return or DEL, or a \, ^ or $, gets its row under the
 # name as stored, with its own hash (#67), and so does a hard link to one. bsdtar lists such
 # a name escaped (a tab as \t), and unzip shows a tab as ^I, as it shows a name holding "^I",
-# and DEL as ?, as it shows del? (Debian's and Ubuntu's unzip shows DEL as it is in an ASCII
-# locale, and as the bytes C1 BF in a UTF-8 one, #88: the -utf8 cases); libarchive reads a
+# and DEL as ?, as it shows del? (on Linux in a UTF-8 locale it shows DEL as the bytes C1 BF
+# or as ??, and finds it only as C1 BF, #88: the -utf8 cases); libarchive reads a
 # pattern's first ^ and last $ as anchors. A zip's exact names come from 7z. Without them (no
 # 7z, or a 7z that fails), a name unzip shows with ^ and a letter, or shows as it shows
 # another member, keeps that form and gets no hash, never another member's. Each row is
@@ -3371,12 +3371,15 @@ while IFS='|' read -r cn_case cn_opts cn_need; do
     for cn_shown in '^It' '^It' 'in^Iner' 'hl^Ik' 'cr^M' 'x^A5'; do
       cn_want+=$'\n'"$cn_shown|$cn_note"
     done
-    # (the two del names have hashes where unzip shows them apart and DEL as it is)
-    cn_del_shown=$(LC_ALL="$cn_locale" unzip -Z1 "$cn_file" 2>/dev/null | LC_ALL=C grep '^del[^?]' || true)
+    # (del? has its hash where unzip shows the other del name apart from it: as it is, with
+    # its hash too, as C1 BF, or as ??, which no member is found by)
+    cn_del_shown=$(LC_ALL="$cn_locale" unzip -Z1 "$cn_file" 2>/dev/null | LC_ALL=C grep '^del' | LC_ALL=C grep -vxF 'del?' || true)
+    cn_want+=$'\n'$(printf '%s\n' "$cn_exact" | LC_ALL=C grep -F 'del?|')
     case "$cn_del_shown" in
-      "") cn_want+=$'\n'"del?|$cn_note"$'\n'"del?|$cn_note" ;;
-      "del$cn_del") cn_want+=$'\n'"$(printf '%s\n' "$cn_exact" | LC_ALL=C grep '^del')" ;;
-      *) cn_want+=$'\n'"$cn_del_shown|$cn_note"$'\n'"$(printf '%s\n' "$cn_exact" | LC_ALL=C grep '^del?')" ;;
+      "") cn_want="${cn_want%$'\n'*}"$'\n'"del?|$cn_note"$'\n'"del?|$cn_note" ;;
+      "del$cn_del") cn_want+=$'\n'$(printf '%s\n' "$cn_exact" | LC_ALL=C grep -F "del$cn_del|") ;;
+      'del??') cn_want+=$'\n'"del??|N/A (unreadable)" ;;
+      *) cn_want+=$'\n'"$cn_del_shown|$cn_note" ;;
     esac
     # (b\sl is read by 7z alone)
     cn_rows=$(printf '%s\n' "$cn_rows" | LC_ALL=C grep -v '^b\\sl|' || true)

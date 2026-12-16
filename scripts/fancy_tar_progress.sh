@@ -968,7 +968,6 @@ write_manifest() {
     # for a zip member whose name could not be read exactly. The listings are kept in
     # memory, not written out.
     local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_note=( )
-    local unzip_del=$'\177'
     local gnu_tar=false bsd_tar=false
     tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true
     tar --version 2>/dev/null | grep -q bsdtar && bsd_tar=true
@@ -1077,19 +1076,16 @@ write_manifest() {
             done < <(printf '%s\n' "$long" | tail -n $((n + 1)) | head -n "$n")
             [ "$i" -eq "$n" ] || listed=false
             # unzip shows a control character in a name as ^ and a letter (a tab as ^I, as it
-            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. (Debian's
-            # and Ubuntu's unzip shows DEL as it is, or in a UTF-8 locale as the bytes C1 BF,
-            # and finds it only by those: unzip_del.) 7z lists such a name as stored, but
-            # breaks the line at a newline in it: a name 7z gives is taken where unzip shows
-            # it the same way, in the same place. Where it does not, or without 7z, the name
-            # keeps the form unzip shows. It gets no hash if it may hold a control character
-            # (^ and a letter, or C1 BF), or if unzip shows another member the same way, as a
-            # lookup by that form could read the other member.
-            case "$listing" in
-                *$'\xc1\xbf'*) unzip_del=$'\xc1\xbf' ;;
-            esac
+            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. In a UTF-8
+            # locale Linux's unzip turns DEL into the bytes C1 BF, which Debian's and Ubuntu's
+            # shows as they are and Fedora's as ??; in an ASCII one Debian's shows DEL itself.
+            # 7z lists such a name as stored, but breaks the line at a newline in it: a name 7z
+            # gives is taken where unzip shows it the same way, in the same place. Where it
+            # does not, or without 7z, the name keeps the form unzip shows. It gets no hash if
+            # it may hold a control character (^ and a letter, or C1 BF), or if unzip shows
+            # another member the same way, as a lookup by that form could read the other member.
             if [ "$listed" = true ] \
-                && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$unzip_del" != $'\177' ]]; then
+                && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$listing" == *$'\xc1\xbf'* ]]; then
                 local named="" line_note="name not exactly readable without 7z"
                 if command -v 7z >/dev/null 2>&1; then
                     line_note="name not exactly readable"
@@ -1126,7 +1122,8 @@ write_manifest() {
                             if (n7 == n) {
                                 name = path[k] ((folder[k] && unz[k] ~ /\/$/) ? "/" : "")
                                 if (shown(name, "?") == unz[k] || shown(name, "\177") == unz[k] \
-                                    || (shown(name, "\301\277") == unz[k] && seen[unz[k]] == 1)) {
+                                    || (seen[unz[k]] == 1 && (shown(name, "\301\277") == unz[k] \
+                                        || shown(name, "??") == unz[k]))) {
                                     print "=" name
                                     continue
                                 }
@@ -1248,11 +1245,13 @@ write_manifest() {
                     '*'|'?'|'[') quoted+="[$c]" ;;
                     # unzip has no --: a name starting with - (-x, -d) would be its option
                     -) [ "$k" -eq 0 ] && quoted+="[-]" || quoted+="-" ;;
-                    $'\177') quoted+="$unzip_del" ;;
                     *) quoted+="$c" ;;
                 esac
             done
-            $seven_zip_env unzip -p "$read" "$quoted"
+            $seven_zip_env unzip -p "$read" "$quoted" && return
+            # 11: no such member. In a UTF-8 locale Linux's unzip finds DEL only as C1 BF
+            [ $? -eq 11 ] && [[ "$name" == *$'\177'* ]] \
+                && $seven_zip_env unzip -p "$read" "${quoted//$'\177'/$'\xc1\xbf'}"
         elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
             # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
             # a name starting with -). A list file would trim a space at its end ("-a " read
