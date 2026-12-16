@@ -2540,27 +2540,20 @@ show_pv() {
 run_tar() {
     # (macOS's tar leaves a temporary file there when it is stopped)
     export TMPDIR="$run_dir"
-    # An archive written to a terminal: as a job is in the background of it, stty tostop would
-    # stop the command that writes there, unless that ignores SIGTTOU
-    case "$output" in
-        /dev/tty*|/dev/pts/*)
-            { make_tar /dev/stdout; } | /bin/sh -c 'trap "" TTOU; exec cat' > "$output"
-            local status=(${PIPESTATUS[@]})
-            [ "${status[1]}" -eq 0 ] || return 1
-            return "${status[0]}"
-            ;;
-    esac
-    make_tar "$output"
-}
-# Write the archive to file $1 (as a job, see run_tar)
-make_tar() {
-    local output="$1"
+    # A device may be a terminal: as a job is in the background of it, stty tostop would stop
+    # the command that writes there, unless that ignores SIGTTOU. (pv handles that itself, so
+    # cat writes for it.)
+    local writer=( )
+    [ "$output_is_stream" != true ] || writer=(/bin/sh -c 'trap "" TTOU; exec "$@"' sh)
     if [ "$have_pv" != true ]; then
-        tar -f "$output" "${tar_args[@]}"
+        "${writer[@]}" tar -f "$output" "${tar_args[@]}"
         pipeline_status tar $?
     elif [ -n "$compression_tool" ]; then
-        tar "${pipe_args[@]}" | show_pv | "$compression_tool" > "$output"
+        tar "${pipe_args[@]}" | show_pv | "${writer[@]}" "$compression_tool" > "$output"
         pipeline_status "tar pv $compression_tool" "${PIPESTATUS[@]}"
+    elif [ ${#writer[@]} -gt 0 ]; then
+        tar "${pipe_args[@]}" | show_pv | "${writer[@]}" cat > "$output"
+        pipeline_status "tar pv cat" "${PIPESTATUS[@]}"
     else
         tar "${pipe_args[@]}" | show_pv > "$output"
         pipeline_status "tar pv" "${PIPESTATUS[@]}"
@@ -3108,14 +3101,15 @@ refuse_if_empty_password() {
         *$'\n'"Size = "[1-9]*) ;;
         *) return 0 ;;
     esac
-    # Only 7z's refusal to open its files (status 2: "Wrong password") shows they are protected
-    start_job /dev/null seven_zip_fed 0 t -spd -p "$1"
+    # Only 7z's refusal to open its files (status 2, which other errors have too, and "Wrong
+    # password") shows they are protected
+    start_job "$run_dir/check.out" seven_zip_fed 0 t -spd -p "$1"
     wait_job
     status=$?
     if [ "$status" -eq 0 ]; then
         echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
         return 1
-    elif [ "$status" -ne 2 ]; then
+    elif [ "$status" -ne 2 ] || ! LC_ALL=C grep -q 'Wrong password' "$run_dir/check.out"; then
         echo "Error: 7z could not test '$(shown "$1")', so it cannot be checked."
         return 1
     fi
@@ -3309,7 +3303,7 @@ untied_file="$run_dir/pid"
 # Set below; cleared here so that the exit trap never acts on values from the environment
 archive_pid=""
 job_running=false
-starting=false
+starting=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
@@ -3714,11 +3708,12 @@ start_job() {
     archive_pid=""
     job_paused=false
     trap 'job_paused=true' TSTP
+    trap 'job_in_front=""' CONT
     job_running=true
     # The job's stderr is /dev/null until run_job has opened the right one, as bash 3.2 at times
     # reports a harmless "child setpgid" error. Its stdin holds the right one until then: another
     # descriptor could be the one that -o /dev/fd/N names.
-    starting=true
+    starting="before:$!"
     set -m
     if [ -n "$out" ]; then
         { run_job "$@" >&8 8>&- & archive_pid=$!; } 8> "$out" 0>&2 2>/dev/null || log_failed "$out"
@@ -3726,7 +3721,7 @@ start_job() {
         { run_job "$@" & archive_pid=$!; } 0>&2 2>/dev/null
     fi
     set +m
-    starting=false
+    starting=""
 }
 run_job() {
     if [ -n "$job_errors" ]; then
@@ -3767,16 +3762,15 @@ pause_job() {
     [ -z "$untied" ] || kill -s STOP -- -"$untied" 2>/dev/null
     trap - TSTP
     kill -s TSTP "$$"
-    # Continued, in front of the terminal (fg) or not (bg)
+    # Continued
     job_paused=false
-    job_in_front=""
     trap 'job_paused=true' TSTP
     [ -z "$untied" ] || kill -s CONT -- -"$untied" 2>/dev/null
     kill -s CONT -- -"$archive_pid" 2>/dev/null
 }
 # From here on Ctrl-Z stops this shell at once, also one that wait_job has not acted on
 end_pausing() {
-    trap - TSTP
+    trap - TSTP CONT
     if [ "$job_paused" = true ]; then
         job_paused=false
         kill -s TSTP "$$"
@@ -3787,12 +3781,14 @@ end_pausing() {
 run_apart() {
     local out="$1"
     shift
-    starting=true
+    starting="before:$!"
     set -m
-    { "$@" >&8 8>&- & } 8> "$out" 2>/dev/null
+    local started=true
+    { "$@" >&8 8>&- & } 8> "$out" 2>/dev/null || started=false
     set +m
-    starting=false
-    wait $!
+    starting=""
+    # (when $out cannot be opened, $! is another command)
+    [ "$started" = false ] || wait $!
     # (a trap that ends this wait early can leave bash 3.2 with its own handler for Ctrl-C,
     # which then does nothing)
     trap 'exit 130' INT
@@ -3851,7 +3847,8 @@ wait_job() {
             [ "$job_paused" = true ] && pause_job
             if [ -n "$job_errors" ]; then
                 # While the run is in the background of the terminal, what the job writes is held
-                # back. Nothing says when fg brings it to the front, so look again each second.
+                # back. Being continued (SIGCONT) makes it look again, but nothing says when fg
+                # brings a run that was not stopped to the front, so also look each second.
                 if [ -z "$job_in_front" ] || { [ "$job_in_front" = false ] && [ $((i % 10)) -eq 0 ]; }; then
                     look_in_front
                 fi
@@ -3874,12 +3871,17 @@ wait_job() {
         stop_job
         archive_pid=""
         if [ -n "$job_errors" ]; then
-            # (pv writes nothing in the background, where stty tostop would stop this shell)
+            # (pv shows no progress in the background, where stty tostop would stop this shell;
+            # why it failed is shown)
             [ "$job_in_front" = true ] || look_in_front
-            [ "$job_in_front" = false ] || show_new 5
+            if [ "$job_in_front" = true ]; then
+                show_new 5
+            elif [ "$status" -ne 0 ]; then
+                tr '\r' '\n' < "$job_progress" | grep '^pv:' >&2
+            fi
             show_new 6
-            if [ "$status" -ne 0 ] && ! { printf '%8192s' "" >> "$job_errors"; } 2>/dev/null; then
-                echo "⚠️  There is no space left in '$run_dir', so messages may be missing here."
+            if ! { printf '%8192s' "" >> "$job_errors"; } 2>/dev/null; then
+                echo "⚠️  Could not write to '$run_dir' (is it full?), so messages may be missing here."
             fi
         fi
     } 6< "${job_errors:-/dev/null}" 5< "${job_progress:-/dev/null}"
@@ -3893,8 +3895,11 @@ wait_job() {
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
 cleanup_on_exit() {
-    # bash 3.2 ends the run with this status when it cannot start a process
-    [ "$?" -ne 128 ] || [ "$starting" != true ] || echo "Error: Could not start a process: too many are running."
+    # bash ends the run when it cannot start a process. Its status for that differs by version and
+    # can be that of Ctrl-C, but $! has not changed. (2: the job's output could not be opened.)
+    if [ "$?" -ne 2 ] && [ "$starting" = "before:$!" ]; then
+        echo "Error: Could not start a process: too many are running."
+    fi
     # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
     trap '' INT TERM HUP TSTP
     stop_job
@@ -3942,8 +3947,9 @@ if [ -n "$split_size" ]; then
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
     if [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -gt 0 ]; then
-        if ! gpg_reason=$(gpg_never_asks); then
-            echo "$gpg_reason"
+        start_job "$run_dir/gpg.out" gpg_never_asks
+        if ! wait_job; then
+            cat "$run_dir/gpg.out"
             echo "Error: gpg cannot encrypt for every --recipient without asking. A split archive is"
             echo "       encrypted with no prompt, so each key must be valid (signed or trusted:"
             echo "       gpg --edit-key <key>, then trust)."

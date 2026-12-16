@@ -3987,7 +3987,7 @@ fi
 
 if section publish; then
 # A run leaves alone a directory and a PID file named by run_dir and untied_file in the
-# environment, and does not signal the process group that file, or archive_pid there, names
+# environment, and does not signal the process group that file names
 ev="$TMP/env-untied"
 if command -v perl >/dev/null 2>&1; then
   mkdir -p "$ev/keep"
@@ -4006,7 +4006,7 @@ if command -v perl >/dev/null 2>&1; then
     FAILED=1
   else
     ev_status=0
-    run_dir="$PWD/$ev/keep" untied_file="$PWD/$ev/keep/pid" archive_pid="$ev_pid" job_running=true \
+    run_dir="$PWD/$ev/keep" untied_file="$PWD/$ev/keep/pid" \
       $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
     # Give a TERM sent at fancy-tar's exit time to reach the helper
     for ev_i in $(seq 1 10); do
@@ -4239,7 +4239,8 @@ done
 # - add: the 7z that archives, in a session of its own, takes a moment to stop.
 # And for a run that does not split, where the stalled tool takes a moment to stop:
 # - run-TOOL: the tool that archives, compresses or encrypts (run-7z-key and run-zip-key: 7z
-#   with a password, in a session of its own; run-gpg-key: gpg with a recipient).
+#   with a password, in a session of its own; run-gpg-key: gpg with a recipient;
+#   run-gpg-ask, and add-gpg-ask for a split run: the gpg that checks whether it would ask).
 # - stream: tar, with the archive going to /dev/null.
 # - check, list, test: the 7z that checks that an archive has the password, lists it for the
 #   manifest, and tests it for --verify.
@@ -4270,6 +4271,7 @@ case "$tf_tool:\$STALL:\$*" in
   # (the listing for the manifest goes to a pipe)
   7z:list:l\ *) [ -p /dev/fd/1 ] || exec $(printf '%q' "$(type -P "$tf_tool")") "\$@"; trap stop_slowly TERM ;;
   gpg:run-gpg-key:*\ /dev/null\ *) exit 0 ;;
+  gpg:run-gpg-ask:*\ /dev/null\ *|gpg:add-gpg-ask:*\ /dev/null\ *) trap stop_slowly TERM ;;
   gpg:run-gpg-key:*--recipient*) trap stop_slowly TERM ;;
   7z:stdin:a\ *|tar:stdin:*--null*) { cat || echo "(cannot be read)"; } > $(printf '%q' "$tf/stdin"); exec $(printf '%q' "$(type -P "$tf_tool")") "\$@" </dev/null ;;
   *) exec $(printf '%q' "$(type -P "$tf_tool")") "\$@" ;;
@@ -4305,7 +4307,8 @@ tf_job_case() {
     run-7z) tf_opts=--7z ;;
     run-openssl) tf_tool=openssl; tf_out=a.tar.gz; tf_opts="--use=gzip --encrypt=openssl $key" ;;
     run-gpg) tf_tool=gpg; tf_out=a.tar.gz.gpg; tf_opts="--use=gzip --encrypt=gpg $key" ;;
-    run-gpg-key) tf_tool=gpg; tf_out=a.tar.gz.gpg; tf_opts="--use=gzip --encrypt=gpg --recipient nobody" ;;
+    add-gpg-ask) tf_tool=gpg; tf_out=a.tar.gz; tf_opts="--split-size=100K --encrypt=gpg --recipient nobody" ;;
+    run-gpg-key|run-gpg-ask) tf_tool=gpg; tf_out=a.tar.gz.gpg; tf_opts="--use=gzip --encrypt=gpg --recipient nobody" ;;
     list) tf_opts+=" --manifest csv" ;;
     test) tf_opts+=" --verify" ;;
   esac
@@ -4335,7 +4338,7 @@ tf_stall() {
 # case[:signal] (SIGTERM if none is given; INT goes to the whole process group, as Ctrl-C does)
 for tf_case in parts parts-int parts-twice parts-shell parts-both names add \
   run-tar run-tar:INT run-tar:HUP run-pv run-gzip run-zip run-zip:INT run-zip:HUP run-zip-key run-7z run-7z:INT \
-  run-7z-key run-7z-key:INT run-openssl run-openssl:INT run-gpg run-gpg-key check list list:INT test \
+  run-7z-key run-7z-key:INT run-openssl run-openssl:INT run-gpg run-gpg-key run-gpg-ask add-gpg-ask check list list:INT test \
   stream stream:HUP; do
   tf_signal=${tf_case#*:}
   [ "$tf_signal" != "$tf_case" ] || tf_signal=TERM
@@ -4408,7 +4411,7 @@ cat > "$tf/launch.sh" <<'EOF'
 unset BASH_ENV
 set -T
 # (case, as bash 3.2 loses PIPESTATUS to a command run here)
-trap 'case "$BASH_COMMAND" in "archive_pid=\$!") echo x > "$LAUNCHED"; kill -TERM $$ ;; esac' DEBUG
+trap 'case "$BASH_COMMAND" in "archive_pid=\$!") echo $! > "$LAUNCHED"; kill -TERM $$ ;; esac' DEBUG
 EOF
 for tf_case in run-tar parts; do
   if ! tf_job_case "$tf_case"; then
@@ -4420,17 +4423,34 @@ for tf_case in run-tar parts; do
   BASH_ENV="$tf/launch.sh" LAUNCHED="$tf/launched" STALL="$tf_case" TMPDIR="$tf/left" PATH="$tf/stop:$tf/shim:$PATH" \
     $SCRIPT "$tf/in" --force $tf_opts </dev/null >/dev/null 2>&1 || tf_status=$?
   [ -s "$tf/launched" ] || tf_status="$tf_status, no signal was sent"
-  # (the tool may not have started)
-  tf_stalled=$(cat "$tf/mark" 2>/dev/null || true)
-  case "$(tf_state "${tf_stalled:-0}")" in
-    ""|Z*) ;;
-    *) tf_status="$tf_status, $tf_tool was still running"
-       kill -KILL "$tf_stalled" 2>/dev/null || true ;;
-  esac
+  # The job's process group (its tool may not have started)
+  tf_job=$(cat "$tf/launched" 2>/dev/null || true)
+  if [ -n "$tf_job" ] && ps -A -o pgid= -o stat= | awk -v g="$tf_job" '$1 == g && $2 !~ /^Z/ { n++ } END { exit !n }'; then
+    tf_status="$tf_status, the job was still running"
+    kill -KILL -- -"$tf_job" 2>/dev/null || true
+  fi
   [ ! -e "$tf/early" ] || tf_status="$tf_status, $(cat "$tf/early") was removed first"
   [ -z "$(ls -A "$tf/o")" ] || tf_status="$tf_status, left beside the output: $(ls -A "$tf/o" | tr '\n' ' ')"
   tf_check "signal right after the launch, $tf_case" "$tf_status" 143
 done
+# When no more processes can be started, the run says so (root has no such limit on Linux)
+if [ "$(id -u)" -ne 0 ]; then
+  cat > "$tf/limit.sh" <<'EOF'
+unset BASH_ENV
+set -T
+trap 'case "$BASH_COMMAND" in "set -m") ulimit -Su 1 ;; esac' DEBUG
+EOF
+  tf_status=0
+  BASH_ENV="$tf/limit.sh" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \
+    </dev/null >"$tf/limit.out" 2>&1 || tf_status=$?
+  [ "$tf_status" -eq 0 ] || tf_status=failed
+  grep -q 'Could not start a process' "$tf/limit.out" || tf_status="$tf_status, $(tail -n 1 "$tf/limit.out")"
+  # (nor could it start rm)
+  rm -rf "$tf/left"/* "$tf/o"/.fancy-tar.*
+  tf_check "no more processes" "$tf_status" failed
+else
+  echo "ℹ️  Skipped no more processes test (root has no such limit)"
+fi
 # A zip that 7z made without the password is refused when the check of it cannot run 7z either:
 # the 7z that archives gets an empty password, and leaves a directory where the check would
 # record the PID of its 7z
@@ -4517,7 +4537,7 @@ for tf_case in parts add run-tar run-zip run-7z-key list; do
   tf_check "paused run, $tf_case" "$tf_status" 143
 done
 # A run works when its caller has closed stderr, and its background job does not read stdin
-for tf_opts in "--split-size=100K -o a.tar.gz" "-o a.tar.gz" "--zip -o a.zip" "--7z -o a.7z" "--7z --split-size=100K -o a.7z"; do
+for tf_opts in "--split-size=100K -o a.tar.gz" "--use=gzip -o a.tar.gz" "--zip -o a.zip" "--7z -o a.7z" "--7z --split-size=100K -o a.7z"; do
   tf_tool=tar
   case "$tf_opts" in --zip*) tf_tool=zip ;; --7z*) tf_tool=7z ;; esac
   if ! command -v "$tf_tool" >/dev/null 2>&1; then
@@ -4529,7 +4549,7 @@ for tf_opts in "--split-size=100K -o a.tar.gz" "-o a.tar.gz" "--zip -o a.zip" "-
     </dev/null >/dev/null 2>&- || tf_status=$?
   case "$tf_opts" in
     *--split-size*gz) cat "$tf/o"/a.tar.gz "$tf/o"/a.tar.gz.a? | gzip -t 2>/dev/null ;;
-    *.zip) zip -T "$tf/o/a.zip" >/dev/null 2>&1 ;;
+    *.zip) zip -sf "$tf/o/a.zip" </dev/null 2>/dev/null | grep 'Total 1 ' >/dev/null ;;
     *.7z) 7z t "$(ls "$tf/o"/a.7z* | head -n 1)" </dev/null >/dev/null 2>&1 ;;
     *) gzip -t "$tf/o/a.tar.gz" 2>/dev/null ;;
   esac || tf_status="$tf_status, no good archive"
@@ -4617,25 +4637,25 @@ EOF
     for tf_case in bg fg; do
       rm -f "$tf/mark" "$tf/go" "$tf/seen"
       if [ "$tf_case" = fg ]; then
-        tf_job="UNTIL=progress $tf_run >/dev/null & while [ ! -s $(printf '%q' "$tf/mark") ]; do sleep 0.1; done; sleep 0.5; fg"
+        tf_job="UNTIL=progress $tf_run >/dev/null & echo \$! > $(printf '%q' "$tf/bg-pid"); while [ ! -s $(printf '%q' "$tf/mark") ]; do sleep 0.1; done; sleep 0.5; fg"
       else
-        tf_job="$tf_run >/dev/null & while [ ! -s $(printf '%q' "$tf/mark") ]; do sleep 0.1; done; sleep 0.5; : > $(printf '%q' "$tf/go"); wait \$!"
+        tf_job="$tf_run >/dev/null & echo \$! > $(printf '%q' "$tf/bg-pid"); while [ ! -s $(printf '%q' "$tf/mark") ]; do sleep 0.1; done; sleep 0.5; : > $(printf '%q' "$tf/go"); wait \$(cat $(printf '%q' "$tf/bg-pid"))"
       fi
       tf_on_terminal "cd $(printf '%q' "$tf"); stty tostop; set -m; $tf_job; echo \$? > $(printf '%q' "$tf/tty-status")"
       tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
+      # (a run that was stopped is still there)
+      [ -n "$tf_status" ] || kill -KILL "$(cat "$tf/bg-pid" 2>/dev/null)" 2>/dev/null || true
       [ "$tf_case" = bg ] || [ -s "$tf/seen" ] || tf_status="$tf_status, pv's progress was not shown meanwhile"
       [ -s "$tf/o/a.tar.gz" ] || tf_status="$tf_status, no archive"
       tf_check "run in the background of a terminal, $tf_case" "${tf_status:-did not end}" 0
-      # (one that was stopped is left)
-      pkill -KILL -f "$script_path in --use=gzip" 2>/dev/null || true
     done
   else
     echo "ℹ️  Skipped runs in the background of a terminal tests (needs pv and gzip)"
   fi
-  # An archive written to such a terminal
-  tf_on_terminal "stty tostop; PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/stop") -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
+  # An archive written to such a terminal, not compressed (gzip refuses to write to one)
+  tf_on_terminal "stty tostop; PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") -n -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
   tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
-  [ -s "$tf/tty.out" ] || tf_status="$tf_status, nothing written"
+  LC_ALL=C grep -a ustar "$tf/tty.out" >/dev/null || tf_status="$tf_status, no archive was written"
   tf_check "archive to a terminal" "${tf_status:-did not end}" 0
 else
   echo "ℹ️  Skipped runs with stty tostop tests (needs perl and script)"
