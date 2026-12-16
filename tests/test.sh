@@ -3300,6 +3300,14 @@ failed tar|tar|tar|2|-o $TMP/temp-files/o/a.tar.gz
 failed zip|zip|zip|2|--zip -o $TMP/temp-files/o/a.zip
 failed split|split|split|2|--split-size=100K -o $TMP/temp-files/o/a.tar.gz
 EOF
+# The run leaves alone a file descriptor 8 its caller opened (it uses that number itself)
+tf_names=$(PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o /dev/fd/8 8>&1 </dev/null >/dev/null 2>&1 | tar -tzf - 2>/dev/null \
+  | sed 's|.*/||' | tr '\n' ' ' || true)
+if [ "$tf_names" != "random.bin " ]; then
+  echo "❌ Temporary files test failed (-o /dev/fd/8: archived $tf_names)"
+  FAILED=1
+fi
+tf_check "-o /dev/fd/8" 0 0
 # When mktemp fails, the run says so before it lists any file
 tf_status=0
 tf_out=$(FAIL=mktemp PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" </dev/null 2>&1) || tf_status=$?
