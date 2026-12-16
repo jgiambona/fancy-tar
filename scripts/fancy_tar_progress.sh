@@ -380,30 +380,41 @@ parts_total() {
 # p7zip still looks up a directory named like that as a pattern, and takes the first match, so
 # that a?/f could be read from ab/f. It reads the names in the directory above, and compares
 # them as they are, when it is also to look for a name with a * there: each such directory
-# gets one, too long to exist. (Not for a path with . or .., whose directories p7zip opens as
-# they are.) In a directory read that way, also for a file's name holding * or ?, any 7z
-# leaves out a file it does not find without a word: see seven_zip_is_complete. On macOS it
-# compares the names there in composed form (NFC), so they are given in that form, which opens
-# the same files.
+# gets one, too long to exist. (Not for a path with .., whose directories p7zip opens as they
+# are.) In a directory read that way, also for a file's name holding * or ?, any 7z leaves out
+# a file it does not find without a word: see seven_zip_is_complete, which takes the number of
+# names from $2.count. It stores a file given twice once there. So with such a name in the
+# run, the names are first made alike: one slash for several; no ./ before a name alone or in
+# a path through such a directory (7z would look in the directory again for it, and store
+# ./a?/f as f); and on macOS in composed form (NFC), as p7zip compares them there, which opens
+# the same files (perl may be told by the environment to read or write other than bytes).
 seven_zip_names() {
     local tool="$1" list="$2" f kept none about="" names=( )
     shift 2
     seven_zip_files=( )
-    [ "$tool" != 7z ] || about=$($seven_zip_env 7z </dev/null 2>/dev/null)
+    if [ "$tool" = 7z ]; then
+        about=$($seven_zip_env 7z </dev/null 2>/dev/null)
+        echo $# > "$list.count" || return 1
+    fi
     if [ "$tool" = 7z ] && printf '%s\n' "$@" | LC_ALL=C grep '[*?]' >/dev/null; then
-        if [ "$(uname)" = Darwin ]; then
-            while IFS= read -r -d '' f; do
-                names+=("$f")
-            done < <(printf '%s\0' "$@" | perl -MUnicode::Normalize -0 -ne '
+        printf '%s\n' "$@" | LC_ALL=C sed -e 's|//*|/|g' -e 's|^\./\([^/]*\)$|\1|' \
+            -e '/[*?].*\//!b' -e 's|^\./||' -e ':a' -e 's|/\./|/|' -e 'ta' > "$list.names" || return 1
+        if [ "$(uname)" = Darwin ] && env -u PERL5OPT -u PERL_UNICODE perl -MUnicode::Normalize -ne '
                 my $name = $_;
                 if (utf8::decode($name)) { $name = NFC($name); utf8::encode($name); $_ = $name }
-                print' 2>/dev/null)
-            # (without perl the names stay as they are)
-            [ ${#names[@]} -ne $# ] || set -- "${names[@]}"
+                print' < "$list.names" > "$list.nfc" 2>/dev/null; then
+            mv -f "$list.nfc" "$list.names" || return 1
         fi
+        (set -o pipefail; LC_ALL=C sort -u "$list.names" | wc -l) > "$list.count" || return 1
+        while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
+            names+=("$f")
+        done < "$list.names" || return 1
+        [ ${#names[@]} -eq $# ] || return 1
+        set -- "${names[@]}"
+        rm -f "$list.names" "$list.nfc"
         if [[ "$about" == *p7zip* ]]; then
             printf '%s\n' "$@" | LC_ALL=C awk -F/ '
-                /^\.\.?\// || /\/\.\.?\// { next }
+                /^\.\.\// || /\/\.\.\// { next }
                 { dir = ""
                   for (i = 1; i < NF; i++) {
                       if ($i ~ /[*?]/ && !(dir in seen)) { seen[dir]; print dir }
@@ -575,14 +586,12 @@ zip_is_complete() {
     fi
 }
 
-# Check in the output of "7z a", file $1, that 7z found every file to archive. It can leave one
-# out and still exit 0 (see seven_zip_names). It prints how many it found after "Scanning the
-# drive:", as "1 file, 2 bytes" or "1 folder, 3 files, 2 bytes". A file given twice can count
-# once (elsewhere 7z refuses it), also when its path is spelled in another way.
+# Check in the output of "7z a", file $1, that 7z found every file to archive: $2 has their
+# number. It can leave one out and still exit 0 (see seven_zip_names). It prints how many it
+# found after "Scanning the drive:", as "1 file, 2 bytes" or "1 folder, 3 files, 2 bytes".
 seven_zip_is_complete() {
     local expected found
-    expected=$(set -o pipefail; printf '%s\n' "${FILTERED_FILES[@]}" \
-        | LC_ALL=C sed -e 's|//*|/|g' -e ':a' -e 's|/\./|/|' -e 'ta' -e 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
+    expected=$(tr -cd 0-9 < "$2" 2>/dev/null)
     found=$(LC_ALL=C awk '
         scanned && /^([0-9]+ folders?, )?[0-9]+ files?, / { sub(/^[0-9]+ folders?, /, ""); print $1; exit }
         /^Scanning the drive/ { scanned = 1 }' "$1" 2>/dev/null)
@@ -1360,11 +1369,9 @@ write_manifest() {
             [ $? -eq 11 ] && [[ "$name" == *$'\177'* ]] \
                 && $seven_zip_env unzip -p "$read" "${quoted//$'\177'/$'\xc1\xbf'}"
         elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
-            # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
-            # a name starting with -). A list file would trim a space at its end ("-a " read
-            # as "-a"). An @name ending in a space: p7zip reads nothing after --, and the
-            # member is then marked unreadable rather than hashed as "@name".
-            $seven_zip_env 7z e -so -spd "$read" -- "$name" </dev/null
+            # As -i!name, as 7z reads -name as a switch and @name as a list file. A list file
+            # would trim a space at its end ("-a " read as "-a").
+            $seven_zip_env 7z e -so -spd "$read" "-i!$name" </dev/null
         elif [[ "$name" == @* ]]; then
             # A list file, as 7z reads @name as one (p7zip takes no @name after --)
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
@@ -3888,7 +3895,7 @@ elif [ "$zip_tool" = 7z ]; then
     seven_zip_output=$zip_log
 fi
 if [ -n "$seven_zip_output" ] && [ "${archive_status:-1}" -eq 0 ] \
-    && ! seven_zip_is_complete "$seven_zip_output"; then
+    && ! seven_zip_is_complete "$seven_zip_output" "$run_dir/names.lst.count"; then
     seven_zip_incomplete=true
     archive_status=1
 fi
