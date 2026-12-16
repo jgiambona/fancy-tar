@@ -940,6 +940,10 @@ write_manifest() {
     bsdtar_name() {
         local shown="$1" c k
         name=""
+        if [[ "$shown" != *'\'* ]]; then
+            name=$shown
+            return
+        fi
         for ((k = 0; k < ${#shown}; k++)); do
             c=${shown:k:1}
             if [ "$c" = '\' ]; then

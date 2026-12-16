@@ -3117,14 +3117,15 @@ cn_made=true
 for ((cn_i = 0; cn_i < ${#cn_names[@]}; cn_i++)); do
   { printf '%s' "${cn_data[$cn_i]}" > "$cn/in/${cn_names[$cn_i]}"; } 2>/dev/null || cn_made=false
 done
-ln "$cn/in/in"$'\t'"ner" "$cn/in/hl"$'\t'"k" 2>/dev/null || cn_made=false
+# (The link's target is listed escaped too: x\0015)
+ln "$cn/in/x${cn_soh}5" "$cn/in/hl"$'\t'"k" 2>/dev/null || cn_made=false
 cn_names+=($'hl\tk')
 cn_inner=33bf6fbd7cd8379785a21e233d8e09f824e7bab459168a96312c1c882c1d7e1f
 cn_end="end\$|361e48d0308f20e32dba5fb56328baf18d72ef0ccb43b84f5c262d2a6a1fc6c8
 ^lead|e3456bc1f4d270f4a97933758645fdc21e39642b31ca343c1818f7972ac27906"
 cn_exact="\"'"$'\t'"t\"|7508386a20565f5cbc526eee8b3c9f39edeecd576ee90cb3dbb5ce5ac3fe9566
 in"$'\t'"ner|$cn_inner
-hl"$'\t'"k|$cn_inner
+hl"$'\t'"k|65e10716f363b5a652c29abf06e4ec50b64951850bf239ce56e5ae4b278b2fbf
 ^It|a3c7f8cabebcea5261cb9ffe51a847d6d74fe8c90c76d886d4748c8f74119383
 b\\sl|9869bf660fcd599baf1b9781ccd17796a0509f17a1b3af41e37192f538cccfd3
 \"cr"$'\r'"\"|2b6bdfb2a0c30eaf5b7e128575ecc13354d74315c22edafa1141ea3445cefc5d
