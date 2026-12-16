@@ -405,13 +405,14 @@ seven_zip_names() {
                 if (utf8::decode($name)) { $name = NFC($name); utf8::encode($name); $_ = $name }
                 print' < "$list.names" > "$list.nfc" 2>/dev/null; then
             # Some volumes (HFS+) keep two forms of a name as two files, which 7z cannot both
-            # be given: only two forms of one file (with one name) may become one
+            # be given: only two forms of one file (with one name) may become one. By its path,
+            # as a GNU stat may come first in PATH.
             LC_ALL=C awk 'NR == FNR { raw[FNR] = $0; next }
                 !($0 in first) { first[$0] = raw[FNR]; next }
                 first[$0] != raw[FNR] { print first[$0]; print raw[FNR] }' \
                 "$list.names" "$list.nfc" > "$list.twins" || return 1
             while { IFS= LC_ALL=C read -r f && IFS= LC_ALL=C read -r kept; } 2>/dev/null; do
-                if ! [ "$f" -ef "$kept" ] || [ "$(stat -f %l -- "$f" 2>/dev/null)" != 1 ]; then
+                if ! [ "$f" -ef "$kept" ] || [ "$(/usr/bin/stat -f %l -- "$f" 2>/dev/null)" != 1 ]; then
                     echo "Error: 7z cannot archive two files whose names differ only in how an accent is stored:"
                     printf '   %s\n' "$(paste_quote "$f")" "$(paste_quote "$kept")"
                     return 1

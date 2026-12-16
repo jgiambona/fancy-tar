@@ -3607,7 +3607,8 @@ rm -rf "$le"
 # the command line keeps its directory when that starts with @ or -, and csvhash reads the
 # file back by it (it hashes none in an archive with a password). ./ changes neither which file is found (./top, with files that a? would
 # match) nor where one in such a directory is stored; PERL_UNICODE does not change names. On
-# macOS the accent is also given composed, which is the same file. So are r/h and x1*/f, which
+# macOS the accent is also given composed, which is the same file, also with a GNU stat first
+# in PATH (a shim that takes -c %s but not -f %l). So are r/h and x1*/f, which
 # 7z would refuse twice, and x3*/f has a double slash. p7zip cannot always archive a file given
 # as ./q/h beside such a directory, and 7-Zip 26 not when a file there has its name: the run
 # then says what to do. A file deleted before 7z
@@ -3615,7 +3616,12 @@ rm -rf "$le"
 # stored twice (by ./ as well) does not make up for it.
 if command -v 7z >/dev/null 2>&1; then
   wc_dir="$TMP/wild"
-  mkdir -p "$TMP/wild-bin"
+  mkdir -p "$TMP/wild-bin" "$TMP/wild-stat"
+  if [ "$(uname)" = Darwin ]; then
+    printf '#!/bin/bash\n[ "$1" = -c ] || exit 1\nshift 2\nexec /usr/bin/stat -f %%z "$@"\n' > "$TMP/wild-stat/stat"
+    chmod +x "$TMP/wild-stat/stat"
+  fi
+  wc_path="$PWD/$TMP/wild-stat:$PATH"
   printf '#!/bin/bash\n[ "$1" != a ] || rm -f "$GONE_DIR"/gone*\nexec %q "$@"\n' "$(command -v 7z)" > "$TMP/wild-bin/7z"
   chmod +x "$TMP/wild-bin/7z"
   wc_want='-e/t :4|@e/t :4|a?/f:6|d/*/f:6|d/a*.txt:7|d/b?.txt:7|d/c* :4|d/caf-accent:6|d/plain.txt:10|d/q?/f:6|d/qz/f:7|'
@@ -3660,7 +3666,7 @@ if command -v 7z >/dev/null 2>&1; then
       printf edge > "$wc_dir/$wc_file/t "
     done
     wc_status=0
-    (cd "$wc_dir" && TMPDIR="$PWD/tmp" PERL_UNICODE=O "$script_path" d 'd/a*.txt' @e ./-e "${wc_args[@]}" $wc_opts --manifest csvhash --debug --exclude a1.txt \
+    (cd "$wc_dir" && TMPDIR="$PWD/tmp" PATH="$wc_path" PERL_UNICODE=O "$script_path" d 'd/a*.txt' @e ./-e "${wc_args[@]}" $wc_opts --manifest csvhash --debug --exclude a1.txt \
       --exclude b1.txt --exclude 'c1 ' -o "$wc_name" </dev/null >run.log 2>&1) || wc_status=$?
     wc_first="$wc_dir/$wc_name"
     [ -e "$wc_first" ] || wc_first="$wc_first.001"
@@ -3703,7 +3709,7 @@ w.7z|--7z --split-size=1K
 w.7z|--7z --split-size=1K --password=pw
 w.zip|--zip --password=pw
 EOF
-  rm -rf "$wc_dir" "$TMP/wild-bin"
+  rm -rf "$wc_dir" "$TMP/wild-bin" "$TMP/wild-stat"
 else
   echo "ℹ️  Skipped 7z wildcard name test (7z not installed)"
 fi
