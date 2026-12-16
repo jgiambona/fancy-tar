@@ -1353,6 +1353,9 @@ ul_holds() {
   fi
 }
 ul_no_realpath=$(path_without realpath)
+# Without realpath, an input that may not be searched has no path to list it by
+ul_locked="Error: The directory 'in/locked' could not be listed completely."
+command -v realpath >/dev/null 2>&1 || ul_locked="Error: The full path of the directory 'in/locked' could not be found."
 for ul_ext in tar.gz zip 7z; do
   ul_opts=""
   if [ "$ul_ext" != tar.gz ]; then
@@ -1398,10 +1401,10 @@ for ul_ext in tar.gz zip 7z; do
     ul_check "subdirectory, $ul_mode, --no-recurse" 0 "Total files: 1" in --no-recurse
     # The way around it that the documentation gives
     ul_check "the other parts, $ul_mode" 0 "Total files: 2" in/a.txt in/more
-    ul_check "input, $ul_mode, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+    ul_check "input, $ul_mode, --no-recurse" 2 "$ul_locked" top in/locked --no-recurse
     # (macOS's find then says nothing about the input itself either)
     COMMAND_MODE=legacy \
-      ul_check "input, $ul_mode, --no-recurse, legacy" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+      ul_check "input, $ul_mode, --no-recurse, legacy" 2 "$ul_locked" top in/locked --no-recurse
     # One that cd cannot open either stops the run: zip stored it empty (#111)
     for ul_realpath in fails missing; do
       ul_path="$ul/rp:$PATH"
@@ -1453,17 +1456,24 @@ if [ "$(id -u)" -ne 0 ]; then
   mkdir -p "$ul/anc/work/sub" "$ul/anc/work/s"
   echo t > "$ul/anc/work/top.txt"
   echo w > "$ul/anc/work/s/wrong.txt"
-  ul_status=0
-  (cd "$ul/anc/work" && chmod 000 "$ul/anc" && "$script_path" sub/.. -n -o "$ul/anc.tar" </dev/null >/dev/null 2>&1) || ul_status=$?
-  chmod 755 "$ul/anc"
-  ul_got=$(tar -tf "$ul/anc.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' '|') || true
-  case "$ul_status,$ul_got" in
-    "2,|" | "2," | "0,s/wrong.txt|top.txt|") ;;
-    *)
-      echo "❌ Working directory below an unreadable one test failed (status $ul_status, archived '$ul_got')"
+  # (and tub/.. the path "t", which is this directory, but not one that find walks)
+  mkdir "$ul/anc/work/tub"
+  ln -s . "$ul/anc/work/t"
+  for ul_arg in sub/.. tub/..; do
+    rm -f "$ul/anc.tar"
+    ul_status=0
+    ul_out=$(cd "$ul/anc/work" && chmod 000 "$ul/anc" && "$script_path" "$ul_arg" "$ul_real/r.txt" -n -o "$ul/anc.tar" 2>&1 </dev/null) || ul_status=$?
+    chmod 755 "$ul/anc"
+    ul_got=$(tar -tf "$ul/anc.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' '|') || true
+    if [ "$ul_status" -eq 2 ] && [ ! -e "$ul/anc.tar" ] \
+      && [[ "$ul_out" == *"Error: The full path of the directory '$ul_arg' could not be found."* ]]; then
+      continue
+    fi
+    if [ "$ul_status" -ne 0 ] || [[ "|$ul_got" != *"|s/wrong.txt|top.txt|"* ]]; then
+      echo "❌ Working directory below an unreadable one test failed ($ul_arg: status $ul_status, archived '$ul_got')"
       FAILED=1
-      ;;
-  esac
+    fi
+  done
 fi
 rm -rf "$ul"
 

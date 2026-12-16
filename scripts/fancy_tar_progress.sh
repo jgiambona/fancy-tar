@@ -2348,8 +2348,9 @@ filter_files() {
                 || resolved_source=$({ CDPATH='' cd -P -- "$source" && pwd -P && echo x; } 2>/dev/null)
             resolved_source=${resolved_source%$'\n'x}
             
-            # (bash 3.2's pwd -P can print another path, when a directory above cannot be read)
-            if [ "$resolved_source" -ef "$source" ]; then
+            # (bash 3.2's pwd -P can print another path, also a relative one, when a directory above
+            # cannot be read)
+            if [[ "$resolved_source" == /* && "$resolved_source" -ef "$source" ]]; then
                 find_args=("$resolved_source")
                 # macOS's find can say nothing, and exit 0, when it can read a directory but not
                 # search it (mode 444), and passes over what is in it. This fails when there is
