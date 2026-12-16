@@ -3119,6 +3119,42 @@ zip|--zip --split-size=64K|o.zip
 7z|--7z --split-size=64K|o.7z
 EOF
 rm -rf "$many"
+
+# Files given as arguments start no process each (#73): realpath, which took most of the run
+# with thousands, is run only for a directory, to walk it. Files, links and directories given
+# together are archived whole, with realpath and without it.
+args="$TMP/many-args"
+rm -rf "$args" && mkdir -p "$args/bin" "$args/in/sub dir" "$args/in/real"
+for args_i in 1 2 3 4 5 6 7 8; do echo "$args_i" > "$args/in/f $args_i.txt"; done
+echo a > "$args/in/sub dir/a.txt"
+echo b > "$args/in/real/b.txt"
+ln -s "f 1.txt" "$args/in/file-link"
+ln -s real "$args/in/dir-link"
+cat > "$args/bin/realpath" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$REALPATH_LOG"
+if [ -d "$1" ]; then cd "$1" && pwd -P; else echo "$1"; fi
+EOF
+chmod +x "$args/bin/realpath"
+# (a link to a directory is walked under the directory's own name)
+args_want="in/f 1.txt|in/f 2.txt|in/f 3.txt|in/f 4.txt|in/f 5.txt|in/f 6.txt|in/f 7.txt|in/f 8.txt|in/file-link|in/real/b.txt|in/sub dir/a.txt|"
+for args_case in with without; do
+  args_path="$PWD/$args/bin:$PATH"
+  args_calls="in/dir-link|in/sub dir|"
+  [ "$args_case" = without ] && { args_path=$(path_without realpath); args_calls=""; }
+  : > "$args/realpath.log"
+  args_status=0
+  (cd "$args" && PATH="$args_path" REALPATH_LOG="$PWD/realpath.log" "$script_path" in/f*.txt in/file-link \
+    in/dir-link "in/sub dir" -o o.tar.gz --force </dev/null >run.log 2>&1) || args_status=$?
+  args_got=$(tar -tzf "$args/o.tar.gz" 2>/dev/null | LC_ALL=C sort | tr '\n' '|') || true
+  args_ran=$(LC_ALL=C sort "$args/realpath.log" | tr '\n' '|')
+  if [ "$args_status" -ne 0 ] || [ "$args_got" != "$args_want" ] || [ "$args_ran" != "$args_calls" ]; then
+    echo "❌ Many arguments test failed ($args_case realpath: status $args_status, got '$args_got', realpath ran for '$args_ran')"
+    tail -3 "$args/run.log"
+    FAILED=1
+  fi
+done
+rm -rf "$args"
 fi
 
 if section names; then
