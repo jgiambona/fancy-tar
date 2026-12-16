@@ -3624,7 +3624,8 @@ if section temp-files; then
 # interrupted (#78), except the logs --debug keeps. A shim sends each mktemp call that names
 # no place to $tf/left (macOS's ignores TMPDIR). Other shims stall or fail one tool, in the
 # call that does the work, not in one that asks for its version.
-tf="$PWD/$TMP/temp-files"
+# (the physical path, as fancy-tar gives its own directories)
+tf="$(pwd -P)/$TMP/temp-files"
 mkdir -p "$tf/in" "$tf/shim" "$tf/left" "$tf/o"
 head -c 300000 /dev/urandom > "$tf/in/random.bin"
 tf_mktemp=$(type -P mktemp)
@@ -3817,6 +3818,217 @@ command -v perl >/dev/null 2>&1 && for tf_tool in find split; do
   wait "$tf_reader" 2>/dev/null || true
   tf_check "$tf_tool with a reader" "$tf_status" 143
 done
+# A split run that is interrupted stops the commands it runs in the background and waits for
+# them before it removes its directories (#84): no command is still running once it has
+# exited, its directories are there for as long as a command is, and none stays. In turn:
+# - parts: split goes on making parts and ignores SIGTERM. parts-int: the same with Ctrl-C;
+#   parts-twice: with a SIGHUP while it stops the job; parts-shell: the shell of the
+#   background job is killed, not fancy-tar; parts-both: then fancy-tar gets SIGTERM too,
+#   while it stops what that shell had started.
+# - names: the 7z that is asked for its version while the list of names is written stalls.
+# - add: the 7z that archives, in a session of its own, takes a second to stop.
+mkdir "$tf/stop"
+echo secret > "$tf/key"
+for tf_tool in split 7z; do
+  type -P "$tf_tool" >/dev/null || continue
+  cat > "$tf/stop/$tf_tool" <<EOF
+#!/bin/bash
+dirs=($(printf '%q' "$tf/left")/tmp.* $(printf '%q' "$tf/o")/.fancy-tar.*)
+check_dirs() {
+  local d
+  for d in "\${dirs[@]}"; do [ -d "\$d" ] || echo "\$d" > $(printf '%q' "$tf/early"); done
+}
+# (7z is asked for its version before the directories are made, too)
+[ -d "\${dirs[\${#dirs[@]}-1]}" ] || exec $(printf '%q' "$(type -P "$tf_tool")") "\$@"
+stop_slowly() {
+  sleep 1
+  check_dirs
+  echo x > $(printf '%q' "$tf/stopped")
+  exit 1
+}
+case "$tf_tool:\$STALL:\$*" in
+  split:parts*|7z:names:) trap '' TERM HUP ;;
+  7z:add:a\ *) trap stop_slowly TERM ;;
+  7z:stdin:a\ *) cat > $(printf '%q' "$tf/stdin"); exec $(printf '%q' "$(type -P "$tf_tool")") "\$@" </dev/null ;;
+  *) exec $(printf '%q' "$(type -P "$tf_tool")") "\$@" ;;
+esac
+echo "\$TMPDIR" > $(printf '%q' "$tf/tmpdir")
+echo \$\$ > $(printf '%q' "$tf/mark")
+for ((i = 0; i < 8000; i++)); do
+  [ "$tf_tool" = split ] && : > "\${@: -1}late\$i"
+  check_dirs
+  sleep 0.005
+done 2>/dev/null
+EOF
+  chmod +x "$tf/stop/$tf_tool"
+done
+# The state of process $1, as ps gives it (T: stopped, Z: dead but not reaped)
+tf_state() {
+  ps -o stat= -p "$1" 2>/dev/null | tr -d ' ' || true
+}
+# Start a split run in a process group of its own, as tf_pid, with the tool for case $1
+# stalled, and set tf_stalled to the tool's PID. Fails if the tool does not start.
+tf_stall() {
+  local opts="--split-size=100K -o $TMP/temp-files/o/a.tar.gz"
+  case "$1" in names|add) opts="--7z --key-file $TMP/temp-files/key --split-size=100K -o $TMP/temp-files/o/a.7z" ;; esac
+  rm -f "$tf/mark" "$tf/early" "$tf/stopped"
+  STALL="$1" TMPDIR="$tf/left" PATH="$tf/stop:$tf/shim:$PATH" \
+    perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" $opts \
+    </dev/null >/dev/null 2>&1 &
+  tf_pid=$!
+  wait_for "$tf/mark" 10
+  tf_stalled=$(cat "$tf/mark" 2>/dev/null || true)
+  [ -n "$tf_stalled" ]
+}
+for tf_case in parts parts-int parts-twice parts-shell parts-both names add; do
+  tf_tool=7z
+  case "$tf_case" in parts*) tf_tool=split ;; esac
+  if ! command -v "$tf_tool" >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1 \
+    || ! command -v ps >/dev/null 2>&1; then
+    echo "ℹ️  Skipped stopped split job test ($tf_case: needs $tf_tool, perl and ps)"
+    continue
+  fi
+  tf_bad=""
+  tf_want=143
+  tf_stall "$tf_case" || tf_bad+=" $tf_tool did not start;"
+  tf_start=$SECONDS
+  case "$tf_case" in
+    parts-int) tf_want=130; kill -INT -"$tf_pid" 2>/dev/null || true ;;
+    parts-shell|parts-both)
+      # It leads the process group of the job (without one, do not kill another group's leader)
+      tf_want=2
+      tf_shell=$(ps -o pgid= -p "${tf_stalled:-0}" 2>/dev/null | tr -d ' ' || true)
+      if [ -n "$tf_shell" ] && [ "$tf_shell" != "$tf_pid" ]; then
+        kill -KILL "$tf_shell" 2>/dev/null || true
+      else
+        tf_bad+=" the job has no process group;"
+        kill -TERM "$tf_pid" 2>/dev/null || true
+      fi
+      ;;
+    *) kill -TERM "$tf_pid" 2>/dev/null || true ;;
+  esac
+  case "$tf_case" in
+    parts-twice) sleep 0.5; kill -HUP "$tf_pid" 2>/dev/null || true ;;
+    parts-both) sleep 1; tf_want=143; kill -TERM "$tf_pid" 2>/dev/null || true ;;
+  esac
+  tf_status=0
+  wait "$tf_pid" 2>/dev/null || tf_status=$?
+  # (on a busy machine the second signal may be seen first)
+  [ "$tf_case:$tf_status" = parts-twice:129 ] && tf_want=129
+  tf_took=$((SECONDS - tf_start))
+  case "$(tf_state "${tf_stalled:-0}")" in
+    ""|Z*) ;;
+    *) tf_bad+=" $tf_tool was still running;"
+       kill -KILL "$tf_stalled" 2>/dev/null || true ;;
+  esac
+  [ ! -e "$tf/early" ] || tf_bad+=" $(cat "$tf/early") was removed first;"
+  # (a tar that is stopped on macOS leaves a file in TMPDIR)
+  case "$(cat "$tf/tmpdir" 2>/dev/null)" in "$tf/left"/tmp.*) ;; *) tf_bad+=" the job's TMPDIR is not its own;" ;; esac
+  [ "$tf_case" != add ] || [ -e "$tf/stopped" ] || tf_bad+=" 7z got no time to stop;"
+  [ -z "$(ls -A "$tf/o")" ] || tf_bad+=" left beside the output: $(ls -A "$tf/o" | tr '\n' ' ');"
+  # (a run that waits for the tool takes over 40 seconds)
+  [ "$tf_took" -lt 20 ] || tf_bad+=" took ${tf_took}s;"
+  if [ -n "$tf_bad" ]; then
+    echo "❌ Temporary files test failed (stopped split job, $tf_case:$tf_bad)"
+    FAILED=1
+  fi
+  tf_check "stopped split job, $tf_case" "$tf_status" "$tf_want"
+done
+# Ctrl-Z pauses the background job of a split run too, also a 7z in a session of its own, and
+# fg continues it, each time
+# Wait until process $2 is ($1 = T) or is not ($1 = !T) stopped, for at most 10 seconds
+tf_wait_state() {
+  local i now
+  for ((i = 0; i < 100; i++)); do
+    now=$(tf_state "$2")
+    case "$1:$now" in T:T*) return 0 ;; !T:T*) ;; !T:?*) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
+}
+for tf_case in parts add; do
+  tf_tool=split
+  [ "$tf_case" = add ] && tf_tool=7z
+  if ! command -v "$tf_tool" >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1 \
+    || ! command -v ps >/dev/null 2>&1; then
+    echo "ℹ️  Skipped paused split run test ($tf_case: needs $tf_tool, perl and ps)"
+    continue
+  fi
+  tf_bad=""
+  if tf_stall "$tf_case"; then
+    for tf_i in 1 2; do
+      kill -TSTP -"$tf_pid" 2>/dev/null || true
+      tf_wait_state T "$tf_pid" || tf_bad+=" fancy-tar was not paused ($tf_i);"
+      tf_wait_state T "$tf_stalled" || tf_bad+=" $tf_tool was not paused ($tf_i);"
+      kill -CONT -"$tf_pid" 2>/dev/null || true
+      tf_wait_state !T "$tf_stalled" || tf_bad+=" $tf_tool was not continued ($tf_i);"
+      tf_wait_state !T "$tf_pid" || tf_bad+=" fancy-tar did not go on ($tf_i);"
+      # (and they stay so)
+      sleep 0.5
+      case "$(tf_state "$tf_pid"):$(tf_state "$tf_stalled")" in T*|*:T*) tf_bad+=" paused again ($tf_i);" ;; esac
+    done
+    # Ended while it is paused, as by kill %1: the tool still gets to act on SIGTERM
+    kill -TSTP -"$tf_pid" 2>/dev/null || true
+    tf_wait_state T "$tf_pid" || tf_bad+=" fancy-tar was not paused (3);"
+  else
+    tf_bad=" $tf_tool did not start;"
+  fi
+  if [ -n "$tf_bad" ]; then
+    echo "❌ Temporary files test failed (paused split run, $tf_case:$tf_bad)"
+    FAILED=1
+    # (a stopped fancy-tar would not act on SIGTERM)
+    [ -z "$tf_stalled" ] || kill -KILL "$tf_stalled" 2>/dev/null || true
+    kill -KILL -"$tf_pid" 2>/dev/null || true
+  fi
+  kill -TERM "$tf_pid" 2>/dev/null || true
+  kill -CONT "$tf_pid" 2>/dev/null || true
+  tf_status=0
+  wait "$tf_pid" 2>/dev/null || tf_status=$?
+  if [ "$tf_case" = add ] && [ -z "$tf_bad" ] && [ ! -e "$tf/stopped" ]; then
+    echo "❌ Temporary files test failed (ended while paused: 7z got no time to stop)"
+    FAILED=1
+  fi
+  tf_check "paused split run, $tf_case" "$tf_status" 143
+done
+# A split run works when its caller has closed stderr
+tf_status=0
+TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" --split-size=100K -o "$tf/o/a.tar.gz" \
+  </dev/null >/dev/null 2>&- || tf_status=$?
+[ -s "$tf/o/a.tar.gz" ] || tf_status="$tf_status, no archive"
+tf_check "split run without stderr" "$tf_status" 0
+# The background job of a split run does not read the run's stdin
+if command -v 7z >/dev/null 2>&1; then
+  tf_status=0
+  echo hello | STALL=stdin TMPDIR="$tf/left" PATH="$tf/stop:$tf/shim:$PATH" $SCRIPT "$tf/in" --7z \
+    --split-size=100K -o "$tf/o/a.7z" >/dev/null 2>&1 || tf_status=$?
+  if [ ! -e "$tf/stdin" ] || [ -s "$tf/stdin" ]; then
+    echo "❌ Temporary files test failed (split run: 7z read '$(cat "$tf/stdin" 2>/dev/null)' from stdin)"
+    FAILED=1
+  fi
+  tf_check "stdin of a split run" "$tf_status" 0
+else
+  echo "ℹ️  Skipped stdin of a split run test (needs 7z)"
+fi
+# On a terminal that stops background jobs which write to it (stty tostop), a split run still
+# ends: --debug makes the job write there all along
+if command -v perl >/dev/null 2>&1 && command -v script >/dev/null 2>&1; then
+  tf_run="stty tostop; PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/in" --debug --split-size=100K -o "$tf/o/a.tar.gz"); echo \$? > $(printf '%q' "$tf/tty-status")"
+  if script --version 2>/dev/null | grep -q util-linux; then
+    tf_pty=(script -qec "$tf_run" /dev/null)
+  else
+    tf_pty=(script -q /dev/null bash -c "$tf_run")
+  fi
+  TMPDIR="$tf/left" perl -e 'alarm 30; exec @ARGV' "${tf_pty[@]}" </dev/null >"$tf/tty.out" 2>&1 || true
+  tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
+  if ! grep -q 'create_split_archive\|split_success=true' "$tf/tty.out"; then
+    echo "❌ Temporary files test failed (split run with stty tostop: the job's trace is missing)"
+    FAILED=1
+  fi
+  rm -rf "$tf/left"/fancy-tar-debug.*
+  tf_check "split run with stty tostop" "${tf_status:-did not end}" 0
+else
+  echo "ℹ️  Skipped split run with stty tostop test (needs perl and script)"
+fi
 # A listing that goes on after SIGTERM ended the run does not look for the removed list
 rm -f "$tf/mark" "$tf/go"
 STALL=late-find TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \

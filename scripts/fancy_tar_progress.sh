@@ -430,20 +430,18 @@ tar_names() {
 }
 
 # As wait_untied, for the background create_split_archive, whose detached_pid the main shell
-# cannot see. The command, once in its own session, records its process group in
-# $split_untied_file before it starts, and cleanup_progress stops that group. Each side
-# writes its own file and hard-links it to that name, which fails if the name exists: the
-# name never holds a partial write, and a command that would start after cleanup finds it
-# taken and does not start.
+# cannot see. It runs in the foreground: Ctrl-C does not reach the job, which stop_split_job
+# ends. The command records its PID in $split_untied_file while it is still in the
+# job's process group, and only then starts its own session, where the PID is also its
+# process group. So once stop_split_job has emptied the job's group, a command that left it
+# is always recorded.
 split_untied() {
     if [ ${#no_terminal[@]} -eq 0 ]; then
         "$@"
         return
     fi
-    "${no_terminal[@]}" /bin/sh -c 'echo "$$" > "$1.$$" && ln "$1.$$" "$1" 2>/dev/null \
-        || { rm -f "$1.$$"; exit 130; }; rm -f "$1.$$"; shift; exec "$@"' \
-        sh "$split_untied_file" "$@" <&0 &
-    wait $!
+    /bin/sh -c 'echo "$$" > "$1" || exit 2; shift; exec "$@"' \
+        sh "$split_untied_file" "${no_terminal[@]}" "$@"
     local status=$?
     rm -f "$split_untied_file"
     return $status
@@ -3132,8 +3130,9 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# Set below; cleared here so that the exit trap never acts on a PID file from the environment
+# Set below; cleared here so that the exit trap never acts on values from the environment
 split_untied_file=""
+split_running=false
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
@@ -3484,20 +3483,78 @@ cleanup_progress() {
     if [ -n "$detached_pid" ]; then
         kill -TERM -"$detached_pid" 2>/dev/null
     fi
-    # Claim the name ("x"), or stop the group recorded at it (see split_untied)
-    if [ -n "$split_untied_file" ]; then
-        echo x > "$split_untied_file.claim"
-        if ! ln "$split_untied_file.claim" "$split_untied_file" 2>/dev/null; then
-            local untied
-            untied=$(cat "$split_untied_file" 2>/dev/null)
-            [ -n "$untied" ] && [ "$untied" != x ] && kill -TERM -"$untied" 2>/dev/null
+}
+# Whether every process of group $1 is dead, though not reaped yet (where the first process of
+# a container reaps none, they stay). False when ps cannot tell.
+only_zombies() {
+    ps -A -o pgid= -o stat= 2>/dev/null \
+        | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { live = 1 } END { exit live || NR == 0 }'
+}
+# Stop process group $1 and wait until it is gone: SIGTERM, then SIGKILL when some of it is
+# there 2 to 3 seconds later. Stop waiting as long after that: what is left then is dead but
+# not reaped, or stuck in the kernel and dies before it runs again.
+stop_group() {
+    local signal again=0 start i
+    for signal in TERM KILL; do
+        kill -s "$signal" -- -"$1" 2>/dev/null || return 0
+        # (a group that Ctrl-Z paused acts on SIGTERM only once it is continued)
+        [ "$signal" = TERM ] && kill -s CONT -- -"$1" 2>/dev/null
+        # (SIGKILL again and again, for a process that had just started)
+        [ "$signal" = KILL ] && again=KILL
+        start=$SECONDS
+        for ((i = 1; SECONDS - start < 3; i++)); do
+            sleep 0.1
+            kill -s "$again" -- -"$1" 2>/dev/null || return 0
+            if [ $((i % 5)) -eq 0 ] && only_zombies "$1"; then
+                # (in case ps missed such a process)
+                kill -s KILL -- -"$1" 2>/dev/null
+                return 0
+            fi
+        done
+    done
+}
+# Stop the background create_split_archive and every command it started, which write to
+# run_dir and the staging directory, before those are removed. Its process group goes first:
+# after that nothing can start, and split_untied_file names the 7z that left the group, if any.
+stop_split_job() {
+    # $! until archive_pid is set, for a signal right after the launch
+    local job=${archive_pid:-$!} untied
+    set +m
+    [ "$split_running" = true ] || return 0
+    # (the progress display's PID when the job did not start)
+    if [ "$job" != "$progress_pid" ]; then
+        stop_group "$job"
+        untied=$(cat "$split_untied_file" 2>/dev/null)
+        if [ -n "$untied" ]; then
+            stop_group "$untied"
         fi
-        rm -f "$split_untied_file.claim"
     fi
+    # (only now: a signal meanwhile makes the exit trap call this again)
+    split_running=false
+}
+# Ctrl-Z does not reach the split job's process group, nor the 7z that left it: pause and
+# continue them with the run. (Not in the trap itself, where bash 3.2 holds back the signal
+# that stops this shell.)
+pause_split() {
+    local untied=""
+    kill -s STOP -- -"$archive_pid" 2>/dev/null
+    # (read, not cat: a second Ctrl-Z would stop cat, and this shell would wait for it)
+    { read -r untied < "$split_untied_file"; } 2>/dev/null
+    [ -z "$untied" ] || kill -s STOP -- -"$untied" 2>/dev/null
+    trap - TSTP
+    kill -s TSTP "$$"
+    # Continued
+    split_paused=false
+    trap 'split_paused=true' TSTP
+    [ -z "$untied" ] || kill -s CONT -- -"$untied" 2>/dev/null
+    kill -s CONT -- -"$archive_pid" 2>/dev/null
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
 cleanup_on_exit() {
+    # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
+    trap '' INT TERM HUP TSTP
+    stop_split_job
     cleanup_progress
     rm -rf "$run_dir"
     if [ "$publishing" = true ]; then
@@ -3582,11 +3639,63 @@ if [ -n "$split_size" ]; then
     esac
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
-    { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" >&8 8>&- & archive_pid=$!; } \
-        8> "$split_output_file" || log_failed "$split_output_file"
+    # Under stty tostop, writing to the terminal from the background of it (see below) stops
+    # the job for good: its errors then go to a file, shown when it ends
+    split_errors_file=""
+    if [ -t 2 ]; then
+        case "$(stty -a <&2 2>/dev/null)" in
+            *[!-]tostop*)
+                split_errors_file="$run_dir/split.err"
+                : > "$split_errors_file" || log_failed "$split_errors_file"
+                ;;
+        esac
+    fi
+    # Job control (set -m) gives the job its own process group, for stop_split_job, in the
+    # background of the terminal. Its stdin is /dev/null, which set -m does not see to. Its
+    # stderr is /dev/null until the job has opened the right one, as bash 3.2 at times reports
+    # a harmless "child setpgid" error. TMPDIR is for macOS's tar, which leaves a temporary
+    # file there when it is stopped. (SIGKILL to this shell leaves the job running.)
+    #
+    # The caller may have closed stderr, which 7>&2 below needs
+    : 7>&2 || exec 2>/dev/null
+    archive_pid=""
+    split_paused=false
+    trap 'split_paused=true' TSTP
+    split_running=true
+    set -m
+    {
+        {
+            if [ -n "$split_errors_file" ]; then
+                exec 2> "$split_errors_file"
+            else
+                exec 2>&7
+            fi
+            exec 7>&-
+            export TMPDIR="$run_dir"
+            create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}"
+        } </dev/null >&8 8>&- &
+        archive_pid=$!
+    } 8> "$split_output_file" 7>&2 2>/dev/null || log_failed "$split_output_file"
+    set +m
+    # Look at the job every 0.1 s rather than wait for it: bash can miss a signal that comes
+    # as wait starts, and would then act on it only once the job ends. sleep has a process
+    # group of its own, as one stopped by Ctrl-Z would hold up this shell. (Not traced.)
+    { set +x; } 2>/dev/null
+    while kill -0 "$archive_pid" 2>/dev/null; do
+        [ "$split_paused" = true ] && pause_split
+        set -m
+        { sleep 0.1 & } 2>/dev/null
+        set +m
+        wait $!
+    done
+    [ -n "$DEBUG" ] && set -x
     wait $archive_pid
     archive_status=$?
+    trap - TSTP
+    # Also stop what the job left running, as when its shell alone was killed
+    stop_split_job
     archive_pid=""
+    [ -z "$split_errors_file" ] || cat "$split_errors_file" >&2
     cat "$split_output_file"
 elif [ "$use_7z" = true ]; then
     if [ "$encrypt_method" = "7z" ] && ! have_password; then
