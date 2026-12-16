@@ -716,7 +716,7 @@ create_split_archive() {
     if [[ "$output" == *.7z ]] && [ "$verify" = true ]; then
         first_part="${output}.001"
         if [ -f "$first_part" ]; then
-            echo "🔍 Verifying 7z split archive using: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
+            echo "🔍 Verifying 7z split archive using: ${seven_zip_env:+$seven_zip_env }$(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
             if have_password; then
                 split_untied $seven_zip_env 7z t -spd "$first_part" < <(feed_password)
             else
@@ -2714,47 +2714,56 @@ fi
 # a name or password is not UTF-8, which 7z then refuses; that, or no UTF-8 locale, gets a
 # warning instead, and 7z runs as before.
 seven_zip_env=""
-if { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
-        || { [ "$use_zip" = true ] && [ -z "$split_size" ] && { have_password || needs_password_prompt; }; }; } \
-    && command -v 7z >/dev/null 2>&1; then
+choose_seven_zip_locale() {
+    seven_zip_env=""
+    { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
+        || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } || return 0
+    command -v 7z >/dev/null 2>&1 || return 0
     case "$(locale charmap 2>/dev/null)" in
-        ANSI_X3.4-1968|US-ASCII|ASCII)
-            if 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
-                seven_zip_high=$(printf '[\200-\377]')
-                # The names 7z will store, those inside a directory too (unless --no-recurse),
-                # each as ./name or /name, which find cannot read as an option. xargs splits a
-                # long list (ARG_MAX).
-                seven_zip_walk=( )
-                for file in "${FILTERED_FILES[@]}"; do
-                    case "$file" in
-                        /*) seven_zip_walk+=("$file") ;;
-                        *) seven_zip_walk+=("./$file") ;;
-                    esac
-                done
-                seven_zip_depth=""
-                [ "$no_recurse" = true ] && seven_zip_depth="-maxdepth 1"
-                seven_zip_stored=$(printf '%s\0' "${seven_zip_walk[@]}" \
-                    | LC_ALL=C xargs -0 sh -c 'find "$@" '"$seven_zip_depth"' -print 2>/dev/null' find)
-                seven_zip_stored+=$'\n'$(feed_password)
-                if printf '%s' "$seven_zip_stored" | LC_ALL=C grep -q "$seven_zip_high"; then
-                    if command -v iconv >/dev/null 2>&1 \
-                        && printf '%s' "$seven_zip_stored" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
-                        for seven_zip_locale in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 \
-                            $(locale -a 2>/dev/null | grep -iE '\.utf-?8$'); do
-                            if env LC_ALL="$seven_zip_locale" 7z </dev/null 2>/dev/null | grep -q 'Utf16=on'; then
-                                seven_zip_env="env LC_ALL=$seven_zip_locale"
-                                break
-                            fi
-                        done
-                    fi
-                    if [ -z "$seven_zip_env" ]; then
-                        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given, and reads such a password its own way. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
-                    fi
-                fi
-                unset seven_zip_high seven_zip_walk seven_zip_depth seven_zip_stored seven_zip_locale
-            fi
-            ;;
+        ANSI_X3.4-1968|US-ASCII|ASCII) ;;
+        *) return 0 ;;
     esac
+    7z </dev/null 2>/dev/null | grep -q 'Utf16=off' || return 0
+    # (not "password": feed_password would read this function's empty copy)
+    local high names secret file locale depth="" walk=( )
+    high=$(printf '[\200-\377]')
+    # The names 7z will store, those inside a directory too (unless --no-recurse), each as
+    # ./name or /name, which find cannot read as an option. xargs splits a long list (ARG_MAX).
+    for file in "${FILTERED_FILES[@]}"; do
+        case "$file" in
+            /*) walk+=("$file") ;;
+            *) walk+=("./$file") ;;
+        esac
+    done
+    [ "$no_recurse" = true ] && depth="-maxdepth 1"
+    names=$(printf '%s\0' "${walk[@]}" | LC_ALL=C xargs -0 sh -c 'find "$@" '"$depth"' -print 2>/dev/null' find)
+    secret=$(feed_password)
+    # (grep reads all of it: grep -q would stop at the first match, and under pipefail the
+    # printf it cut off would fail the test)
+    printf '%s' "$names" | LC_ALL=C grep "$high" >/dev/null || names=""
+    printf '%s' "$secret" | LC_ALL=C grep "$high" >/dev/null || secret=""
+    [ -n "$names$secret" ] || return 0
+    if command -v iconv >/dev/null 2>&1 \
+        && printf '%s\n%s' "$names" "$secret" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+        for locale in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 \
+            $(locale -a 2>/dev/null | grep -iE '\.utf-?8(@|$)' | head -n 5); do
+            if env LC_ALL="$locale" 7z </dev/null 2>/dev/null | grep -q 'Utf16=on'; then
+                seven_zip_env="env LC_ALL=$locale"
+                return 0
+            fi
+        done
+    fi
+    if [ -n "$names" ]; then
+        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
+    fi
+    if [ -n "$secret" ]; then
+        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) reads a password that is not ASCII its own way, so other 7-Zip versions may not open the archive with it. Running fancy-tar under a UTF-8 locale, with a UTF-8 password, avoids it."
+    fi
+}
+# A password still to be typed is asked for just before the archive is made, and the locale
+# is chosen then
+if have_password || ! needs_password_prompt; then
+    choose_seven_zip_locale
 fi
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
@@ -3429,6 +3438,7 @@ if [ -n "$split_size" ]; then
     # the password is asked for first
     if ! have_password && needs_password_prompt; then
         prompt_password
+        choose_seven_zip_locale
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
@@ -3456,6 +3466,7 @@ if [ -n "$split_size" ]; then
 elif [ "$use_7z" = true ]; then
     if [ "$encrypt_method" = "7z" ] && ! have_password; then
         prompt_password
+        choose_seven_zip_locale
     fi
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"
