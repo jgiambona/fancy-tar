@@ -291,7 +291,7 @@ split_open_command() {
 # written but may hold some files incomplete or not at all; otherwise 1, naming the
 # command that failed. $1 names the commands, separated by spaces. Any other tar's
 # non-zero exit, and any other command that failed, is a failure. When several failed, the
-# last one is named: those before it fail when it stops reading (SIGPIPE).
+# last one is named: those before it may have failed only as it stopped reading (SIGPIPE).
 pipeline_status() {
     local names=($1) tar_status=$2 i=1 s failed=""
     shift 2

@@ -1034,6 +1034,7 @@ archive_content() {
 while IFS='|' read -r case_name case_env mode ext opt expect blame; do
   [ -z "$case_name" ] && continue
   [ "$case_name" = gzip-fail-plain ] && [ "$gnu_tar" = false ] && continue
+  [[ "$opt" == *openssl* ]] && ! command -v openssl >/dev/null 2>&1 && continue
   case_path="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH"
   [ "$mode" = plain ] && case_path="$plain_path"
   out="$TMP/pipe-$case_name.$ext"

@@ -31,7 +31,7 @@
 - **A failed `mv` or `rm`** while gpg or openssl encryption is finished, or a 7z with a password is checked, stops the run with exit 2 and nothing written. The error was printed, but the run went on and exited 0. ([#122](https://github.com/jgiambona/fancy-tar/issues/122))
 - **A run that ends without an archive**, such as a split run whose `split` wrote nothing, exits 2 instead of 0. ([#122](https://github.com/jgiambona/fancy-tar/issues/122))
 - **Split tar runs without compression or without encryption** stop with exit 2 and nothing written when the `cat` that passes the archive on fails. The run reported success, and the archive could be cut short. ([#124](https://github.com/jgiambona/fancy-tar/issues/124))
-- **A failed split tar run** names the command that failed first, such as `split`, and not the compressor that stopped because of it. ([#124](https://github.com/jgiambona/fancy-tar/issues/124))
+- **A failed split tar run** names the last command in the pipeline that failed. When `split` failed, it could name the compressor, which had only stopped because of that. ([#124](https://github.com/jgiambona/fancy-tar/issues/124))
 
 ## [1.9.0] - 2026-12-14
 
