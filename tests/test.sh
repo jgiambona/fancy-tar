@@ -2120,6 +2120,79 @@ SH
 fi
 rm -rf "$TMP/se" "$TMP/se-bin" "$TMP/se-rand.bin"
 
+# A file command that fails once the archive is made stops the run (#122): it exits 2 and
+# writes nothing, and with --force the old files stay. $FAIL names the command the shims make
+# fail in the staging directory, with status $FAIL_STATUS (0: it does nothing, yet reports
+# success). rm still removes directories, except the manifest's and with FAIL=rm-all.
+fs_dir="$PWD/$TMP/failed-step"
+mkdir -p "$fs_dir/bin" "$fs_dir/o"
+for tool in mv rm; do
+  cat > "$fs_dir/bin/$tool" <<EOF
+#!/bin/bash
+case "$tool:\$FAIL:\$1 \$*" in
+  rm:rm-all:*/.fancy-tar.*|rm:rm-manifest:-rf*/.manifest.*) exit 1 ;;
+  *:-rf*) ;;
+  mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
+esac
+exec $(printf '%q' "$(type -P "$tool")") "\$@"
+EOF
+done
+chmod +x "$fs_dir/bin"/*
+# Run the cases on stdin: tool needed|command made to fail|its status|output name|options
+failed_step_cases() {
+  local tool fail fail_status name opts force status out left
+  while IFS='|' read -r tool fail fail_status name opts; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "ℹ️  Skipped failed $fail test for $opts (not installed: $tool)"
+      continue
+    fi
+    for force in "" --force; do
+      rm -rf "$fs_dir/o" && mkdir -p "$fs_dir/o"
+      if [ -n "$force" ]; then
+        echo old > "$fs_dir/o/$name"
+        echo old > "$fs_dir/o/$name.sha256"
+      fi
+      status=0
+      out=$(FAIL="$fail" FAIL_STATUS="$fail_status" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" $opts $force --hash \
+        -o "$fs_dir/o/$name" 2>&1 </dev/null) || status=$?
+      left=$(cd "$fs_dir/o" && ls -A | tr '\n' ' ')
+      if [ "$status" -ne 2 ] || [ "$left" != "${force:+$name $name.sha256 }" ] \
+        || { [ -n "$force" ] && [ "$(cat "$fs_dir/o/$name" "$fs_dir/o/$name.sha256")" != "$(printf 'old\nold')" ]; }; then
+        echo "❌ Failed $fail (status $fail_status) does not stop the run ($name $opts $force: status $status, left: $left)"
+        echo "$out" | tail -3
+        FAILED=1
+      fi
+    done
+  done
+}
+failed_step_cases <<EOF
+openssl|mv|1|a.tar.gz|--encrypt=openssl --password=pw
+openssl|rm|1|a.tar.gz|--encrypt=openssl --password=pw
+openssl|mv|0|a.tar.gz|--encrypt=openssl --password=pw
+gpg|rm|1|a.tar.gz|--encrypt=gpg --password=pw
+gpg|rm|0|a.tar.gz|--encrypt=gpg --password=pw
+gpg|rm|1|a.tar.gz.gpg|--encrypt=gpg --password=pw
+gpg|mv|1|a.tar.gz.gpg|--encrypt=gpg --password=pw
+7z|rm|1|a.7z|--7z --password=pw
+7z|rm|1|a.7z|--7z --password=pw --split-size=1M
+openssl|mv|1|a.tar.gz|--encrypt=openssl --password=pw --split-size=1M
+tar|rm-manifest|1|a.tar.gz|--manifest text
+EOF
+# When nothing can be removed, the run says so and leaves the file it could not remove empty
+if command -v openssl >/dev/null 2>&1; then
+  rm -rf "$fs_dir/o" && mkdir -p "$fs_dir/o"
+  fs=0
+  fo=$(FAIL=rm-all PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password=pw \
+    -o "$fs_dir/o/a.tar.gz" 2>&1 </dev/null) || fs=$?
+  if [ "$fs" -ne 2 ] || ! echo "$fo" | grep -q "Could not remove the staging directory" \
+    || [ -n "$(ls "$fs_dir/o")" ] || [ ! -e "$(echo "$fs_dir/o"/.fancy-tar.*/a.tar.gz)" ] \
+    || [ -s "$(echo "$fs_dir/o"/.fancy-tar.*/a.tar.gz)" ]; then
+    echo "❌ Failed removal of everything does not stop the run (status $fs)"
+    echo "$fo" | tail -3
+    FAILED=1
+  fi
+fi
+
 # --recipient (also unsplit, with names that hold spaces, quotes and $( )), and a split tar
 # for --recipient: every part is encrypted to the key, and the joined parts
 # decrypt with it. A key that is not trusted is refused before anything is written (gpg in
@@ -2190,6 +2263,13 @@ else
       echo "$rc_out" | tail -3
       FAILED=1
     fi
+    # A failed file command stops the run, as above
+    GNUPGHOME="$gnupg_own" failed_step_cases <<EOF
+gpg|rm|1|a.tar.gz|--encrypt=gpg --recipient $own_id
+gpg|rm|0|a.tar.gz|--encrypt=gpg --recipient $own_id
+gpg|rm|1|a.tar.gz.gpg|--encrypt=gpg --recipient $own_id
+gpg|mv|1|a.tar.gz.gpg|--encrypt=gpg --recipient $own_id
+EOF
   fi
   for home in "$gnupg_own" "$gnupg_other"; do
     GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
@@ -2197,6 +2277,7 @@ else
   done
   rm -rf "$TMP/se" "$TMP/se-in.txt" "$TMP/se-rand.bin" "$TMP/se-other.pub"
 fi
+rm -rf "$fs_dir"
 
 # Encryption with no password given and no terminal to ask on is refused before anything is
 # written (it once used the fixed password "test")

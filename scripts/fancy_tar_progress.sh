@@ -1531,7 +1531,7 @@ write_manifest() {
     fi
     local copied=true
     { [ "$wrote" = true ] && cat "$built" > "$manifest_file"; } || copied=false
-    rm -rf "$tempdir"
+    rm -rf "$tempdir" || copied=false
     if [ "$copied" = true ] && [ "$unreadable" -gt 0 ]; then
         echo "⚠️  $unreadable file(s) have no SHA256 in the manifest: they could not be read back from the archive."
     fi
@@ -3086,7 +3086,7 @@ refuse_if_empty_password() {
         wait_job
         status=$?
         errors=$(cat "$error_file")
-        rm -f "$error_file"
+        remove_working_file "$error_file" || return 1
         if [ "$status" -ne 0 ]; then
             echo "Error: 7z could not list '$(shown "$1")' with the password, so it cannot be checked."
             printf '%s\n' "$errors" | grep -m 1 -i 'error' | sed 's/^ *//; s/^/       /'
@@ -3302,6 +3302,8 @@ fi
 stage=""
 keep_stage=false
 publishing=false
+# The archive that gpg or openssl is to encrypt, until it has been encrypted and removed
+to_encrypt=""
 # Where run_untied records the PID of a 7z that left its job's process group
 untied_file="$run_dir/pid"
 # Set below; cleared here so that the exit trap never acts on values from the environment
@@ -3321,6 +3323,9 @@ if [ "$output_is_stream" != true ]; then
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     output="$stage/$(basename -- "$output")"
+    if [ -z "$split_size" ] && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
+        to_encrypt="$output"
+    fi
 fi
 
 # The name staged file $1 gets once published, for messages and file contents
@@ -3339,6 +3344,38 @@ sha256_line() {
     local sum
     sum=$(sha256_hex < "$1") || return 1
     printf '%s  %s\n' "$sum" "$(shown "$1")"
+}
+
+# Remove file $1 from the staging directory. One that cannot be removed is emptied, and fails.
+remove_working_file() {
+    rm -f "$1" && [ ! -e "$1" ] && return 0
+    # (>|, as noclobber can be set from the environment)
+    [ -L "$1" ] || { : >| "$1"; } 2>/dev/null
+    echo "Error: Could not remove the working file '$1'."
+    return 1
+}
+
+# Check that the staging directory of a run that does not split holds the archive and nothing
+# but the files written beside it. (Compared as files: some file systems list a name with
+# its accents in another form than it was given.)
+only_expected_staged() {
+    local f name ok=true
+    if [ ! -s "$output" ]; then
+        echo "Error: The archive '$output' is missing or empty."
+        return 1
+    fi
+    shopt -s nullglob
+    for f in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+        [ "$f" -ef "$output" ] || [ "$f" -ef "$output.sha256" ] \
+            || { [ -n "$manifest_format" ] && [ "$f" -ef "$manifest_file" ]; } && continue
+        # (macOS keeps a file's extended attributes in ._NAME on exFAT and some network volumes)
+        name="${f##*/}"
+        [[ "$name" == ._* && -e "$stage/${name#._}" ]] && continue
+        echo "Error: Unexpected file '$f'."
+        ok=false
+    done
+    shopt -u nullglob
+    [ "$ok" = true ]
 }
 
 # True when $1 is one of the remaining arguments
@@ -3933,8 +3970,9 @@ cleanup_on_exit() {
             keep_stage=false
         fi
     fi
-    if [ -n "$stage" ] && [ "$keep_stage" != true ]; then
-        rm -rf "$stage"
+    if [ -n "$stage" ] && [ "$keep_stage" != true ] && ! rm -rf "$stage"; then
+        [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt" >/dev/null
+        echo "⚠️  Could not remove the staging directory '$stage'."
     fi
 }
 trap cleanup_on_exit EXIT
@@ -4120,6 +4158,17 @@ fail_before_publish() {
     exit 2
 }
 
+# Put encrypted file $1 in the place of the archive it was made from, under the name $2
+finish_encryption() {
+    [ -s "$1" ] || fail_before_publish "The encrypted archive is missing or empty"
+    remove_working_file "$to_encrypt" || fail_before_publish "Could not finish the encryption"
+    to_encrypt=""
+    if [ "$1" != "$2" ]; then
+        mv -f "$1" "$2" || fail_before_publish "Could not finish the encryption"
+    fi
+    output="$2"
+}
+
 # Test the staged archive with 7z, which gets the password on its stdin
 test_with_password() {
     local status=0
@@ -4239,8 +4288,10 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 # Create temporary name for the archive before encryption
                 temp_output="${output%.gpg}.tmp"
                 # Move the archive to temporary name
-                mv "$output" "$temp_output"
+                mv -f "$output" "$temp_output" \
+                    || fail_before_publish "Could not rename the archive to encrypt it"
                 original_output="$temp_output"
+                to_encrypt="$temp_output"
             else
                 # Add .gpg extension
                 gpg_output="${output}.gpg"
@@ -4267,10 +4318,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                     echo "Error: Failed to encrypt with GPG public key(s)"
                     exit 2
                 fi
-                # Remove original file
-                rm "$original_output"
-                # Update output variable to final name
-                output="$gpg_output"
+                finish_encryption "$gpg_output" "$gpg_output"
             else
                 # Symmetric encryption
                 if ! have_password; then
@@ -4289,10 +4337,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                     echo "Error: Failed to encrypt with GPG"
                     exit 2
                 fi
-                # Remove original file
-                rm "$original_output"
-                # Update output variable to final name
-                output="$gpg_output"
+                finish_encryption "$gpg_output" "$gpg_output"
             fi
         elif [ "$encrypt_method" = "openssl" ]; then
             if ! have_password; then
@@ -4305,7 +4350,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 echo "Error: Failed to encrypt with OpenSSL"
                 exit 2
             fi
-            mv "${output}.enc" "$output"
+            finish_encryption "${output}.enc" "$output"
         fi
         echo "✅ Encryption complete"
     fi
@@ -4336,6 +4381,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Move the archive and its files from the staging directory to their final names. The
     # staged files are kept until then, even if the run is interrupted meanwhile.
     if [ -n "$stage" ]; then
+        if [ -z "$split_size" ] && ! only_expected_staged; then
+            fail_before_publish "The working directory does not hold what it should"
+        fi
         keep_stage=true
         publishing=true
         if ! publish_staged; then
