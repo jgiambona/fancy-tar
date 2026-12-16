@@ -3372,6 +3372,50 @@ progress_file="$log_dir/progress.log"
 sevenz_log="$log_dir/7z.log"
 zip_log="$log_dir/zip.log"
 
+# Say why zip or 7z ($1) failed with status $2: the last 20 lines of its log $3, which is
+# removed at the end of the run. Its progress and banner lines are left out, as zip reports an
+# unreadable file among them, far from the end; a line not known to be one of those is kept.
+# 7z gives a file name on a line of its own after a warning, or in a list that ends in dashes,
+# so there every line is kept: a name may look like a progress line. Neither tool prints the
+# password, only 7z's prompt for it. Control characters, which a file name may hold, are shown
+# as ?: ASCII's, and the ones UTF-8 writes as \302 and \200 to \237 (bytes it uses in other
+# characters too, so they are kept elsewhere). With --debug the log is kept, so only name it.
+archiver_errors() {
+    if [ -n "$DEBUG" ]; then
+        echo "Error: $1 exited with status $2; its output is in $3"
+        return
+    fi
+    echo "Error: $1 exited with status $2."
+    LC_ALL=C tr '\000-\010\013-\037\177' '?' < "$3" | LC_ALL=C awk -v tool="$1" -v max=20 '
+        function keep() { line[++n % max] = $0 }
+        { gsub(/\302[\200-\237]/, "?") }
+        tool == "7z" && !in_list && !in_message {
+            sub(/^Enter password \(will not be echoed\) ?:/, "")
+            sub(/^Verify password \(will not be echoed\) ?:/, "")
+        }
+        /^[ \t]*$/ { in_message = 0; next }
+        tool == "zip" && /^  adding: / { next }
+        tool == "zip" { keep(); next }
+        /^-+$/ { in_list = 0; next }
+        in_list || in_message { keep(); next }
+        /^(Scan )?WARNINGS for files/ { in_list = 1 }
+        /^(WARNING|ERROR|System ERROR):/ { in_message = 1 }
+        /^7-Zip .* : Copyright / || /^p7zip Version / || /^ (32|64)-bit .*locale=/ { next }
+        /^Scanning the drive:$/ || /^[0-9]+ (file|folder)s?, .*bytes( \([0-9]+ [KMGT]iB\))?$/ { next }
+        /^Creating archive: / || /^Add new data to archive: / || /^Items to compress: [0-9]+$/ { next }
+        /^Files read from disk: [0-9]+$/ || /^Archive size: [0-9]+ bytes/ { next }
+        { keep() }
+        END {
+            skipped = n > max ? n - max : 0
+            if (skipped)
+                print "   (" skipped " earlier lines not shown; --debug keeps the whole log)"
+            for (i = skipped + 1; i <= n; i++)
+                print "   " line[i % max]
+            if (!n)
+                print "   (" tool " gave no reason)"
+        }'
+}
+
 # Start progress monitoring in background
 { show_enhanced_progress "$total_size" >&8 8>&- & progress_pid=$!; } 8> "$progress_file" \
     || log_failed "$progress_file"
@@ -3565,6 +3609,14 @@ fi
 if [ -n "$archive_pid" ]; then
     wait $archive_pid
     archive_status=$?
+    if [ "$archive_status" -ne 0 ]; then
+        # (tar's own errors are already on the screen)
+        if [ "$use_7z" = true ]; then
+            archiver_errors 7z "$archive_status" "$sevenz_log"
+        elif [ "$use_zip" = true ]; then
+            archiver_errors "$zip_tool" "$archive_status" "$zip_log"
+        fi
+    fi
 fi
 detached_pid=""
 # A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.

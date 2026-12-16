@@ -1031,6 +1031,8 @@ while IFS='|' read -r case_name case_env mode ext opt expect blame; do
     [ "$case_status" -eq 2 ] || ok=false
     echo "$case_out" | grep -q "Archive creation failed" || ok=false
     [ -z "$blame" ] || echo "$case_out" | grep -Eq "^Error: ($blame) exited with status" || ok=false
+    # (what zip and 7z get when they fail: no message of theirs for tar)
+    echo "$case_out" | grep -Eq "^Error: (zip|7z)? ?exited with status|gave no reason" && ok=false
     [ -z "$(ls -A "$TMP" | grep -F "pipe-$case_name")" ] || ok=false
   fi
   if [ "$ok" = false ]; then
@@ -3707,6 +3709,153 @@ for tf_tool in zip 7z; do
   tf_check "--debug --$tf_tool" "$tf_status" 0
 done
 rm -rf "$tf"
+fi
+
+if section archiver-errors; then
+# 14. A failed zip or 7z says why (#82). The stand-ins print what the tools do, so that this
+#     also runs as root and without them.
+ae="$PWD/$TMP/archiver-errors"
+mkdir -p "$ae/bin" "$ae/in"
+echo data > "$ae/in/a.txt"
+# $1: what case_out must hold, $2: what it must not, as basic regular expressions, one a line
+ae_check() {
+  local name="$1" want="$2" unwanted="$3" pat bad=""
+  [ "$case_status" -eq 2 ] || bad="status $case_status"
+  while IFS= read -r pat; do
+    [ -z "$pat" ] || echo "$case_out" | grep -q -e "$pat" || bad="$bad; missing: $pat"
+  done <<< "$want"
+  while IFS= read -r pat; do
+    [ -z "$pat" ] || ! echo "$case_out" | grep -q -e "$pat" || bad="$bad; unwanted: $pat"
+  done <<< "$unwanted"
+  if [ -n "$bad" ]; then
+    echo "❌ Archiver error test failed ($name: $bad)"
+    echo "$case_out" | tail -30
+    FAILED=1
+  fi
+}
+for tool in zip 7z; do
+  printf '#!/bin/bash\n[ $# -eq 0 ] || cat %q\nexit "$AE_EXIT"\n' "$ae/$tool.txt" > "$ae/bin/$tool"
+  chmod +x "$ae/bin/$tool"
+done
+# zip names the unreadable file among its progress lines, far from the end
+{
+  for ((i = 0; i < 30; i++)); do echo "  adding: before$i (stored 0%)"; done
+  printf '  adding: locked\nzip warning: Permission denied\n\tzip warning: could not open for reading: lo\033[31mck\302\233ed\302\251\n'
+  for ((i = 0; i < 30; i++)); do echo "  adding: after$i (stored 0%)"; done
+  printf '\nzip warning: Not all files were readable\n'
+} > "$ae/zip.txt"
+case_status=0
+case_out=$(env PATH="$ae/bin:$PATH" AE_EXIT=18 $SCRIPT "$ae/in" --zip -o "$ae/a.zip" 2>&1 </dev/null) || case_status=$?
+ae_check zip "Error: zip exited with status 18
+could not open for reading: lo?\[31mck?ed©
+Not all files were readable
+nothing was written to" "adding:
+not shown"
+# A UTF-8 name is given whole in the C locale too, though some of its bytes are \200 to \237
+printf '\tzip warning: could not open for reading: \303\211t\303\251 \346\227\245\342\202\254\302\2332J.txt\n' > "$ae/zip.txt"
+case_status=0
+case_out=$(env PATH="$ae/bin:$PATH" LC_ALL=C AE_EXIT=18 $SCRIPT "$ae/in" --zip -o "$ae/a.zip" 2>&1 </dev/null) || case_status=$?
+ae_check "zip, C locale" "could not open for reading: Été 日€?2J\.txt" ""
+# 7z's banner, scan and password prompts are left out, and an error after a prompt is kept
+{
+  printf '\np7zip Version 17.05 (locale=utf8,Utf16=on)\n7-Zip 26.06 (arm64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06\n'
+  printf ' 64-bit arm_v:8-A locale=C.UTF-8 Threads:10 OPEN_MAX:4096\n\nScanning the drive:\n'
+  printf '1 folder, 2 files, 4 bytes (1 KiB)\n\nCreating archive: WARNINGS for files/x.7z\n\n'
+  printf 'Add new data to archive: 1 folder, 2 files, 4 bytes (1 KiB)\n\nItems to compress: 3\n\n'
+  printf 'Enter password (will not be echoed):Verify password (will not be echoed) :System ERROR:\n'
+  printf 'errno=28 : No space left on device\n\nFiles read from disk: 2\nArchive size: 219 bytes (1 KiB)\n'
+} > "$ae/7z.txt"
+for opts in "--7z -o $TMP/archiver-errors/a.7z" "--7z --password Sekret77 -o $TMP/archiver-errors/a.7z" \
+  "--zip --password Sekret77 -o $TMP/archiver-errors/a.zip"; do
+  case_status=0
+  case_out=$(env PATH="$ae/bin:$PATH" AE_EXIT=2 $SCRIPT "$ae/in" $opts 2>&1 </dev/null) || case_status=$?
+  ae_check "7z, $opts" "Error: 7z exited with status 2
+^   System ERROR:
+No space left on device" "Copyright
+p7zip Version
+Items to compress
+Files read from disk
+Archive size
+locale=
+Scanning
+1 folder
+Creating archive:
+Add new data
+will not be echoed
+Sekret77"
+done
+# At most 20 lines, the last ones
+for ((i = 1; i <= 50; i++)); do printf 'error line %d.\n\n----------------\n' "$i"; done > "$ae/7z.txt"
+case_status=0
+case_out=$(env PATH="$ae/bin:$PATH" AE_EXIT=2 $SCRIPT "$ae/in" --7z -o "$ae/a.7z" 2>&1 </dev/null) || case_status=$?
+ae_check "20 lines" "(30 earlier lines not shown
+error line 31\.
+error line 50\." "error line 30\."
+# A file name that looks like a line left out is kept whole, also where 7z gives it alone
+for name in '  adding: x' 'Creating archive: x' 'Enter password (will not be echoed):x'; do
+  printf '\nScan WARNINGS for files and folders:\n\n%s : No such file\n----------------\nScan WARNINGS: 1\n\nWARNING: Permission denied\n%s\n\nFiles read from disk: 1\n\nWARNINGS for files:\n\n%s : Permission denied\n----------------\nWARNING: Cannot open 1 file\n\nItems to compress: 1\n\nERROR: e\n%s\n\nSystem ERROR:\n%s\n' \
+    "$name" "$name" "$name" "$name" "$name" > "$ae/7z.txt"
+  printf '  adding: a\n\tzip warning: could not open for reading: %s\n' "$name" > "$ae/zip.txt"
+  for tool in 7z zip; do
+    want="^   $name : No such file\$
+^   $name\$
+^   $name : Permission denied\$"
+    [ "$tool" = zip ] && want="could not open for reading: $name\$"
+    case_status=0
+    case_out=$(env PATH="$ae/bin:$PATH" AE_EXIT=2 $SCRIPT "$ae/in" --$tool -o "$ae/a.$tool" 2>&1 </dev/null) || case_status=$?
+    ae_check "$tool, file named $name" "$want" "Files read from disk
+Items to compress
+^   ---"
+    if [ "$tool" = 7z ] && [ "$(echo "$case_out" | grep -c "^   $name\$")" -ne 3 ]; then
+      echo "❌ Archiver error test failed (7z, file named $name: not given after each heading)"
+      echo "$case_out" | tail -30
+      FAILED=1
+    fi
+  done
+done
+# Killed before it wrote anything
+: > "$ae/7z.txt"
+case_status=0
+case_out=$(env PATH="$ae/bin:$PATH" AE_EXIT=137 $SCRIPT "$ae/in" --7z -o "$ae/a.7z" 2>&1 </dev/null) || case_status=$?
+ae_check "no reason" "Error: 7z exited with status 137
+(7z gave no reason)"
+echo "error line 1." > "$ae/7z.txt"
+# With --debug the log is kept, so its name is given
+case_status=0
+case_out=$(env PATH="$ae/bin:$PATH" TMPDIR="$ae" AE_EXIT=2 $SCRIPT "$ae/in" --7z --debug -o "$ae/a.7z" 2>&1 </dev/null) || case_status=$?
+ae_check "debug" "^Error: 7z exited with status 2; its output is in .*/fancy-tar-debug\..*/7z\.log"
+kept=$(echo "$case_out" | sed -n 's/^Error: 7z exited.* is in //p')
+if ! grep -q "error line 1\." "$kept" 2>/dev/null; then
+  echo "❌ Archiver error test failed (the log --debug names is missing)"
+  FAILED=1
+fi
+# The tools themselves, on an unreadable file (root reads it anyway). Not a zip with a
+# password: p7zip never returns from one.
+if [ "$(id -u)" -ne 0 ]; then
+  echo locked > "$ae/in/locked.txt"
+  chmod 000 "$ae/in/locked.txt"
+  for opts in "--zip -o $TMP/archiver-errors/a.zip" "--7z -o $TMP/archiver-errors/a.7z" \
+    "--7z --password Sekret77 -o $TMP/archiver-errors/a.7z"; do
+    tool=${opts%% *}
+    tool=${tool#--}
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "ℹ️  Skipped unreadable input test for $tool (not installed)"
+      continue
+    fi
+    case_status=0
+    case_out=$($SCRIPT "$ae/in" $opts 2>&1 </dev/null) || case_status=$?
+    ae_check "unreadable, $opts" "Error: $tool exited with status
+Permission denied
+locked\.txt" "adding:
+Copyright
+Scanning
+will not be echoed
+Sekret77"
+  done
+  chmod 600 "$ae/in/locked.txt"
+else
+  echo "ℹ️  Skipped unreadable input test for zip and 7z (root reads every file)"
+fi
 fi
 
 if section verbose; then
