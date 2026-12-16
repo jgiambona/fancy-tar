@@ -2714,7 +2714,14 @@ fi
 # a name or password is not UTF-8, which 7z then refuses; that, or no UTF-8 locale, gets a
 # warning instead, and 7z runs as before.
 seven_zip_env=""
+# It reads the password: shell tracing (--debug) is off while it runs, as in prompt_password.
 choose_seven_zip_locale() {
+    { local trace_was_on=false; [[ $- == *x* ]] && trace_was_on=true; set +x; } 2>/dev/null
+    choose_seven_zip_locale_untraced
+    { [ "$trace_was_on" = true ] && set -x; } 2>/dev/null
+    return 0
+}
+choose_seven_zip_locale_untraced() {
     seven_zip_env=""
     { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
         || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } || return 0
@@ -2738,15 +2745,15 @@ choose_seven_zip_locale() {
     [ "$no_recurse" = true ] && depth="-maxdepth 1"
     names=$(printf '%s\0' "${walk[@]}" | LC_ALL=C xargs -0 sh -c 'find "$@" '"$depth"' -print 2>/dev/null' find)
     secret=$(feed_password)
-    # (grep reads all of it: grep -q would stop at the first match, and under pipefail the
-    # printf it cut off would fail the test)
+    # (grep reads all of it: grep -q would stop at the first match, and were pipefail
+    # inherited through SHELLOPTS, the printf it cut off would fail the test)
     printf '%s' "$names" | LC_ALL=C grep "$high" >/dev/null || names=""
     printf '%s' "$secret" | LC_ALL=C grep "$high" >/dev/null || secret=""
     [ -n "$names$secret" ] || return 0
     if command -v iconv >/dev/null 2>&1 \
         && printf '%s\n%s' "$names" "$secret" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
         for locale in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 \
-            $(locale -a 2>/dev/null | grep -iE '\.utf-?8(@|$)' | head -n 5); do
+            $(locale -a 2>/dev/null | grep -iE '\.utf-?8(@|$)'); do
             if env LC_ALL="$locale" 7z </dev/null 2>/dev/null | grep -q 'Utf16=on'; then
                 seven_zip_env="env LC_ALL=$locale"
                 return 0

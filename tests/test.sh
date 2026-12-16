@@ -490,6 +490,32 @@ EOF
       FAILED=1
     fi
   done
+  # A password typed at the prompt is read after the run starts: the locale is chosen then,
+  # and --debug's trace must not show the password it reads. script gives the run a terminal
+  # and repeats the answer until the run ends.
+  if command -v script >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
+    rm -f "$u16/log" "$u16"/o.* "$u16/typed.out" "$u16/typed.status"
+    u16_secret="u16-$$-caf$(printf '\303\251')"
+    run="cd $(printf %q "$u16/ascii") && env LC_ALL=C U16_NEVER=0 PATH=$(printf %q "$u16/bin:$PATH") $(printf '%q ' "$script_path" plain.txt --7z --encrypt --debug -o "$u16/o.7z") > $(printf %q "$u16/typed.out") 2>&1; echo \$? > $(printf %q "$u16/typed.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    U16_SECRET="$u16_secret" perl -e '$| = 1; $SIG{PIPE} = sub { exit }; for (1..120) { select(undef, undef, undef, 0.5); print "$ENV{U16_SECRET}\n" }' \
+      | perl -e 'alarm 60; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    u16_bad=""
+    [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
+    grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null || u16_bad+=" (no 7z a)"
+    u16_bad+=$(awk -F'|' '$3 != "" && $2 !~ /(UTF-8|utf8)$/' "$u16/log" 2>/dev/null)
+    LC_ALL=C grep -aqF "u16-$$-caf" "$u16/typed.out" 2>/dev/null && u16_bad+=" (password in the output)"
+    if [ -n "$u16_bad" ]; then
+      echo "❌ p7zip Utf16=off test failed (typed password: $(printf %q "$u16_bad"))"
+      FAILED=1
+    fi
+  else
+    echo "ℹ️  Skipped p7zip Utf16=off typed password test (needs perl and script)"
+  fi
   rm -rf "$u16"
 else
   echo "ℹ️  Skipped p7zip Utf16=off test (7z not installed)"
