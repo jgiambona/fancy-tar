@@ -2330,24 +2330,26 @@ filter_files() {
             
             if [ -d "$resolved_source" ]; then
                 find_args=("$resolved_source")
+                # macOS's find can say nothing, and exit 0, when it can read a directory but not
+                # search it (mode 444), and passes over what is in it. This fails when there is
+                # anything. (One that cannot be read shows nothing here: find reports it itself.
+                # With color forced on, macOS's ls prints no names in one that cannot be
+                # searched.)
+                check_dirs='
+                    unset CLICOLOR CLICOLOR_FORCE
+                    status=0
+                    for dir; do
+                        [ -x "$dir" ] || [ -z "$(ls -Aq "$dir" 2>/dev/null)" ] && continue
+                        printf "%s: Permission denied\n" "$dir" >&2
+                        status=1
+                    done
+                    exit $status'
                 if [ "$no_recurse" = true ]; then
                     # Only files in current directory
+                    sh -c "$check_dirs" sh "$resolved_source" || exit 4
                     find_args+=(-maxdepth 1 -type f -print0)
                 else
-                    # macOS's find says nothing, and exits 0, when it can read a subdirectory
-                    # but not search it (mode 444), and passes over what is in it. This makes
-                    # it fail when there is anything. (One that cannot be read shows nothing
-                    # here: find reports it itself. With color forced on, macOS's ls prints
-                    # no names in one that cannot be searched.)
-                    find_args+=(-type f -print0 -o -type d -exec sh -c '
-                        unset CLICOLOR CLICOLOR_FORCE
-                        status=0
-                        for dir; do
-                            [ -x "$dir" ] || [ -z "$(ls -Aq "$dir" 2>/dev/null)" ] && continue
-                            printf "%s: Permission denied\n" "$dir" >&2
-                            status=1
-                        done
-                        exit $status' sh {} +)
+                    find_args+=(-type f -print0 -o -type d -exec sh -c "$check_dirs" sh {} +)
                 fi
                 find "${find_args[@]}" | while IFS= read -r -d '' file; do
                     # Not this list itself, when the temporary directory is in the source
