@@ -541,7 +541,8 @@ create_split_archive() {
     local output="$1"
     local split_size="$2"
     shift 2
-    local input_files=("$@")
+    local input_files
+    input_files=("$@")
     echo "📦 Creating split archive..."
     echo "   • Split size: $split_size"
 
@@ -1055,7 +1056,7 @@ write_manifest() {
         fi
         if [ "$listed" = true ]; then
             local size packed modified attr folder
-            while IFS=$'\037' read -r size packed modified attr folder name; do
+            while { IFS=$'\037' LC_ALL=C read -r size packed modified attr folder name; } 2>/dev/null; do
                 m_path+=("$name")
                 m_usize+=("${size:-0}")
                 m_csize+=("${packed:-N/A}")
@@ -1088,12 +1089,12 @@ write_manifest() {
         # the rest of each entry on a line of its own, in the same order, between two header
         # lines and a totals line. Each line must end with its name.
         if listing=$($seven_zip_env unzip -Z1 "$read" 2>/dev/null) && long=$($seven_zip_env unzip -Zl -T "$read" 2>/dev/null); then
-            while IFS= read -r name; do
+            while { IFS= LC_ALL=C read -r name; } 2>/dev/null; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
             n=${#m_path[@]}
             i=0
-            while IFS= read -r line; do
+            while { IFS= LC_ALL=C read -r line; } 2>/dev/null; do
                 [ "$i" -lt "$n" ] || break
                 [[ "$line" == *" ${m_path[$i]}" ]] || { listed=false; break; }
                 # mode version os size type compressed method yyyymmdd.hhmmss name (split
@@ -1134,7 +1135,7 @@ write_manifest() {
                     named=$($seven_zip_env 7z l -slt -spd "$read" </dev/null 2>/dev/null) || named=""
                 fi
                 m_path=( )
-                while IFS= read -r line; do
+                while { IFS= LC_ALL=C read -r line; } 2>/dev/null; do
                     m_path+=("${line#?}")
                     if [ "${line:0:1}" = "?" ]; then
                         m_note+=("$line_note")
@@ -1194,13 +1195,13 @@ write_manifest() {
         local ctype="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
         if listing=$(tar_read -t "${quoting[@]}" 2>/dev/null) \
             && long=$(LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read -tv "${quoting[@]}" 2>/dev/null); then
-            while IFS= read -r name; do
+            while { IFS= LC_ALL=C read -r name; } 2>/dev/null; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
             n=${#m_path[@]}
             i=0
             local target j
-            while IFS= read -r line; do
+            while { IFS= LC_ALL=C read -r line; } 2>/dev/null; do
                 [ "$i" -lt "$n" ] || break
                 [[ "$line" == *" ${m_path[$i]}"* ]] || { listed=false; break; }
                 set -f
@@ -2186,73 +2187,89 @@ list_failed() {
     return 1
 }
 
+# Say that name $1 is refused: the list in filter_files holds one name per line
+refuse_line_break() {
+    printf 'Error: A name with a line break in it cannot be archived: %q\n' "$1" >&2
+}
+
 # Function to filter files based on --exclude, --include, and --files-from patterns
+# Names are handled by byte (LC_ALL=C), here and in write_manifest, as bash gets some names
+# wrong that are not valid in a UTF-8 locale: read in bash 5.0 to 5.2 one that ends in an
+# incomplete character, and ${name#...} and ${name%...} in any version on Linux others. Only
+# the patterns are matched in the caller's locale. (bash warns at each read when it cannot set
+# the caller's LC_ALL again, hence 2>/dev/null.) And "local names; names=(...)" in two steps:
+# in one, bash 5.1 drops a \001 before a \177.
 filter_files() {
-    local input_files=("$@")
+    local input_files
+    input_files=("$@")
     local filtered_files=()
     
     # Create a temporary file to store all candidate files
     local all_files_list="$run_dir/all_files.txt"
     : > "$all_files_list" || list_failed || return 1
     
-    # Get current directory for path conversion
     # find gives physical paths (the sources are resolved with realpath), so they are made
     # relative to the physical working directory: from a directory reached through a
     # symlink, the logical one would match none of them and every path would stay absolute
-    local current_dir=$(pwd -P)
+    # (the x, taken off below, keeps a line break at the end of its name, which $(...) would
+    # drop)
+    local current_dir
+    current_dir=$(pwd -P && echo x)
     
-    # Collect all files from input sources
-    for source in "${input_files[@]}"; do
-        # (--files-from replaces them, below)
-        [ -n "$files_from" ] && break
-        # For path resolution, we need to handle both relative and absolute paths
-        # but preserve the original path structure for tar
-        local resolved_source=""
-        local original_source="$source"
-        
-        # Resolve a directory, to walk it. A file is archived by its name as given, so no
-        # process is started for it: one for each took most of the run with thousands (#73)
-        if [ -d "$source" ]; then
+    # Collect all files from input sources, unless --files-from replaces them (below). This
+    # shell opens the list, once: a listing still running when a signal ends the run must not
+    # open it by name, as run_dir is gone by then. It also goes from source to source, so that
+    # a signal to it alone ends the walk with the source being listed.
+    [ -n "$files_from" ] || for source in "${input_files[@]}"; do
+        if [[ "$source" == *$'\n'* ]]; then
+            refuse_line_break "$source"
+            return 1
+        fi
+        # A file is archived by its name as given, so no process is started for it: one for
+        # each took most of the run with thousands (#73)
+        if [ ! -d "$source" ]; then
+            printf '%s\n' "$source" >&8 || list_failed || return 1
+            continue
+        fi
+        (
+            LC_ALL=C
+            current_dir=${current_dir%$'\n'x}
+            # Resolve the directory, to walk it
             if command -v realpath >/dev/null 2>&1; then
-                resolved_source=$(realpath "$source")
+                resolved_source=$(realpath "$source" && echo x)
             else
                 # Fallback: resolve it as realpath would, physically (the prefix it is made
                 # relative to is pwd -P)
-                resolved_source=$(cd "$source" && pwd -P)
+                resolved_source=$(CDPATH='' cd -- "$source" && pwd -P && echo x)
             fi
-        fi
-        
-        if [ -d "$resolved_source" ]; then
-            # This shell opens the list, once: a listing still running when a signal ends the
-            # run must not open it by name, as run_dir is gone by then
-            if [ "$no_recurse" = true ]; then
+            resolved_source=${resolved_source%$'\n'x}
+            
+            if [ -d "$resolved_source" ]; then
+                find_args=("$resolved_source")
                 # Only files in current directory
-                find "$resolved_source" -maxdepth 1 -type f | while IFS= read -r file; do
-                    # Convert absolute path to relative path
-                    if [[ "$file" == "$current_dir"/* ]]; then
-                        printf '%s\n' "${file#"$current_dir"/}" || exit 1
-                    else
-                        printf '%s\n' "$file" || exit 1
-                    fi
-                done >&8 8>&-
-            else
-                # All files recursively
-                find "$resolved_source" -type f | while IFS= read -r file; do
+                [ "$no_recurse" = true ] && find_args+=(-maxdepth 1)
+                find "${find_args[@]}" -type f -print0 | while IFS= read -r -d '' file; do
                     # Not this list itself, when the temporary directory is in the source
                     [ "$file" -ef "$all_files_list" ] && continue
-                    # Convert absolute path to relative path
-                    if [[ "$file" == "$current_dir"/* ]]; then
-                        printf '%s\n' "${file#"$current_dir"/}" || exit 1
-                    else
-                        printf '%s\n' "$file" || exit 1
+                    # (the whole path, so also the working directory's own name)
+                    if [[ "$file" == *$'\n'* ]]; then
+                        refuse_line_break "$file"
+                        exit 3
                     fi
-                done >&8 8>&-
-            fi 8>> "$all_files_list" || list_failed || return 1
-        else
-            # Single file - use the original source path for tar
-            printf '%s\n' "$original_source" >> "$all_files_list" || list_failed || return 1
-        fi
-    done
+                    # Convert absolute path to relative path
+                    printf '%s\n' "${file#"$current_dir"/}" || exit 1
+                done
+            else
+                # It could not be resolved: tar gets it whole
+                printf '%s\n' "$source"
+            fi
+        ) >&8 8>&-
+        case $? in
+            0) ;;
+            3) return 1 ;; # a name was refused, and the message says so
+            *) list_failed || return 1 ;;
+        esac
+    done 8>> "$all_files_list" || list_failed || return 1
     
     # If --files-from is specified, use that instead of input files
     if [ -n "$files_from" ]; then
@@ -2260,18 +2277,21 @@ filter_files() {
             echo "Error: File list '$files_from' does not exist"
             return 1
         fi
+        if [ ! -r "$files_from" ]; then
+            echo "Error: File list '$files_from' cannot be read"
+            return 1
+        fi
         
         # Inputs given as well are not archived: say so rather than drop them unseen
         if [ ${#input_files[@]} -gt 0 ]; then
             echo "⚠️  --files-from gives the files to archive; the input arguments are ignored: ${input_files[*]}" >&2
         fi
-        # Create a new list from the files-from file
-        : > "$all_files_list" || list_failed || return 1
+        # Without the carriage returns of a list saved with CRLF line ends
+        local names_list="$run_dir/files_from.txt"
+        LC_ALL=C sed $'s/\r$//' < "$files_from" > "$names_list" || list_failed || return 1
         local files_from_ifs file_matched
         # The last line counts even without a newline after it
-        while IFS= read -r line || [ -n "$line" ]; do
-            # A list saved with CRLF line ends
-            line=${line%$'\r'}
+        while { IFS= LC_ALL=C read -r line; } 2>/dev/null || [ -n "$line" ]; do
             # Skip blank lines and comments
             [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
 
@@ -2291,7 +2311,8 @@ filter_files() {
                         echo "Error: --files-from matched a name with a newline in it, which cannot be archived: $line"
                         return 1
                     fi
-                    if [ -f "$file" ] && [ ! "$file" -ef "$all_files_list" ]; then
+                    if [ -f "$file" ] && [ ! "$file" -ef "$all_files_list" ] \
+                        && [ ! "$file" -ef "$names_list" ]; then
                         # Use the original file path as provided
                         printf '%s\n' "$file" >> "$all_files_list" \
                             || { IFS=$files_from_ifs; list_failed; return 1; }
@@ -2311,7 +2332,7 @@ filter_files() {
                     echo "⚠️  Skipped '$line' from --files-from: not a file (directories are not walked)" >&2
                 fi
             fi
-        done < "$files_from"
+        done < "$names_list"
     fi
     
     # Apply --exclude patterns
@@ -2323,9 +2344,9 @@ filter_files() {
         local temp_list="$run_dir/temp_list.txt"
         : > "$temp_list" || list_failed || return 1
         
-        while IFS= read -r file; do
+        while { IFS= LC_ALL=C read -r file; } 2>/dev/null; do
             local excluded=false
-            while IFS= read -r pattern; do
+            while { IFS= LC_ALL=C read -r pattern; } 2>/dev/null; do
                 # Use glob matching for exclude
                 if [[ ${file##*/} == $pattern ]]; then
                     excluded=true
@@ -2349,9 +2370,9 @@ filter_files() {
         local temp_list="$run_dir/temp_list.txt"
         : > "$temp_list" || list_failed || return 1
         
-        while IFS= read -r file; do
+        while { IFS= LC_ALL=C read -r file; } 2>/dev/null; do
             local included=false
-            while IFS= read -r pattern; do
+            while { IFS= LC_ALL=C read -r pattern; } 2>/dev/null; do
                 # Use glob matching for include
                 if [[ ${file##*/} == $pattern ]]; then
                     included=true
@@ -2367,7 +2388,7 @@ filter_files() {
     fi
     
     # Read filtered files into array
-    while IFS= read -r file; do
+    while { IFS= LC_ALL=C read -r file; } 2>/dev/null; do
         if [ -n "$file" ]; then
             filtered_files+=("$file")
         fi
@@ -2390,7 +2411,8 @@ create_archive() {
     local compression="$2"
     local no_recurse="$3"
     shift 3  # Remove the first three arguments
-    local filtered_files=("$@")  # Remaining arguments are filtered files
+    local filtered_files
+    filtered_files=("$@")  # Remaining arguments are filtered files
     # Clear them: bash 3.2 copies the positional parameters on every function call made
     # from here, which made a call per file take time in proportion to the number of files
     set --

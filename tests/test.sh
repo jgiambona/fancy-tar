@@ -3186,6 +3186,212 @@ for qn_fmt in tar zip 7z; do
   fi
 done
 rm -rf "$qn"
+
+# A name with a line break in it is refused with exit 2 and nothing written, in a directory
+# given as input (with and without --no-recurse, and when --include leaves it out) and given
+# itself, for every format. (The files a and b are there so that only the refusal can stop
+# the run.)
+lb="$PWD/$TMP/lb"
+rm -rf "$lb" && mkdir -p "$lb/in/d"
+lb_name=$'in/d/a\nb'
+echo a > "$lb/in/d/a"
+echo b > "$lb/b"
+echo ab > "$lb/$lb_name"
+for lb_fmt in tar zip 7z; do
+  if [ "$lb_fmt" != tar ] && ! command -v "$lb_fmt" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped line break name test for $lb_fmt (not installed)"
+    continue
+  fi
+  for lb_case in recurse first no-recurse include argument; do
+    case "$lb_case" in
+      recurse) lb_args=(in) ;;
+      first) lb_args=(in b) ;;
+      no-recurse) lb_args=(in/d --no-recurse) ;;
+      include) lb_args=(in --include=a) ;;
+      argument) lb_args=(in/d/a "$lb_name") ;;
+    esac
+    [ "$lb_fmt" = tar ] || lb_args+=("--$lb_fmt")
+    lb_status=0
+    lb_out=$(cd "$lb" && "$script_path" "${lb_args[@]}" -n -o "o.$lb_fmt" 2>&1 </dev/null) || lb_status=$?
+    if [ "$lb_status" -ne 2 ] || [ -e "$lb/o.$lb_fmt" ] \
+      || ! echo "$lb_out" | grep -F "Error: A name with a line break in it cannot be archived: \$'" | grep -qF "in/d/a\\nb'"; then
+      echo "❌ Line break name test failed ($lb_fmt, $lb_case: status $lb_status)"
+      FAILED=1
+    fi
+    rm -f "$lb/o.$lb_fmt"
+  done
+done
+# An argument is refused by the name given, also when it is a symlink to a name without one
+ln -s d "$lb/in/to"$'\n'
+lb_status=0
+lb_out=$(cd "$lb" && "$script_path" "in/to"$'\n' -n -o l.tar 2>&1 </dev/null) || lb_status=$?
+if [ "$lb_status" -ne 2 ] || [ -e "$lb/l.tar" ] || ! echo "$lb_out" | grep -qF "archived: \$'in/to\\n'"; then
+  echo "❌ Line break symlink argument test failed (status $lb_status)"
+  FAILED=1
+fi
+rm -f "$lb/in/to"$'\n'
+# --files-from replaces the inputs, so a name in them is not refused
+echo b > "$lb/list.txt"
+lb_status=0
+(cd "$lb" && "$script_path" in "$lb_name" --files-from list.txt -n -o f.tar </dev/null >/dev/null 2>&1) || lb_status=$?
+lb_list=$(tar -tf "$lb/f.tar" 2>/dev/null | tr '\n' '|')
+if [ "$lb_status" -ne 0 ] || [ "$lb_list" != "b|" ]; then
+  echo "❌ Line break name with --files-from test failed (status $lb_status, archived: $lb_list)"
+  FAILED=1
+fi
+# One in a directory's name counts too, but not below the level --no-recurse lists
+mkdir -p "$lb/up/x"$'\n'"y" "$lb/y"
+echo k > "$lb/up/x"$'\n'"y/k"
+echo x > "$lb/up/x"
+echo k > "$lb/y/k"
+lb_status=0
+lb_out=$(cd "$lb" && "$script_path" up -n -o up.tar 2>&1 </dev/null) || lb_status=$?
+if [ "$lb_status" -ne 2 ] || [ -e "$lb/up.tar" ] || ! echo "$lb_out" | grep -qF "up/x\\ny/k'"; then
+  echo "❌ Line break in a directory name test failed (status $lb_status)"
+  FAILED=1
+fi
+lb_status=0
+(cd "$lb" && "$script_path" up --no-recurse -n -o flat.tar </dev/null >/dev/null 2>&1) || lb_status=$?
+lb_list=$(tar -tf "$lb/flat.tar" 2>/dev/null | tr '\n' '|')
+if [ "$lb_status" -ne 0 ] || [ "$lb_list" != "up/x|" ]; then
+  echo "❌ --no-recurse level test failed (status $lb_status, archived: $lb_list)"
+  FAILED=1
+fi
+# A directory with a line break at the end of its name ("e" and a line break) is not taken for
+# the one without (e): given as input, it is refused by its whole name; as the working
+# directory it is refused as well, and e's files and its own file f are archived as such. Also
+# without realpath.
+lb_e="$lb/e"$'\n'
+mkdir "$lb/e" "$lb_e" "$lb/e/f"
+printf theirs > "$lb/e/same"
+printf theirs > "$lb/e/f/g"
+printf own > "$lb_e/same"
+printf own > "$lb_e/f"
+for lb_path in "$PATH" "$(path_without realpath)"; do
+  # (CDPATH makes cd print the directory)
+  lb_status=0
+  lb_out=$(cd "$lb" && CDPATH=. PATH="$lb_path" "$script_path" in -n -o c.tar 2>&1 </dev/null) || lb_status=$?
+  if [ "$lb_status" -ne 2 ] || [ -e "$lb/c.tar" ] || ! echo "$lb_out" | grep -qF "cannot be archived"; then
+    echo "❌ Line break name with CDPATH test failed (status $lb_status)"
+    FAILED=1
+  fi
+  rm -f "$lb/c.tar"
+  for lb_case in input working; do
+    lb_dir=$lb lb_arg="e"$'\n'
+    [ "$lb_case" = working ] && lb_dir=$lb_e lb_arg=.
+    lb_status=0
+    lb_out=$(cd "$lb_dir" && PATH="$lb_path" "$script_path" "$lb_arg" -n -o "$lb/e.tar" 2>&1 </dev/null) || lb_status=$?
+    if [ "$lb_status" -ne 2 ] || [ -e "$lb/e.tar" ] || ! echo "$lb_out" | grep -F "cannot be archived" | grep -qF "e\\n"; then
+      echo "❌ Directory name ending in a line break test failed ($lb_case: status $lb_status)"
+      FAILED=1
+    fi
+    rm -f "$lb/e.tar"
+  done
+  for lb_arg in ../e f; do
+    lb_want=own
+    [ "$lb_arg" = ../e ] && lb_want=theirstheirs
+    lb_status=0
+    (cd "$lb_e" && PATH="$lb_path" "$script_path" "$lb_arg" -n -o "$lb/e.tar" </dev/null >/dev/null 2>&1) || lb_status=$?
+    lb_got=$(tar -xOf "$lb/e.tar" 2>/dev/null || true)
+    if [ "$lb_status" -ne 0 ] || [ "$lb_got" != "$lb_want" ]; then
+      echo "❌ Input from a directory ending in a line break test failed ($lb_arg: status $lb_status, got '$lb_got')"
+      FAILED=1
+    fi
+    rm -f "$lb/e.tar"
+  done
+done
+rm -rf "$lb"
+
+# Names that are not valid UTF-8, such as one ending in an incomplete character, are each kept
+# as they are in a UTF-8 locale: archived, listed in the manifest, matched by --exclude and
+# --include, and in a --files-from list. (Not on macOS, whose file systems refuse them. bash 5.0 to 5.2 can read such names
+# wrongly; with other versions this passes in any case.)
+ic="$TMP/ic"
+rm -rf "$ic" && mkdir -p "$ic/in"
+ic_n1=$(printf 'n1\303')
+if [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" != UTF-8 ]; then
+  echo "ℹ️  Skipped incomplete UTF-8 name test (no C.UTF-8 locale)"
+elif ! (: > "$ic/in/$ic_n1") 2>/dev/null; then
+  echo "ℹ️  Skipped incomplete UTF-8 name test (this file system refuses such names)"
+else
+  for ic_i in 2 3 4; do
+    : > "$ic/in/$(printf 'n%s\342\202' "$ic_i")"
+    : > "$ic/in/a$ic_i.log"
+  done
+  # (a .log file first and the others last, so that both a name in between and the last count)
+  ic_names=(in/a2.log "in/$ic_n1" in/a3.log in/a4.log)
+  for ic_i in 2 3 4; do ic_names+=("in/$(printf 'n%s\342\202' "$ic_i")"); done
+  printf '%s\r\n' "${ic_names[@]}" > "$ic/list.txt"
+  # A directory and a file with names bash changes when it takes a part off them, or (5.1) puts
+  # them in an array
+  ic_odd=$(printf 'o\177\342\\\201\201')
+  ic_ctl=$(printf 'c\001\177')
+  mkdir -p "$ic/odd/$ic_odd/$ic_ctl"
+  : > "$ic/odd/$ic_odd/$ic_ctl/f"
+  : > "$ic/odd/$ic_odd/$ic_odd"
+  : > "$ic/odd/$ic_ctl"
+  printf '%s\r\n' "odd/$ic_odd/$ic_odd" "odd/$ic_ctl" > "$ic/odd.txt"
+  while IFS='|' read -r ic_case ic_want ic_opts; do
+    case "$ic_case" in
+      directory) ic_args=(odd) ;;
+      subdirectory) ic_args=("odd/$ic_odd/$ic_ctl") ;;
+      arguments) ic_args=("odd/$ic_odd/$ic_odd" "odd/$ic_ctl") ;;
+      files-from) ic_args=(--files-from odd.txt) ;;
+    esac
+    ic_status=0
+    (cd "$ic" && LC_ALL=C.UTF-8 "$script_path" "${ic_args[@]}" $ic_opts -n -o o.tar </dev/null >/dev/null 2>&1) || ic_status=$?
+    ic_got=$(tar -tf "$ic/o.tar" 2>/dev/null | grep -ac '^odd/' || true)
+    if [ "$ic_status" -ne 0 ] || [ "$ic_got" != "$ic_want" ]; then
+      echo "❌ Not UTF-8 name test failed ($ic_case $ic_opts: status $ic_status, archived $ic_got of $ic_want)"
+      FAILED=1
+    fi
+    rm -f "$ic"/o.*
+  done <<'ODD'
+directory|3|
+directory|3|--split-size=64K
+subdirectory|1|
+arguments|2|
+files-from|2|
+ODD
+  for ic_case in directory arguments files-from exclude exclude-two include zip; do
+    ic_args=(in) ic_want=7 ic_out=o.tar
+    case "$ic_case" in
+      arguments) ic_args=("${ic_names[@]}") ;;
+      files-from) ic_args=(--files-from list.txt) ;;
+      exclude) ic_args+=('--exclude=*.log'); ic_want=4 ;;
+      exclude-two) ic_args+=("--exclude=$ic_n1" '--exclude=n[234]*'); ic_want=3 ;;
+      include) ic_args+=("--include=$ic_n1" '--include=n[234]*'); ic_want=4 ;;
+      zip)
+        if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+          echo "ℹ️  Skipped incomplete UTF-8 name test for zip (not installed)"
+          continue
+        fi
+        ic_args=("${ic_names[@]}" --zip); ic_out=o.zip ;;
+    esac
+    ic_status=0
+    (cd "$ic" && LC_ALL=C.UTF-8 "$script_path" "${ic_args[@]}" -n -o "$ic_out" --manifest txt </dev/null >/dev/null 2>&1) || ic_status=$?
+    # (|| true: under set -e a missing archive would end the suite rather than be reported)
+    if [ "$ic_case" = zip ]; then
+      ic_got=$(unzip -Z1 "$ic/$ic_out" 2>/dev/null | grep -ac '^in/' || true)
+    else
+      ic_got=$(tar -tf "$ic/$ic_out" 2>/dev/null | grep -ac '^in/' || true)
+    fi
+    ic_rows=$(LC_ALL=C grep -ac '^in/' "$ic/$ic_out.txt" 2>/dev/null || true)
+    if [ "$ic_status" -ne 0 ] || [ "$ic_got" != "$ic_want" ] || [ "$ic_rows" != "$ic_want" ]; then
+      echo "❌ Incomplete UTF-8 name test failed ($ic_case: status $ic_status, archived $ic_got and listed $ic_rows of $ic_want)"
+      FAILED=1
+    fi
+    rm -f "$ic"/o.*
+  done
+  # A locale the system does not have is warned of by bash itself, not again for every name
+  ic_warned=$( (cd "$ic" && LC_ALL=xx_YY.UTF-8 "$script_path" in/a2.log in/a3.log in/a4.log --exclude=zz -n -o o.tar </dev/null 2>&1 >/dev/null) | grep -c setlocale || true)
+  ic_once=$( (cd "$ic" && LC_ALL=xx_YY.UTF-8 "$script_path" in/a2.log --exclude=zz -n -o p.tar </dev/null 2>&1 >/dev/null) | grep -c setlocale || true)
+  if [ "$ic_warned" != "$ic_once" ]; then
+    echo "❌ Unknown locale warning test failed ($ic_warned warnings for three files, $ic_once for one)"
+    FAILED=1
+  fi
+fi
+rm -rf "$ic"
 fi
 
 if section many-files; then
@@ -3662,9 +3868,9 @@ for tf_tool in find tar zip split; do
 case "$tf_tool \$*" in
   tar*--null*|find*|zip*-@*|split*)
     [ "\$FAIL" = $tf_tool ] && exit 2
-    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\n/b\n'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
+    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\0/b\0'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
     # The run's own list of files comes last in the listing
-    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | grep \$v '/all_files\.txt\$'; done; exit 0; }
+    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | tr '\0' '\n' | grep \$v '/all_files\.txt\$' | tr '\n' '\0'; done; exit 0; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
@@ -4123,16 +4329,34 @@ if printf '%s\n' "$tf_out" | grep -q 'write error'; then
   FAILED=1
 fi
 tf_check "arguments ignored for --files-from" "$tf_status" 0
+tf_args=()
+for i in "$tf/full"/*; do tf_args+=("full/${i##*/}"); done
+tf_unwritable "arguments" "${tf_args[@]}" -o o/a.tar.gz
+# The copy of a --files-from list without carriage returns
+tf_unwritable "files-from copy" --files-from full-names -o o/a.tar.gz
 # macOS applies the limit to a file kept open, but not to one opened again for each name
 (while IFS= read -r line; do tf_limited printf '%s\n' "$line" >> "$tf/probe"; done < "$tf/patterns") 2>/dev/null || true
 if [ "$(uname)" = Darwin ] && cmp -s "$tf/patterns" "$tf/probe"; then
-  echo "ℹ️  Skipped unwritable list tests for arguments and --files-from (macOS does not limit their writes)"
+  echo "ℹ️  Skipped unwritable list tests for names from --files-from (macOS does not limit their writes)"
 else
-  tf_args=()
-  for i in "$tf/full"/*; do tf_args+=("full/${i##*/}"); done
-  tf_unwritable "arguments" "${tf_args[@]}" -o o/a.tar.gz
-  tf_unwritable "files-from" --files-from full-names -o o/a.tar.gz
+  # The pattern's 60 names fit, and the 20 names after it do not
+  { echo 'full/*[0-5]?'; sed -n '61,80p' "$tf/full-names"; } > "$tf/few-full-names"
+  tf_unwritable "files-from" --files-from few-full-names -o o/a.tar.gz
   tf_unwritable "files-from pattern" --files-from full-pattern -o o/a.tar.gz
+fi
+# A --files-from list that cannot be read is named as such
+if [ "$(id -u)" -eq 0 ]; then
+  echo "ℹ️  Skipped unreadable --files-from list test (root reads every file)"
+else
+  cp "$tf/few-names" "$tf/unreadable"
+  chmod 000 "$tf/unreadable"
+  tf_status=0
+  tf_out=$(cd "$tf" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "$script_path" --files-from unreadable -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
+  if ! printf '%s\n' "$tf_out" | grep -qF "Error: File list 'unreadable' cannot be read"; then
+    echo "❌ Temporary files test failed (unreadable --files-from list: $(printf '%s\n' "$tf_out" | tail -n 1))"
+    FAILED=1
+  fi
+  tf_check "unreadable --files-from list" "$tf_status" 2
 fi
 # A list that cannot be opened: there is a directory at its name
 tf_run=(env)

@@ -465,6 +465,8 @@ fancy-tar project/ --debug --7z -o debug.7z
 fancy-tar project/ --debug --exclude="*.log" -o debug_filtered.tar.gz
 ```
 
+**File names with a line break:** fancy-tar does not archive a file with a line break in its name or path, whether it is in a directory, matched by a `--files-from` pattern or given as an argument. It stops with exit 2 and shows the name. `--exclude` and `--include` do not skip such a file: rename or move it first.
+
 **Format for --files-from:**
 - Each line should contain a file path or glob pattern (e.g., `src/*.c`)
 - Blank lines and lines starting with `#` are ignored
