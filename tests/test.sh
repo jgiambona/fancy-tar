@@ -3591,14 +3591,14 @@ done > "$tf/patterns"
 echo a > "$tf/few/a.txt"
 echo b > "$tf/few/b.txt"
 (cd "$tf" && printf '%s\n' full/* > full-names && echo 'full/*' > full-pattern && echo few/a.txt > few-names)
-# Run the script in $tf, with the options given after the name of the case, and check that it
-# stops because of the list
+# Run the script in $tf (or $tf_dir), with the options given after the name of the case, and
+# check that it stops because of the list, and leaves nothing
 tf_unwritable() {
   local name="$1" status=0 out
   shift
-  out=$(cd "$tf" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "${tf_run[@]}" "$script_path" "$@" </dev/null 2>&1) || status=$?
-  if ! printf '%s\n' "$out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")" ]; then
-    echo "❌ Temporary files test failed (unwritable list, $name: status $status, output: $(ls -A "$tf/o"); $(printf '%s\n' "$out" | tail -n 1))"
+  out=$(cd "${tf_dir:-$tf}" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "${tf_run[@]}" "$script_path" "$@" </dev/null 2>&1) || status=$?
+  if ! printf '%s\n' "$out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")$(ls "$tf/full" | grep '^tmp')" ]; then
+    echo "❌ Temporary files test failed (unwritable list, $name: status $status, left: $(ls -A "$tf/o"; ls "$tf/full" | grep '^tmp'); $(printf '%s\n' "$out" | tail -n 1))"
     FAILED=1
   fi
   tf_check "unwritable list, $name" "$status" 2
@@ -3614,6 +3614,17 @@ tf_unwritable "include patterns" --include a.txt "${tf_args[@]/#--exclude/--incl
 tf_unwritable "no-recursion" --no-recursion full -o o/a.tar.gz
 # The run's own list, in the source, ends the listing: passing over it hid the failed writes
 LEFT="$tf/full" LIST_LAST=find tf_unwritable "directory" full -o o/a.tar.gz
+tf_dir="$tf/few" LEFT="$tf/full" LIST_LAST=find tf_unwritable "directory elsewhere" "$tf/full" -o "$tf/o/a.tar.gz"
+# --files-from replaces the arguments: they are not written, so it does not matter that they
+# would not fit
+tf_status=0
+tf_out=$(cd "$tf" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" tf_limited "$script_path" full --files-from few-names \
+  -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
+if printf '%s\n' "$tf_out" | grep -q 'write error'; then
+  echo "❌ Temporary files test failed (arguments ignored for --files-from: they were written to the list)"
+  FAILED=1
+fi
+tf_check "arguments ignored for --files-from" "$tf_status" 0
 # macOS applies the limit to a file kept open, but not to one opened again for each name
 (while IFS= read -r line; do tf_limited printf '%s\n' "$line" >> "$tf/probe"; done < "$tf/patterns") 2>/dev/null || true
 if [ "$(uname)" = Darwin ] && cmp -s "$tf/patterns" "$tf/probe"; then
@@ -3624,16 +3635,6 @@ else
   tf_unwritable "arguments" "${tf_args[@]}" -o o/a.tar.gz
   tf_unwritable "files-from" --files-from full-names -o o/a.tar.gz
   tf_unwritable "files-from pattern" --files-from full-pattern -o o/a.tar.gz
-  # --files-from replaces the arguments: they are not written, so it does not matter that they
-  # would not fit
-  tf_status=0
-  tf_out=$(cd "$tf" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" tf_limited "$script_path" "${tf_args[@]}" --files-from few-names \
-    -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
-  if printf '%s\n' "$tf_out" | grep -q 'write error'; then
-    echo "❌ Temporary files test failed (arguments ignored for --files-from: they were written to the list)"
-    FAILED=1
-  fi
-  tf_check "arguments ignored for --files-from" "$tf_status" 0
 fi
 # A list that cannot be opened: there is a directory at its name
 tf_run=(env)
