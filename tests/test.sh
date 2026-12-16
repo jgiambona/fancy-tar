@@ -3751,11 +3751,16 @@ could not open for reading: lo?\[31mck?ed©
 Not all files were readable
 nothing was written to" "adding:
 not shown"
+# In a locale that is not UTF-8, \200 to \237 are control characters on their own
+printf '\tzip warning: could not open for reading: lo\23331mcked\n' > "$ae/zip.txt"
+case_status=0
+case_out=$(env PATH="$ae/bin:$PATH" LC_ALL=C AE_EXIT=18 $SCRIPT "$ae/in" --zip -o "$ae/a.zip" 2>&1 </dev/null) || case_status=$?
+ae_check "zip, C locale" "could not open for reading: lo?31mcked" ""
 # 7z's banner, scan and password prompts are left out, and an error after a prompt is kept
 {
   printf '\np7zip Version 17.05 (locale=utf8,Utf16=on)\n7-Zip 26.06 (arm64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06\n'
   printf ' 64-bit arm_v:8-A locale=C.UTF-8 Threads:10 OPEN_MAX:4096\n\nScanning the drive:\n'
-  printf '1 folder, 2 files, 4 bytes (1 KiB)\n\nCreating archive: x.7z\n\n'
+  printf '1 folder, 2 files, 4 bytes (1 KiB)\n\nCreating archive: WARNINGS for files/x.7z\n\n'
   printf 'Add new data to archive: 1 folder, 2 files, 4 bytes (1 KiB)\n\nItems to compress: 3\n\n'
   printf 'Enter password (will not be echoed):Verify password (will not be echoed) :System ERROR:\n'
   printf 'errno=28 : No space left on device\n\nFiles read from disk: 2\nArchive size: 219 bytes (1 KiB)\n'
@@ -3788,8 +3793,8 @@ error line 31\.
 error line 50\." "error line 30\."
 # A file name that looks like a line left out is kept whole, also where 7z gives it alone
 for name in '  adding: x' 'Creating archive: x' 'Enter password (will not be echoed):x'; do
-  printf '\nWARNING: Permission denied\n%s\n\nFiles read from disk: 1\n\nWARNINGS for files:\n\n%s : Permission denied\n----------------\nWARNING: Cannot open 1 file\n' \
-    "$name" "$name" > "$ae/7z.txt"
+  printf '\nWARNING: Permission denied\n%s\n\nFiles read from disk: 1\n\nWARNINGS for files:\n\n%s : Permission denied\n----------------\nWARNING: Cannot open 1 file\n\nItems to compress: 1\n\nERROR: e\n%s\n\nSystem ERROR:\n%s\n' \
+    "$name" "$name" "$name" "$name" > "$ae/7z.txt"
   printf '  adding: a\n\tzip warning: could not open for reading: %s\n' "$name" > "$ae/zip.txt"
   for tool in 7z zip; do
     want="^   $name\$
@@ -3798,7 +3803,13 @@ for name in '  adding: x' 'Creating archive: x' 'Enter password (will not be ech
     case_status=0
     case_out=$(env PATH="$ae/bin:$PATH" AE_EXIT=2 $SCRIPT "$ae/in" --$tool -o "$ae/a.$tool" 2>&1 </dev/null) || case_status=$?
     ae_check "$tool, file named $name" "$want" "Files read from disk
+Items to compress
 ^   ---"
+    if [ "$tool" = 7z ] && [ "$(echo "$case_out" | grep -c "^   $name\$")" -ne 3 ]; then
+      echo "❌ Archiver error test failed (7z, file named $name: not given after each heading)"
+      echo "$case_out" | tail -30
+      FAILED=1
+    fi
   done
 done
 # Killed before it wrote anything

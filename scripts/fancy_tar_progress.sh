@@ -3378,17 +3378,22 @@ zip_log="$log_dir/zip.log"
 # 7z gives a file name on a line of its own after a warning, or in a list that ends in dashes,
 # so there every line is kept: a name may look like a progress line. Neither tool prints the
 # password, only 7z's prompt for it. Control characters, which a file name may hold, are shown
-# as ? (\302\200 to \302\237 are those UTF-8 has beyond ASCII's). With --debug the log is
-# kept, so only name it.
+# as ?: ASCII's, and \200 to \237, which UTF-8 writes after \302 and uses in other characters
+# too. With --debug the log is kept, so only name it.
 archiver_errors() {
     if [ -n "$DEBUG" ]; then
         echo "Error: $1 exited with status $2; its output is in $3"
         return
     fi
     echo "Error: $1 exited with status $2."
-    LC_ALL=C tr '\000-\010\013-\037\177' '?' < "$3" | LC_ALL=C awk -v tool="$1" -v max=20 '
+    local utf8=0
+    case "$(locale charmap 2>/dev/null)" in
+        UTF-8|utf8) utf8=1 ;;
+    esac
+    LC_ALL=C tr '\000-\010\013-\037\177' '?' < "$3" | LC_ALL=C awk -v tool="$1" -v utf8="$utf8" -v max=20 '
         function keep() { line[++n % max] = $0 }
         { gsub(/\302[\200-\237]/, "?") }
+        !utf8 { gsub(/[\200-\237]/, "?") }
         tool == "7z" && !in_list && !in_message {
             sub(/^Enter password \(will not be echoed\) ?:/, "")
             sub(/^Verify password \(will not be echoed\) ?:/, "")
@@ -3398,7 +3403,7 @@ archiver_errors() {
         tool == "zip" { keep(); next }
         /^-+$/ { in_list = 0; next }
         in_list || in_message { keep(); next }
-        /WARNINGS for files/ { in_list = 1 }
+        /^(Scan )?WARNINGS for files/ { in_list = 1 }
         /^(WARNING|ERROR|System ERROR):/ { in_message = 1 }
         /^7-Zip .* : Copyright / || /^p7zip Version / || /^ (32|64)-bit .*locale=/ { next }
         /^Scanning the drive:$/ || /^[0-9]+ (file|folder)s?, .*bytes( \([0-9]+ [KMGT]iB\))?$/ { next }
