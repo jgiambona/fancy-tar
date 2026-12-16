@@ -3751,11 +3751,11 @@ could not open for reading: lo?\[31mck?ed©
 Not all files were readable
 nothing was written to" "adding:
 not shown"
-# In a locale that is not UTF-8, \200 to \237 are control characters on their own
-printf '\tzip warning: could not open for reading: lo\23331mcked\n' > "$ae/zip.txt"
+# A UTF-8 name is given whole in the C locale too, though some of its bytes are \200 to \237
+printf '\tzip warning: could not open for reading: \303\211t\303\251 \346\227\245\342\202\254\302\2332J.txt\n' > "$ae/zip.txt"
 case_status=0
 case_out=$(env PATH="$ae/bin:$PATH" LC_ALL=C AE_EXIT=18 $SCRIPT "$ae/in" --zip -o "$ae/a.zip" 2>&1 </dev/null) || case_status=$?
-ae_check "zip, C locale" "could not open for reading: lo?31mcked" ""
+ae_check "zip, C locale" "could not open for reading: Été 日€?2J\.txt" ""
 # 7z's banner, scan and password prompts are left out, and an error after a prompt is kept
 {
   printf '\np7zip Version 17.05 (locale=utf8,Utf16=on)\n7-Zip 26.06 (arm64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06\n'
@@ -3793,11 +3793,12 @@ error line 31\.
 error line 50\." "error line 30\."
 # A file name that looks like a line left out is kept whole, also where 7z gives it alone
 for name in '  adding: x' 'Creating archive: x' 'Enter password (will not be echoed):x'; do
-  printf '\nWARNING: Permission denied\n%s\n\nFiles read from disk: 1\n\nWARNINGS for files:\n\n%s : Permission denied\n----------------\nWARNING: Cannot open 1 file\n\nItems to compress: 1\n\nERROR: e\n%s\n\nSystem ERROR:\n%s\n' \
-    "$name" "$name" "$name" "$name" > "$ae/7z.txt"
+  printf '\nScan WARNINGS for files and folders:\n\n%s : No such file\n----------------\nScan WARNINGS: 1\n\nWARNING: Permission denied\n%s\n\nFiles read from disk: 1\n\nWARNINGS for files:\n\n%s : Permission denied\n----------------\nWARNING: Cannot open 1 file\n\nItems to compress: 1\n\nERROR: e\n%s\n\nSystem ERROR:\n%s\n' \
+    "$name" "$name" "$name" "$name" "$name" > "$ae/7z.txt"
   printf '  adding: a\n\tzip warning: could not open for reading: %s\n' "$name" > "$ae/zip.txt"
   for tool in 7z zip; do
-    want="^   $name\$
+    want="^   $name : No such file\$
+^   $name\$
 ^   $name : Permission denied\$"
     [ "$tool" = zip ] && want="could not open for reading: $name\$"
     case_status=0
