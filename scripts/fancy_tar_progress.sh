@@ -404,7 +404,21 @@ seven_zip_names() {
                 my $name = $_;
                 if (utf8::decode($name)) { $name = NFC($name); utf8::encode($name); $_ = $name }
                 print' < "$list.names" > "$list.nfc" 2>/dev/null; then
+            # Some volumes (HFS+) keep two forms of a name as two files, which 7z cannot both
+            # be given: only two forms of one file (with one name) may become one
+            LC_ALL=C awk 'NR == FNR { raw[FNR] = $0; next }
+                !($0 in first) { first[$0] = raw[FNR]; next }
+                first[$0] != raw[FNR] { print first[$0]; print raw[FNR] }' \
+                "$list.names" "$list.nfc" > "$list.twins" || return 1
+            while { IFS= LC_ALL=C read -r f && IFS= LC_ALL=C read -r kept; } 2>/dev/null; do
+                if ! [ "$f" -ef "$kept" ] || [ "$(stat -f %l -- "$f" 2>/dev/null)" != 1 ]; then
+                    echo "Error: 7z cannot archive two files whose names differ only in how an accent is stored:"
+                    printf '   %s\n' "$(paste_quote "$f")" "$(paste_quote "$kept")"
+                    return 1
+                fi
+            done < "$list.twins" || return 1
             mv -f "$list.nfc" "$list.names" || return 1
+            rm -f "$list.twins"
         fi
         LC_ALL=C awk '!($0 in seen) { seen[$0]; print }' "$list.names" > "$list.once" || return 1
         while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
@@ -3955,8 +3969,10 @@ verify_with_kind() {
 }
 
 # After a failed 7z: p7zip looks for a directory named with * or ? again beside each file given
-# with ./ or ../ in its path, and fails (E_FAIL) when a file there matches the name
+# with ./ or ../ in its path, and fails (E_FAIL; 7-Zip 26, errno=22, when a file there has that
+# very name). Two such paths can also be stored under one name. $1 is the output of 7z.
 seven_zip_path_hint() {
+    LC_ALL=C grep -E 'E_FAIL|errno=22|^Duplicate filename' "$1" >/dev/null 2>&1 || return 0
     printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C grep '[*?].*/' >/dev/null || return 0
     printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C grep -E '(^|/)\.\.?/' >/dev/null || return 0
     echo "   A directory to archive has * or ? in its name, and a file is given with ./ or ../ in its"
@@ -4220,7 +4236,7 @@ else
         || [[ -n "$split_size" && "$output" == *.zip ]]; then
         report_unusable_files
     elif [ -n "$seven_zip_output" ]; then
-        seven_zip_path_hint
+        seven_zip_path_hint "$seven_zip_output"
     fi
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."

@@ -3609,7 +3609,8 @@ rm -rf "$le"
 # match) nor where one in such a directory is stored; PERL_UNICODE does not change names. On
 # macOS the accent is also given composed, which is the same file. So are r/h and x1*/f, which
 # 7z would refuse twice, and x3*/f has a double slash. p7zip cannot always archive a file given
-# as ./q/h beside such a directory: the run then says what to do. A file deleted before 7z
+# as ./q/h beside such a directory, and 7-Zip 26 not when a file there has its name: the run
+# then says what to do. A file deleted before 7z
 # reads it, which 7z leaves out there with exit 0, fails the run: a 7z shim deletes it. A file
 # stored twice (by ./ as well) does not make up for it.
 if command -v 7z >/dev/null 2>&1; then
@@ -3675,10 +3676,10 @@ if command -v 7z >/dev/null 2>&1; then
     fi
     mkdir -p "$wc_dir/g" "$wc_dir/out"
     wc_status=0
-    wc_out=$(cd "$wc_dir" && printf x | tee r/ab 'r/a!' > r/az && "$script_path" ./r/h 'a?' $wc_opts \
+    wc_out=$(cd "$wc_dir" && printf x | tee r/ab 'r/a!' 'r/a?' > r/az && "$script_path" ./r/h 'a?' $wc_opts \
       -o "out/$wc_name" </dev/null 2>&1) || wc_status=$?
-    if [ "$wc_status" -ne 0 ] && { [ "$wc_status" -ne 2 ] || [ -n "$(ls -A "$wc_dir/out")" ] \
-      || [[ "$wc_out" != *"Give the path without ./ or ../"* ]]; }; then
+    if [ "$wc_status" -ne 2 ] || [ -n "$(ls -A "$wc_dir/out")" ] \
+      || [[ "$wc_out" != *"Give the path without ./ or ../"* ]]; then
       echo "❌ 7z ./ path test failed ($wc_opts: status $wc_status)"
       echo "$wc_out" | tail -5
       FAILED=1
