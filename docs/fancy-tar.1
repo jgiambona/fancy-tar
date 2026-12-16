@@ -161,7 +161,7 @@ Success.
 The archive was written, but tar reported a problem with the files: a file changed, shrank or went away while tar read it. The archive and the files written beside it are kept, but the files concerned may be incomplete in it (a file that shrank is padded with zeros) or missing.
 .TP
 .B 2
-Failure. Nothing is written to the output names; with \-\-force, the old files are kept. A device or FIFO output is written as the archive is made, so it may have received part of it.
+Failure. Nothing is written to the output names; with \-\-force, the old files are kept. A device or FIFO output is written as the archive is made, so it may have received part of it. When zip or 7z fails, its exit status and the last 20 lines of its warnings and errors are printed; \-\-debug keeps its whole log instead.
 .TP
 .B 129, 130, 143
 Interrupted by SIGHUP, SIGINT (Ctrl\-C) or SIGTERM.
