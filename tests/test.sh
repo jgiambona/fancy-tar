@@ -1329,6 +1329,34 @@ zip|--zip|87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7
 zip-password|--zip --key-file man-key|N/A \(encrypted\)
 7z-password|--7z --key-file man-key|N/A \(encrypted\)
 EOF
+# A password 7z's listing is read through a FIFO, whose opens SIGCHLD (a child's exit) must
+# not fail or leave waiting: bash 3.2 does not retry an interrupted open (later versions are
+# not interrupted, so there this passes either way). The run's shells get SIGCHLD every 50
+# microseconds or so for 2 seconds from the moment the FIFO is made. perl ends a run that hangs.
+if command -v 7z >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
+  rm -rf "$TMP/check" "$TMP/fifo-bin" && mkdir -p "$TMP/check" "$TMP/fifo-bin"
+  cat > "$TMP/fifo-bin/mkfifo" <<EOF
+#!/bin/sh
+"$(command -v mkfifo)" "\$@" || exit
+perl -MTime::HiRes=time,usleep -e '\$end = time + 2; open(F, ">", shift); close F;
+    while (time < \$end) { kill "CHLD", -getpgrp; usleep 50 }' "$PWD/$TMP/fifo-bin/used" </dev/null >/dev/null 2>&1 &
+while [ ! -e "$PWD/$TMP/fifo-bin/used" ]; do sleep 0.01; done
+EOF
+  chmod +x "$TMP/fifo-bin/mkfifo"
+  case_status=0
+  case_out=$(cd "$TMP" && PATH="$PWD/fifo-bin:$PATH" perl -e 'setpgrp(0, 0); $pid = fork();
+      if (!$pid) { exec @ARGV or die }
+      $SIG{ALRM} = sub { $SIG{TERM} = "IGNORE"; kill "TERM", -getpgrp; sleep 1; kill "KILL", $pid; exit 124 };
+      alarm 60; waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
+    "$script_path" man-in --manifest txt --7z --key-file man-key -o check/f.7z </dev/null 2>&1) || case_status=$?
+  listed=$(grep -E '^man-in/' "$TMP/check/f.7z.txt" 2>/dev/null | sort | tr '\n' '|' || true)
+  if [ "$case_status" -ne 0 ] || [ ! -e "$TMP/fifo-bin/used" ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ]; then
+    echo "❌ 7z password manifest under SIGCHLD test failed (status $case_status, listed '$listed')"
+    echo "$case_out" | tail -5
+    FAILED=1
+  fi
+  rm -rf "$TMP/fifo-bin"
+fi
 # With both --zip and --7z a 7z is built; --verify and the manifest treat it as one
 if command -v 7z >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"

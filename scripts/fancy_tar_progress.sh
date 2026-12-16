@@ -991,11 +991,19 @@ write_manifest() {
             if [ ${#no_terminal[@]} -eq 0 ]; then
                 listing=$($seven_zip_env 7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
             elif mkfifo "$fifo"; then
-                "${no_terminal[@]}" $seven_zip_env 7z l -slt -spd "$read" < <(feed_password) > "$fifo" 2>/dev/null &
-                detached_pid=$!
-                IFS= read -r -d '' listing < "$fifo"
-                wait "$detached_pid" || listed=false
-                detached_pid=""
+                # Opening one end of a FIFO waits for the other, and bash 3.2 does not retry an
+                # open that a child's exit (SIGCHLD) interrupts: the other end then waits for
+                # good. Opened read-write first (7), neither end (6 to read, 8 to write) has to
+                # wait. 7z gets the write end alone, and this shell closes its own, so that read
+                # sees the end of the listing.
+                {
+                    { "${no_terminal[@]}" $seven_zip_env 7z l -slt -spd "$read" < <(feed_password) >&8 2>/dev/null 6<&- 7>&- 8>&- & detached_pid=$!; } 8> "$fifo" \
+                        || listed=false
+                    exec 7>&-
+                    IFS= read -r -d '' listing <&6
+                    [ -z "$detached_pid" ] || wait "$detached_pid" || listed=false
+                    detached_pid=""
+                } 7<> "$fifo" 6< "$fifo" || listed=false
                 while [[ "$listing" == *$'\n' ]]; do
                     listing=${listing%$'\n'}
                 done
