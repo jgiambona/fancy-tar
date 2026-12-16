@@ -290,17 +290,19 @@ split_open_command() {
 # shrank or went away while it was read) and the rest succeeded, so the archive was
 # written but may hold some files incomplete or not at all; otherwise 1, naming the
 # command that failed. $1 names the commands, separated by spaces. Any other tar's
-# non-zero exit, and a failed compressor, pv or split, is a failure.
+# non-zero exit, and any other command that failed, is a failure. When several failed, the
+# last one is named: those before it fail when it stops reading (SIGPIPE).
 pipeline_status() {
-    local names=($1) tar_status=$2 i=1 s
+    local names=($1) tar_status=$2 i=1 s failed=""
     shift 2
     for s in "$@"; do
-        if [ "$s" -ne 0 ]; then
-            echo "Error: ${names[$i]:-a command after tar} exited with status $s." >&2
-            return 1
-        fi
+        [ "$s" -eq 0 ] || failed="${names[$i]:-a command after tar} exited with status $s"
         i=$((i + 1))
     done
+    if [ -n "$failed" ]; then
+        echo "Error: $failed." >&2
+        return 1
+    fi
     case "$tar_status" in
         0) return 0 ;;
         1) tar --version 2>/dev/null | grep -q 'GNU tar' && return 3 ;;
@@ -725,7 +727,7 @@ create_split_archive() {
         # Encrypt the stream before it is split, so that every part is encrypted (encrypting
         # the first part afterwards would leave the rest readable). The password goes to gpg
         # or openssl on file descriptor 3, as stdin carries the archive.
-        local encrypt_cmd=( )
+        local encrypt_cmd=( ) compress_name="${compression_cmd%% *}"
         split_encrypt_command encrypt_cmd
         local shown_stages=( tar -cf - "${tar_create_opts[@]}" --null -T "$tar_list" )
         [ -n "$compression_cmd" ] && shown_stages+=( "|" $compression_cmd )
@@ -734,9 +736,9 @@ create_split_archive() {
         show_command "Creating split tar archive" "${shown_stages[@]}"
         ( tar -cf - "${tar_create_opts[@]}" --null -T "$tar_list" | split_compress "$compression_cmd" \
             | split_encrypt "${encrypt_cmd[@]}" | split -b "$split_size" - "$output."
-          pipeline_status "tar ${compression_cmd%% *}${compression_cmd:+ }${encrypt_cmd[0]}${encrypt_cmd[0]:+ }split" \
-            "${PIPESTATUS[0]}" ${compression_cmd:+"${PIPESTATUS[1]}"} \
-            ${encrypt_cmd[0]:+"${PIPESTATUS[2]}"} "${PIPESTATUS[3]}" ) && pipe_status=0 || pipe_status=$?
+          # (split_compress and split_encrypt run cat when there is nothing to do)
+          pipeline_status "tar ${compress_name:-cat} ${encrypt_cmd[0]:-cat} split" \
+            "${PIPESTATUS[@]}" ) && pipe_status=0 || pipe_status=$?
         case "$pipe_status" in
             0|3) split_success=true ;;
         esac
