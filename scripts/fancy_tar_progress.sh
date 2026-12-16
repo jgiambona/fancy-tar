@@ -377,10 +377,32 @@ parts_total() {
 # store it without the ./.
 # Each "7z a" gets -spd, or 7z would read a name holding * or ?, in the list or on the command
 # line, as a pattern and add the other files it matches (#108).
+# p7zip still looks up a directory named like that as a pattern, and takes the first match, so
+# that a?/f could be read from ab/f. It reads the names in the directory above, and compares
+# them as they are, when it is also to look for a name with a * there: each such directory
+# gets one, too long to exist. In a directory read that way (also for a file's name holding *
+# or ?) 7z leaves out a file it does not find without a word (see seven_zip_is_complete), and
+# p7zip on macOS does not find a name with a decomposed accent from the list, so those go on
+# the command line.
 seven_zip_names() {
-    local tool="$1" list="$2" f kept
+    local tool="$1" list="$2" f kept none from=UTF-8 unfound=( )
     shift 2
     seven_zip_files=( )
+    if [ "$tool" = 7z ] && printf '%s\n' "$@" | LC_ALL=C grep '[*?]' >/dev/null; then
+        [ "$(uname)" = Darwin ] && from=UTF-8-MAC
+        printf '%s\n' "$@" | LC_ALL=C awk -F/ '
+            { dir = ""
+              for (i = 1; i < NF; i++) {
+                  if ($i ~ /[*?]/ && !(dir in seen)) { seen[dir]; print dir }
+                  dir = dir $i "/"
+              } }' > "$list.dirs" || return 1
+        printf -v none '*%0300d' 0
+        while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
+            unfound+=("$f$none")
+        done < "$list.dirs" || return 1
+        set -- "$@" "${unfound[@]}"
+        rm -f "$list.dirs"
+    fi
     printf '%s\0' "$@" > "$list.all" || return 1
     local utf8_list=false
     if [ "$tool" = 7z ] && ! $seven_zip_env 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
@@ -394,7 +416,7 @@ seven_zip_names() {
     if [ "$tool" = zip ]; then
         : > "$list.kept"
     elif [ "$utf8_list" = true ] && command -v iconv >/dev/null 2>&1; then
-        iconv -c -f UTF-8 -t UTF-8 < "$list.all" > "$list.kept" 2>/dev/null
+        iconv -c -f "$from" -t UTF-8 < "$list.all" > "$list.kept" 2>/dev/null
     else
         LC_ALL=C tr -d '\200-\377' < "$list.all" > "$list.kept" || return 1
     fi
@@ -534,6 +556,23 @@ zip_is_complete() {
         return 1
     elif [ "$stored" -lt "$expected" ]; then
         echo "Error: zip left $((expected - stored)) of $((expected)) files out of the archive."
+        return 1
+    fi
+}
+
+# Check in the output of "7z a", file $1, that 7z found every file to archive. It can leave one
+# out and still exit 0 (see seven_zip_names). It prints how many it found after "Scanning the
+# drive:", as "1 file, 2 bytes" or "1 folder, 3 files, 2 bytes", and refuses one given twice.
+seven_zip_is_complete() {
+    local found
+    found=$(LC_ALL=C awk '
+        scanned && /^([0-9]+ folders?, )?[0-9]+ files?, / { sub(/^[0-9]+ folders?, /, ""); print $1; exit }
+        /^Scanning the drive/ { scanned = 1 }' "$1" 2>/dev/null)
+    if [ -z "$found" ]; then
+        echo "Error: Could not count the files in the 7z output."
+        return 1
+    elif [ "$found" -lt "${#FILTERED_FILES[@]}" ]; then
+        echo "Error: 7z left $((${#FILTERED_FILES[@]} - found)) of ${#FILTERED_FILES[@]} files out of the archive."
         return 1
     fi
 }
@@ -3819,6 +3858,20 @@ detached_pid=""
 if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ] && ! zip_is_complete "$output"; then
     archive_status=1
 fi
+seven_zip_output=""
+seven_zip_incomplete=false
+if [ -n "$split_size" ]; then
+    [[ "$output" != *.7z ]] || seven_zip_output=$split_output_file
+elif [ "$use_7z" = true ]; then
+    seven_zip_output=$sevenz_log
+elif [ "$zip_tool" = 7z ]; then
+    seven_zip_output=$zip_log
+fi
+if [ -n "$seven_zip_output" ] && [ "${archive_status:-1}" -eq 0 ] \
+    && ! seven_zip_is_complete "$seven_zip_output"; then
+    seven_zip_incomplete=true
+    archive_status=1
+fi
 # A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.
 # zip and 7z have their own exit codes, so this is for archives tar built: a split archive
 # is built by tar unless its name ends in .zip or .7z.
@@ -3874,7 +3927,7 @@ verify_with_kind() {
 }
 
 # Name the files to archive that cannot be found any more, or read, as zip -MM stops at the
-# first (7z and tar name each one)
+# first, and 7z can leave one out without a word (else 7z and tar name each one)
 report_unusable_files() {
     local f max=20 unusable=( )
     for f in "${FILTERED_FILES[@]}"; do
@@ -4125,7 +4178,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     [ "$tar_warned" = true ] && exit 1
     exit 0
 else
-    if [ "$zip_tool" = zip ] || [[ -n "$split_size" && "$output" == *.zip ]]; then
+    if [ "$zip_tool" = zip ] || [ "$seven_zip_incomplete" = true ] \
+        || [[ -n "$split_size" && "$output" == *.zip ]]; then
         report_unusable_files
     fi
     if [ "$output_is_stream" = true ]; then

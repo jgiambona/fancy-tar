@@ -3598,12 +3598,24 @@ rm -rf "$le"
 # would match beside it, one left out with --exclude and a symlink (which a directory's
 # listing leaves out), are not archived (#108). The name ending in a space is one
 # seven_zip_names gives on the command line rather than in the list. The command --debug
-# prints has -spd as well (a split run's is written out apart from the one run).
+# prints has -spd as well (a split run's is written out apart from the one run). p7zip looks
+# a directory up as a pattern even with -spd, and takes the first match on disk: the order
+# varies, so there are several pairs (their files differ in size), and two such directories
+# archived with the one they match. The decomposed accent is one p7zip on macOS does not find
+# from a list in a directory with such names (it stores it composed, hence the sed). A file
+# deleted before 7z reads it, which 7z leaves out there with exit 0, fails the run: a 7z shim
+# deletes it.
 if command -v 7z >/dev/null 2>&1; then
   wc_dir="$TMP/wild"
-  wc_want='d/a*.txt|d/b?.txt|d/c* |d/plain.txt|'
+  mkdir -p "$TMP/wild-bin"
+  printf '#!/bin/bash\n[ "$1" != a ] || rm -f "$GONE_DIR"/gone*\nexec %q "$@"\n' "$(command -v 7z)" > "$TMP/wild-bin/7z"
+  chmod +x "$TMP/wild-bin/7z"
+  wc_want='d/*/f:6|d/a*.txt:7|d/b?.txt:7|d/c* :4|d/caf-accent:6|d/plain.txt:10|d/q?/f:6|d/qz/f:7|'
+  for wc_i in 1 2 3 4 5 6 7 8; do
+    wc_want+="n$wc_i*/u?/f:6|"
+  done
   while IFS='|' read -r wc_name wc_opts; do
-    rm -rf "$wc_dir" && mkdir -p "$wc_dir/d" "$wc_dir/tmp"
+    rm -rf "$wc_dir" && mkdir -p "$wc_dir/tmp" "$wc_dir/d/*" "$wc_dir/d/q?" "$wc_dir/d/qz"
     echo other > "$wc_dir/other"
     for wc_file in 'a*.txt' 'b?.txt' 'c* ' plain.txt a1.txt b1.txt 'c1 '; do
       echo "$wc_file" > "$wc_dir/d/$wc_file"
@@ -3611,15 +3623,39 @@ if command -v 7z >/dev/null 2>&1; then
     for wc_file in a2.txt b2.txt 'c2 '; do
       ln -s ../other "$wc_dir/d/$wc_file"
     done
+    echo plain > "$wc_dir/d/"$'cafe\xcc\x81.txt'
+    printf wanted | tee "$wc_dir/d/*/f" > "$wc_dir/d/q?/f"
+    printf sibling > "$wc_dir/d/qz/f"
+    wc_args=()
+    for wc_i in 1 2 3 4 5 6 7 8; do
+      mkdir -p "$wc_dir/n$wc_i*/u?" "$wc_dir/n${wc_i}z/uz"
+      printf wanted > "$wc_dir/n$wc_i*/u?/f"
+      printf sibling > "$wc_dir/n${wc_i}z/uz/f"
+      wc_args+=("n$wc_i*")
+    done
     wc_status=0
-    (cd "$wc_dir" && TMPDIR="$PWD/tmp" "$script_path" d $wc_opts --debug --exclude a1.txt --exclude b1.txt \
-      --exclude 'c1 ' -o "$wc_name" </dev/null >run.log 2>&1) || wc_status=$?
+    (cd "$wc_dir" && TMPDIR="$PWD/tmp" "$script_path" d "${wc_args[@]}" $wc_opts --debug --exclude a1.txt \
+      --exclude b1.txt --exclude 'c1 ' -o "$wc_name" </dev/null >run.log 2>&1) || wc_status=$?
     wc_first="$wc_dir/$wc_name"
     [ -e "$wc_first" ] || wc_first="$wc_first.001"
-    wc_got=$(7z l -ba -slt -spd -ppw "$wc_first" </dev/null 2>/dev/null | sed -n 's/^Path = //p' | LC_ALL=C sort | tr '\n' '|')
+    wc_got=$(7z l -ba -slt -spd -ppw "$wc_first" </dev/null 2>/dev/null \
+      | LC_ALL=C awk '/^Path = / { path = substr($0, 8) } /^Size = / { print path ":" $3 }' \
+      | LC_ALL=C sed 's|^d/caf.*\.txt:|d/caf-accent:|' | LC_ALL=C sort | tr '\n' '|')
     wc_printed=$(grep -A1 '^🔧 Creating .*:$' "$wc_dir/run.log" | grep -c ' 7z a .*-spd ' || true)
     if [ "$wc_status" -ne 0 ] || [ "$wc_got" != "$wc_want" ] || [ "$wc_printed" -ne 1 ]; then
       echo "❌ 7z wildcard name test failed ($wc_opts: status $wc_status, stored '$wc_got', printed with -spd: $wc_printed)"
+      FAILED=1
+    fi
+    mkdir -p "$wc_dir/g" "$wc_dir/out"
+    echo kept > "$wc_dir/g/kept.txt"
+    echo gone > "$wc_dir/g/gone*.txt"
+    wc_status=0
+    wc_out=$(PATH="$PWD/$TMP/wild-bin:$PATH" GONE_DIR="$PWD/$wc_dir/g" $SCRIPT "$wc_dir/g" $wc_opts \
+      -o "$wc_dir/out/$wc_name" </dev/null 2>&1) || wc_status=$?
+    if [ "$wc_status" -ne 2 ] || [ -n "$(ls -A "$wc_dir/out")" ] \
+      || [[ "$wc_out" != *"7z left 1 of 2 files out"*"cannot be found"*"gone*.txt'"* ]]; then
+      echo "❌ 7z deleted file test failed ($wc_opts: status $wc_status)"
+      echo "$wc_out" | tail -5
       FAILED=1
     fi
   done <<'EOF'
@@ -3629,7 +3665,7 @@ w.7z|--7z --split-size=1K
 w.7z|--7z --split-size=1K --password=pw
 w.zip|--zip --password=pw
 EOF
-  rm -rf "$wc_dir"
+  rm -rf "$wc_dir" "$TMP/wild-bin"
 else
   echo "ℹ️  Skipped 7z wildcard name test (7z not installed)"
 fi
