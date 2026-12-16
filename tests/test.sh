@@ -900,6 +900,7 @@ for opts in --zip --7z; do
     echo "$wide_out" | grep -E 'Archive size|rror|Output file'
     FAILED=1
   fi
+  rm -f "$TMP/wide/w.zip.txt"
   if [ "$opts" = --7z ] && ! (ulimit -Sn 256; cd "$TMP/wide" \
     && wide_raise=$(printf '%s\n' "$wide_out" | sed -n 's/.*first run: \(ulimit -Sn [0-9]*\))$/\1/p') \
     && [ -n "$wide_raise" ] && $wide_raise && 7z t w.7z.001 </dev/null >/dev/null 2>&1); then
