@@ -2135,6 +2135,7 @@ case "$tool:\$FAIL:\$*" in
   rm:*:-rf*) ;;
   mv:mv-copies:*/.fancy-tar.*) [ "\$1" != -f ] || shift; exec cp "\$@" ;;
   mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
+  openssl:mark:enc\ *) for arg; do case "\$arg" in */.fancy-tar.*) rm -f "\${arg%/*}"/.run.* ;; esac; done; exit 1 ;;
   gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
   7z:volume:a\ *)
     # Leave no volume
@@ -2181,6 +2182,7 @@ openssl|mv|1|a.tar.gz|Could not finish the encryption|--encrypt=openssl --passwo
 openssl|mv|0|a.tar.gz|Could not finish the encryption|--encrypt=openssl --password=pw
 openssl|rm|1|a.tar.gz|Could not remove the working file|--encrypt=openssl --password=pw
 openssl|encrypt|0|a.tar.gz|encrypted archive is missing or empty|--encrypt=openssl --password=pw
+openssl|mark|1|a.tar.gz|Failed to encrypt|--encrypt=openssl --password=pw
 openssl|stray left.over|0|a.tar.gz|Unexpected file|--encrypt=openssl --password=pw
 gpg|rm|1|a.tar.gz|Could not remove the working file|--encrypt=gpg --password=pw --hash
 gpg|rm|0|a.tar.gz|Could not remove the working file|--encrypt=gpg --password=pw
@@ -2218,18 +2220,19 @@ openssl|rm-all|a.tar.gz|a.tar.gz
 openssl|rm-all encrypt|a.tar.gz|a.tar.gz
 gpg|rm-all encrypt|a.tar.gz.gpg|a.tar.gz.tmp
 EOF
-# The ._NAME that macOS writes beside NAME on some volumes does not stop it
-if command -v openssl >/dev/null 2>&1; then
+# The ._NAME that macOS writes beside NAME on some volumes does not stop it, nor a .DS_Store
+for stray in ._a.tar.gz .DS_Store; do
+  command -v openssl >/dev/null 2>&1 || continue
   rm -rf "$fs_dir/o" && mkdir -p "$fs_dir/o"
   fs=0
-  fo=$(FAIL="stray ._a.tar.gz" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password=pw \
+  fo=$(FAIL="stray $stray" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password=pw \
     -o "$fs_dir/o/a.tar.gz" 2>&1 </dev/null) || fs=$?
   if [ "$fs" -ne 0 ] || [ ! -s "$fs_dir/o/a.tar.gz" ]; then
-    echo "❌ ._NAME file beside the archive test failed (status $fs)"
+    echo "❌ $stray beside the archive test failed (status $fs)"
     echo "$fo" | tail -3
     FAILED=1
   fi
-fi
+done
 
 # --recipient (also unsplit, with names that hold spaces, quotes and $( )), and a split tar
 # for --recipient: every part is encrypted to the key, and the joined parts

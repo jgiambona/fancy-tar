@@ -3309,8 +3309,8 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# An empty file this run puts in the staging directory: without it, the directory was replaced by
-# another one during the run, which is then left alone
+# A small file this run puts in the staging directory: without it (and the archive to encrypt),
+# the directory was replaced by another one during the run, which is then left alone
 stage_mark=""
 # The archive that gpg or openssl is to encrypt, until it has been encrypted and removed
 to_encrypt=""
@@ -3333,7 +3333,7 @@ if [ "$output_is_stream" != true ]; then
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     stage_mark="$stage/.run.${stage##*.}"
-    if ! { : > "$stage_mark"; } 2>/dev/null; then
+    if ! { echo "fancy-tar is running" > "$stage_mark"; } 2>/dev/null; then
         echo "Error: Cannot write to the working directory '$stage'."
         exit 2
     fi
@@ -3378,9 +3378,10 @@ only_expected_staged() {
     for f in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
         [ "$f" -ef "$stage_mark" ] || [ "$f" -ef "$output" ] || [ "$f" -ef "$output.sha256" ] \
             || { [ -n "$manifest_format" ] && [ "$f" -ef "$manifest_file" ]; } && continue
-        # (macOS keeps a file's extended attributes in ._NAME on exFAT and some network volumes)
+        # (macOS keeps a file's extended attributes in ._NAME on exFAT and some network volumes,
+        # and Finder writes a .DS_Store in a directory it shows)
         name="${f##*/}"
-        [[ "$name" == ._* && -e "$stage/${name#._}" ]] && continue
+        [[ "$name" == .DS_Store || ( "$name" == ._* && -e "$stage/${name#._}" ) ]] && continue
         echo "Error: Unexpected file '$f'."
         ok=false
     done
@@ -3988,7 +3989,9 @@ cleanup_on_exit() {
             keep_stage=false
         fi
     fi
-    if [ -n "$stage_mark" ] && [ -e "$stage" ] && [ ! -e "$stage_mark" ]; then
+    # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
+    [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
+    if [ -n "$stage_mark" ] && [ -e "$stage" ] && [ ! -e "$stage_mark" ] && [ ! -e "$to_encrypt" ]; then
         [ "$keep_stage" = true ] \
             || echo "⚠️  The working directory '$stage' was replaced during the run; it is left as it is."
     elif [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
