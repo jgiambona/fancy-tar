@@ -3754,6 +3754,9 @@ run_apart() {
     { "$@" >&8 8>&- & } 8> "$out" 2>/dev/null
     set +m
     wait $!
+    # (a trap that ends this wait early can leave bash 3.2 with its own handler for Ctrl-C,
+    # which then does nothing)
+    trap 'exit 130' INT
 }
 # Show what the job has written to its errors file since the last time (descriptor 6)
 show_job_errors() {
