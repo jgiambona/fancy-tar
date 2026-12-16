@@ -25,7 +25,7 @@
 - **Names holding `*` or `?`**, of files or directories, are archived by 7z (`--7z`, split or not, and `--zip` with a password) as names. 7z read them as patterns, so other files that matched went into the archive too, also ones left out with `--exclude`. ([#108](https://github.com/jgiambona/fancy-tar/issues/108))
 - **Files 7z does not find** beside a name holding `*` or `?` fail the run with exit 2. 7z left them out without a word and the run reported success: a file deleted before 7z read it or, with p7zip, one given through a symlink to a directory. On macOS, names with decomposed accents there are now archived. ([#108](https://github.com/jgiambona/fancy-tar/issues/108))
 - **Names 7z gets on its command line** (such as one ending in a space) keep their directory in the archive when its name starts with `@` or `-`. ([#108](https://github.com/jgiambona/fancy-tar/issues/108))
-- **A directory that cannot be listed completely** stops the run with exit 2 and nothing written, in every format. The files of a subdirectory that could not be read were left out, and the run reported success. `--exclude` does not skip such a directory; the README shows how to archive the rest with `--files-from`. ([#96](https://github.com/jgiambona/fancy-tar/issues/96))
+- **A directory that cannot be listed completely** stops the run with exit 2 and nothing written, in every format. The files of a subdirectory that could not be read were left out, and the run reported success. `--exclude` does not skip such a directory; to archive the rest, give the other files and directories as inputs. ([#96](https://github.com/jgiambona/fancy-tar/issues/96))
 
 ## [1.9.0] - 2026-12-14
 

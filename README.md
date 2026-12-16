@@ -467,11 +467,10 @@ fancy-tar project/ --debug --exclude="*.log" -o debug_filtered.tar.gz
 
 **File names with a line break:** fancy-tar does not archive a file with a line break in its name or path, whether it is in a directory, matched by a `--files-from` pattern or given as an argument. It stops with exit 2 and shows the name. `--exclude` and `--include` do not skip such a file: rename or move it first.
 
-**Directories that cannot be read:** when a directory cannot be listed completely (it has a subdirectory you may not read, or one that goes away meanwhile), fancy-tar stops with exit 2 and writes nothing, rather than leave files out. The message from `find` names what it could not read. `--exclude` does not help, as it matches the names of files, not of directories. With `--no-recurse`, subdirectories are not listed, so they do not matter. To archive the rest, list the files without that directory:
+**Directories that cannot be read:** when a directory cannot be listed completely (it has a subdirectory that you may not read, or that is removed during the listing), fancy-tar stops with exit 2 and writes nothing, rather than leave files out. The message before the error names what could not be read. `--exclude` does not help, as it matches the names of files, not of directories. With `--no-recurse`, subdirectories are not listed, so they do not matter. To archive the rest, give the other files and directories in it as inputs:
 
 ```sh
-find project -name private -prune -o -type f -print > files.txt &&
-  fancy-tar --files-from files.txt -o project.tar.gz
+fancy-tar project/src project/docs project/README.md -o project.tar.gz
 ```
 
 **Format for --files-from:**

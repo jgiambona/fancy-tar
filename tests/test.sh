@@ -1274,9 +1274,10 @@ fi
 # A directory that cannot be listed completely stops the run with exit 2 and nothing written
 # (#96): its files were left out, with exit 0. The old archive stays, with --force too.
 ul="$PWD/$TMP/unlisted"
-mkdir -p "$ul/in/locked" "$ul/top" "$ul/lines" "$ul/out" "$ul/bin"
+mkdir -p "$ul/in/locked" "$ul/in/more" "$ul/top" "$ul/lines" "$ul/out" "$ul/bin"
 echo a > "$ul/in/a.txt"
 echo b > "$ul/in/locked/b.txt"
+echo c > "$ul/in/more/c.txt"
 echo t > "$ul/top/t.txt"
 echo n > "$ul/lines/$(printf 'two\nlines')"
 # A find that fails after listing everything, which root gets too
@@ -1298,7 +1299,7 @@ ul_check() {
   if [ "$want" -eq 2 ]; then
     [ "$(cat "$ul/out/a.$ul_ext")" = old ] || bad+=" the old archive is gone;"
     [[ "$out" != *"created successfully"* ]] || bad+=" reported as created;"
-    # One reason is given, the right one
+    # Two errors: the one reason, and "File filtering failed"
     [ "$(printf '%s\n' "$out" | grep -c '^Error: ')" -eq 2 ] || bad+=" other errors;"
   elif [ "$(cat "$ul/out/a.$ul_ext")" = old ]; then
     bad+=" no archive;"
@@ -1329,15 +1330,20 @@ for ul_ext in tar.gz zip 7z; do
     echo "ℹ️  Skipped unreadable directory test ($ul_ext: root reads every directory)"
     continue
   fi
-  chmod 000 "$ul/in/locked"
-  ul_check "subdirectory" 2 "Error: The directory 'in' could not be listed completely." in
-  ul_check "subdirectory, --exclude" 2 "Error: The directory 'in' could not be listed completely." in --exclude locked
-  # It is not listed with --no-recurse, so it does not matter there
-  ul_check "subdirectory, --no-recurse" 0 "" in --no-recurse
-  ul_check "input, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
-  # The way around it that the documentation gives
-  (cd "$ul" && find in -name locked -prune -o -type f -print > files.txt)
-  ul_check "list without it" 0 "" --files-from files.txt
+  # 444: its names can be read, but not what they are. macOS's find passes over them, exit 0.
+  for ul_mode in 000 444; do
+    chmod "$ul_mode" "$ul/in/locked"
+    ul_check "subdirectory, $ul_mode" 2 "Error: The directory 'in' could not be listed completely." in
+    ul_check "subdirectory, $ul_mode, named" 2 "/in/locked" in
+    ul_check "subdirectory, $ul_mode, --exclude" 2 "Error: The directory 'in' could not be listed completely." in --exclude locked
+    # It is not listed with --no-recurse, so it does not matter there
+    ul_check "subdirectory, $ul_mode, --no-recurse" 0 "Total files: 1" in --no-recurse
+    # The way around it that the documentation gives
+    ul_check "the other parts, $ul_mode" 0 "Total files: 2" in/a.txt in/more
+    # (GNU find lists the names in a 444 one given as an input; then the archiver fails)
+    [ "$ul_mode" = 000 ] || continue
+    ul_check "input, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+  done
   chmod 755 "$ul/in/locked"
 done
 rm -rf "$ul"
@@ -4493,6 +4499,11 @@ tf_unwritable() {
   out=$(cd "${tf_dir:-$tf}" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "${tf_run[@]}" "$script_path" "$@" </dev/null 2>&1) || status=$?
   if ! printf '%s\n' "$out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")$(ls "$tf/full" | grep '^tmp')" ]; then
     echo "❌ Temporary files test failed (unwritable list, $name: status $status, left: $(ls -A "$tf/o"; ls "$tf/full" | grep '^tmp'); $(printf '%s\n' "$out" | tail -n 1))"
+    FAILED=1
+  fi
+  # find fails too, when the loop that reads it ends: that is not the reason
+  if [[ "$out" == *"could not be listed completely"* ]]; then
+    echo "❌ Temporary files test failed (unwritable list, $name: find is blamed as well)"
     FAILED=1
   fi
   tf_check "unwritable list, $name" "$status" 2

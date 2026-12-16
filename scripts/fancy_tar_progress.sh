@@ -2330,9 +2330,23 @@ filter_files() {
             
             if [ -d "$resolved_source" ]; then
                 find_args=("$resolved_source")
-                # Only files in current directory
-                [ "$no_recurse" = true ] && find_args+=(-maxdepth 1)
-                find "${find_args[@]}" -type f -print0 | while IFS= read -r -d '' file; do
+                if [ "$no_recurse" = true ]; then
+                    # Only files in current directory
+                    find_args+=(-maxdepth 1 -type f -print0)
+                else
+                    # macOS's find says nothing, and exits 0, when it can read a subdirectory
+                    # but not search it (mode 444), and passes over what is in it. This makes
+                    # it fail. (One that cannot be read it reports itself.)
+                    find_args+=(-type f -print0 -o -type d -exec sh -c '
+                        status=0
+                        for dir; do
+                            [ ! -r "$dir" ] || [ -e "$dir/." ] || [ ! -d "$dir" ] && continue
+                            printf "%s: Permission denied\n" "$dir" >&2
+                            status=1
+                        done
+                        exit $status' sh {} +)
+                fi
+                find "${find_args[@]}" | while IFS= read -r -d '' file; do
                     # Not this list itself, when the temporary directory is in the source
                     [ "$file" -ef "$all_files_list" ] && continue
                     # (the whole path, so also the working directory's own name)
