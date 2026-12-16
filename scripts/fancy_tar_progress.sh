@@ -1927,10 +1927,10 @@ get_next_filename() {
     echo "$new_name"
 }
 
-# Function to convert bytes to human readable format
+# Function to convert bytes to human readable format: one decimal place like Finder, cut and
+# not rounded, so that every size line shows the same bytes the same way (#74)
 human_readable_size() {
     local bytes=$1
-    local precision=${2:-1}  # Default to 1 decimal place like Finder
     local base=1000  # Use 1000 instead of 1024 to match Finder
     local units=("B" "KB" "MB" "GB" "TB" "PB")
     local unit=0
@@ -1942,9 +1942,9 @@ human_readable_size() {
         ''|.|*[!0-9.]*|*.*.*) echo "n/a"; return ;;
     esac
 
-    # A whole number of bytes at one decimal place is formatted in the shell (format_size),
-    # up to 18 digits (bash arithmetic stops at 2^63)
-    if [ "$precision" = 1 ] && [[ "$bytes" != *.* ]] && [ ${#bytes} -le 18 ]; then
+    # A whole number of bytes is formatted in the shell (format_size), up to 18 digits (bash
+    # arithmetic stops at 2^63)
+    if [[ "$bytes" != *.* ]] && [ ${#bytes} -le 18 ]; then
         local size_text
         format_size "$bytes"
         echo "$size_text"
@@ -1954,7 +1954,7 @@ human_readable_size() {
     # Use bc for floating point arithmetic
     size=$bytes
     while [ $(echo "$size >= $base" | bc -l) -eq 1 ] && [ $unit -lt $((${#units[@]} - 1)) ]; do
-        size=$(echo "scale=$precision; $size / $base" | bc -l)
+        size=$(echo "scale=1; $size / $base" | bc -l)
         unit=$((unit + 1))
     done
 
@@ -2536,8 +2536,8 @@ if [ $file_count -eq 0 ]; then
     exit 2
 fi
 
-# Convert total size to human readable format for display with higher precision
-human_total_size=$(human_readable_size $total_size 3)
+# Convert total size to human readable format for display
+human_total_size=$(human_readable_size "$total_size")
 
 # Display initial information
 echo "📁 Total files: $file_count"

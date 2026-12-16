@@ -3180,8 +3180,8 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
   [ -e "$le/out/skip.log" ] && le_bad+=" skip.log"
   # The total counts every file but skip.log, - included (GNU stat would give stdin's size)
   le_total=$(cd "$le/in" && cat -- ./- ./-C ./*.txt 2>/dev/null | wc -c | tr -d ' ')
-  le_shown=$(cd "$le" && eval "$(sed -n '/^human_readable_size() {/,/^}/p' "$script_path")" \
-    && human_readable_size "$le_total" 3)
+  le_shown=$(cd "$le" && eval "$(sed -n '/^human_readable_size() {/,/^}/p; /^format_size() {/,/^}/p' "$script_path")" \
+    && human_readable_size "$le_total")
   grep -qF "Total size: $le_shown" "$le/run.log" || le_bad+=" (total not $le_shown)"
   if [ "$le_status" -ne 0 ] || [ -n "$le_bad" ]; then
     echo "❌ List edge name test failed ($le_opts in $le_locale: status $le_status, wrong:$le_bad)"
@@ -3939,6 +3939,22 @@ if [ -n "$de_locale" ]; then
 else
   echo "ℹ️  Skipped verbose listing locale test (no de_DE.UTF-8 locale)"
 fi
+# The header's total is cut to one decimal place like the size in the listing, not rounded (#74)
+while IFS='|' read -r vb_bytes vb_size; do
+  head -c "$vb_bytes" /dev/zero > "$vb/total"
+  vb_status=0
+  vb_out=$($SCRIPT "$vb/total" --verbose -o "$vb/o4.tar.gz" -f </dev/null 2>&1) || vb_status=$?
+  if [ "$vb_status" -ne 0 ] || ! vb_has "$vb_out" 001 "total ($vb_size)" \
+    || ! printf '%s\n' "$vb_out" | grep -qxF "📦 Total size: $vb_size"; then
+    echo "❌ Total size test failed ($vb_bytes bytes: status $vb_status, expected $vb_size, $(printf '%s\n' "$vb_out" | grep -F 'Total size: ' || true))"
+    FAILED=1
+  fi
+done <<'EOF'
+999|999B
+1999|1.9KB
+999999|999.9KB
+1299999|1.2MB
+EOF
 rm -rf "$vb"
 fi
 
