@@ -1335,7 +1335,7 @@ for ul_ext in tar.gz zip 7z; do
   for ul_mode in 000 444; do
     chmod "$ul_mode" "$ul/in/locked"
     ul_check "subdirectory, $ul_mode" 2 "Error: The directory 'in' could not be listed completely." in
-    TERM=xterm-256color CLICOLOR=1 CLICOLOR_FORCE=1 \
+    TERM=xterm-256color TERMINFO=/usr/share/terminfo CLICOLOR=1 CLICOLOR_FORCE=1 \
       ul_check "subdirectory, $ul_mode, color forced" 2 "Error: The directory 'in' could not be listed completely." in
     ul_check "subdirectory, $ul_mode, named" 2 "/in/locked" in
     ul_check "subdirectory, $ul_mode, --exclude" 2 "Error: The directory 'in' could not be listed completely." in --exclude locked
@@ -1343,9 +1343,10 @@ for ul_ext in tar.gz zip 7z; do
     ul_check "subdirectory, $ul_mode, --no-recurse" 0 "Total files: 1" in --no-recurse
     # The way around it that the documentation gives
     ul_check "the other parts, $ul_mode" 0 "Total files: 2" in/a.txt in/more
-    # (GNU find lists the names in a 444 one given as an input; then the archiver fails)
-    [ "$ul_mode" = 000 ] || continue
-    ul_check "input, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+    ul_check "input, $ul_mode, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+    # (macOS's find then says nothing about the input itself either)
+    COMMAND_MODE=legacy \
+      ul_check "input, $ul_mode, --no-recurse, legacy" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
   done
   chmod 755 "$ul/in/locked"
   # Nothing is left out when there is nothing in it
