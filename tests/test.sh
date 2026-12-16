@@ -3575,6 +3575,55 @@ if [ -n "$(ls -A "$tf/-dash")" ] || ! printf '%s\n' "$tf_out" | grep -q 'Split a
   FAILED=1
 fi
 tf_check "-dash" "$tf_status" 0
+# A list of names or patterns that cannot be written in full stops the run (#83). A file size
+# limit of 2 or 4 KB stands in for a full disk; each line is 64 bytes, so the lists were cut
+# between two names, and the files left were archived as if they were all.
+mkdir "$tf/full" "$tf/few"
+for ((i = 1; i <= 100; i++)); do
+  : > "$tf/full/$(printf '%058d' "$i")"
+  printf '%063d\n' "$i"
+done > "$tf/patterns"
+echo a > "$tf/few/a.txt"
+echo b > "$tf/few/b.txt"
+(cd "$tf" && printf '%s\n' full/* > full-names && echo 'full/*' > full-pattern)
+tf_limited() { trap '' XFSZ; ulimit -f 4; "$@"; }
+# macOS applies the limit to a file kept open, but not to one opened again for each line
+(tf_limited eval 'while IFS= read -r line; do printf "%s\n" "$line" >> "$tf/probe"; done < "$tf/patterns"') 2>/dev/null || true
+tf_reopened=true
+cmp -s "$tf/patterns" "$tf/probe" && tf_reopened=false
+for tf_case in directory no-recursion arguments files-from files-from-pattern exclude include; do
+  tf_args=()
+  case "$tf_case" in
+    directory) tf_args=(full) ;;
+    no-recursion) tf_args=(--no-recursion full) ;;
+    *)
+      if [ "$tf_reopened" = false ]; then
+        echo "ℹ️  Skipped unwritable list test ($tf_case: the file size limit does not stop >> here)"
+        continue
+      fi
+      ;;
+  esac
+  case "$tf_case" in
+    arguments) for i in "$tf/full"/*; do tf_args+=("full/${i##*/}"); done ;;
+    files-from) tf_args=(--files-from full-names) ;;
+    files-from-pattern) tf_args=(--files-from full-pattern) ;;
+    # The pattern that counts is the last, which the cut list does not have
+    exclude|include)
+      while IFS= read -r line; do tf_args+=("--$tf_case" "$line"); done < "$tf/patterns"
+      tf_args+=("--$tf_case" b.txt)
+      [ "$tf_case" = exclude ] || tf_args=(--include a.txt "${tf_args[@]}")
+      tf_args+=(few)
+      ;;
+  esac
+  tf_status=0
+  tf_out=$(cd "$tf" && tf_limited env TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "$script_path" "${tf_args[@]}" \
+    -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
+  if ! printf '%s\n' "$tf_out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")" ]; then
+    echo "❌ Temporary files test failed (unwritable list, $tf_case: $(tar -tzf "$tf/o/a.tar.gz" 2>/dev/null | grep -c '[^/]$') files archived, no error)"
+    FAILED=1
+  fi
+  tf_check "unwritable list, $tf_case" "$tf_status" 2
+done
 # --debug keeps its logs, in its own directory, and nothing else stays
 for tf_tool in zip 7z; do
   if ! command -v "$tf_tool" >/dev/null 2>&1; then

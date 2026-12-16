@@ -2112,6 +2112,14 @@ is_binary() {
     fi
 }
 
+# Say that a list in run_dir could not be written or read, and fail. A name dropped there (a
+# full disk) would be missing from the archive, or an exclude pattern ignored, with nothing
+# else to show it, so every write in filter_files is checked.
+list_failed() {
+    echo "Error: Could not write the list of files to archive."
+    return 1
+}
+
 # Function to filter files based on --exclude, --include, and --files-from patterns
 filter_files() {
     local input_files=("$@")
@@ -2119,7 +2127,7 @@ filter_files() {
     
     # Create a temporary file to store all candidate files
     local all_files_list="$run_dir/all_files.txt"
-    : > "$all_files_list"
+    : > "$all_files_list" || list_failed || return 1
     
     # Get current directory for path conversion
     # find gives physical paths (the sources are resolved with realpath), so they are made
@@ -2159,9 +2167,9 @@ filter_files() {
                 find "$resolved_source" -maxdepth 1 -type f | while IFS= read -r file; do
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
-                        printf '%s\n' "${file#"$current_dir"/}"
+                        printf '%s\n' "${file#"$current_dir"/}" || exit 1
                     else
-                        printf '%s\n' "$file"
+                        printf '%s\n' "$file" || exit 1
                     fi
                 done >&8 8>&-
             else
@@ -2171,15 +2179,15 @@ filter_files() {
                     [ "$file" -ef "$all_files_list" ] && continue
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
-                        printf '%s\n' "${file#"$current_dir"/}"
+                        printf '%s\n' "${file#"$current_dir"/}" || exit 1
                     else
-                        printf '%s\n' "$file"
+                        printf '%s\n' "$file" || exit 1
                     fi
                 done >&8 8>&-
-            fi 8>> "$all_files_list" || return 1
+            fi 8>> "$all_files_list" || list_failed || return 1
         else
             # Single file - use the original source path for tar
-            echo "$original_source" >> "$all_files_list"
+            printf '%s\n' "$original_source" >> "$all_files_list" || list_failed || return 1
         fi
     done
     
@@ -2195,7 +2203,7 @@ filter_files() {
             echo "⚠️  --files-from gives the files to archive; the input arguments are ignored: ${input_files[*]}" >&2
         fi
         # Create a new list from the files-from file
-        : > "$all_files_list"
+        : > "$all_files_list" || list_failed || return 1
         local files_from_ifs file_matched
         # The last line counts even without a newline after it
         while IFS= read -r line || [ -n "$line" ]; do
@@ -2222,7 +2230,8 @@ filter_files() {
                     fi
                     if [ -f "$file" ] && [ ! "$file" -ef "$all_files_list" ]; then
                         # Use the original file path as provided
-                        printf '%s\n' "$file" >> "$all_files_list"
+                        printf '%s\n' "$file" >> "$all_files_list" \
+                            || { IFS=$files_from_ifs; list_failed; return 1; }
                         file_matched=true
                     fi
                 done
@@ -2234,7 +2243,7 @@ filter_files() {
                 # Direct file path
                 if [ -f "$line" ]; then
                     # Use the original file path as provided
-                    printf '%s\n' "$line" >> "$all_files_list"
+                    printf '%s\n' "$line" >> "$all_files_list" || list_failed || return 1
                 else
                     echo "⚠️  Skipped '$line' from --files-from: not a file (directories are not walked)" >&2
                 fi
@@ -2245,15 +2254,15 @@ filter_files() {
     # Apply --exclude patterns
     if [ ${#exclude_patterns[@]} -gt 0 ]; then
         local exclude_list="$run_dir/exclude_list.txt"
-        : > "$exclude_list"
+        : > "$exclude_list" || list_failed || return 1
         
         for pattern in "${exclude_patterns[@]}"; do
-            printf '%s\n' "$pattern" >> "$exclude_list"
+            printf '%s\n' "$pattern" >> "$exclude_list" || list_failed || return 1
         done
         
         # Filter out excluded files
         local temp_list="$run_dir/temp_list.txt"
-        : > "$temp_list"
+        : > "$temp_list" || list_failed || return 1
         
         while IFS= read -r file; do
             local excluded=false
@@ -2263,27 +2272,27 @@ filter_files() {
                     excluded=true
                     break
                 fi
-            done < "$exclude_list"
+            done < "$exclude_list" || list_failed || return 1
             if [ "$excluded" = false ]; then
-                printf '%s\n' "$file" >> "$temp_list"
+                printf '%s\n' "$file" >> "$temp_list" || list_failed || return 1
             fi
-        done < "$all_files_list"
+        done < "$all_files_list" || list_failed || return 1
         
-        mv "$temp_list" "$all_files_list"
+        mv "$temp_list" "$all_files_list" || list_failed || return 1
     fi
     
     # Apply --include patterns (if specified, only include matching files)
     if [ ${#include_patterns[@]} -gt 0 ]; then
         local include_list="$run_dir/include_list.txt"
-        : > "$include_list"
+        : > "$include_list" || list_failed || return 1
         
         for pattern in "${include_patterns[@]}"; do
-            printf '%s\n' "$pattern" >> "$include_list"
+            printf '%s\n' "$pattern" >> "$include_list" || list_failed || return 1
         done
         
         # Filter to only included files
         local temp_list="$run_dir/temp_list.txt"
-        : > "$temp_list"
+        : > "$temp_list" || list_failed || return 1
         
         while IFS= read -r file; do
             local included=false
@@ -2293,13 +2302,13 @@ filter_files() {
                     included=true
                     break
                 fi
-            done < "$include_list"
+            done < "$include_list" || list_failed || return 1
             if [ "$included" = true ]; then
-                printf '%s\n' "$file" >> "$temp_list"
+                printf '%s\n' "$file" >> "$temp_list" || list_failed || return 1
             fi
-        done < "$all_files_list"
+        done < "$all_files_list" || list_failed || return 1
         
-        mv "$temp_list" "$all_files_list"
+        mv "$temp_list" "$all_files_list" || list_failed || return 1
     fi
     
     # Read filtered files into array
@@ -2307,7 +2316,7 @@ filter_files() {
         if [ -n "$file" ]; then
             filtered_files+=("$file")
         fi
-    done < "$all_files_list"
+    done < "$all_files_list" || list_failed || return 1
     
     # Return filtered files via global variable
     FILTERED_FILES=("${filtered_files[@]}")
