@@ -4689,6 +4689,42 @@ EOF
     tf_on_terminal "PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=gzip -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
     tf_check "compressed archive to a terminal" "$(cat "$tf/tty-status" 2>/dev/null || echo did not end)" 2
   fi
+  # A run in the background of such a terminal shows a message of gzip and ends. While fancy-tar
+  # shows it, it ignores SIGTTOU; no command it starts does, also when SIGTERM comes just then.
+  if command -v pv >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1; then
+    mkdir "$tf/ttou"
+    printf '#!/bin/bash\necho "a message" >&2\nsleep 0.5\nPATH=${PATH#*:} exec gzip "$@"\n' > "$tf/ttou/gzip"
+    for tf_tool in sleep rm; do
+      cat > "$tf/ttou/$tf_tool" <<EOF
+#!/bin/bash
+perl -e 'print "$tf_tool ", \$SIG{TTOU} || "DEFAULT", "\n"' >> $(printf '%q' "$tf/ttou.log")
+PATH=\${PATH#*:} exec $tf_tool "\$@"
+EOF
+    done
+    chmod +x "$tf/ttou"/*
+    cat > "$tf/ttou.sh" <<'EOF'
+unset BASH_ENV
+set -T
+trap 'case "$BASH_COMMAND" in "printf '"'%s'"' \"\$text\""*) kill -TERM $$ ;; esac' DEBUG
+EOF
+    tf_run="PATH=$(printf '%q' "$tf/ttou"):\$PATH $(printf '%q' "$script_path") in --use=gzip -o o/a.tar.gz >/dev/null"
+    for tf_case in message:0 signal:143; do
+      rm -f "$tf/ttou.log"
+      if [ "$tf_case" = message:0 ]; then
+        tf_job="stty tostop; $tf_run & wait \$!"
+      else
+        tf_job="BASH_ENV=$(printf '%q' "$tf/ttou.sh") $tf_run"
+      fi
+      tf_on_terminal "cd $(printf '%q' "$tf"); set -m; $tf_job; echo \$? > tty-status"
+      tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
+      # (a run that was stopped is still there)
+      [ -n "$tf_status" ] || pkill -KILL -f "$tf/ttou" 2>/dev/null || true
+      [ "$tf_case" != message:0 ] || grep -q 'a message' "$tf/tty.out" || tf_status="$tf_status, no message"
+      grep -q '^rm DEFAULT' "$tf/ttou.log" 2>/dev/null || tf_status="$tf_status, no rm was seen"
+      ! grep -q IGNORE "$tf/ttou.log" 2>/dev/null || tf_status="$tf_status, a command ignored SIGTTOU"
+      tf_check "SIGTTOU while output is shown, ${tf_case%:*}" "${tf_status:-did not end}" "${tf_case#*:}"
+    done
+  fi
   # On a terminal: with a ps that fails, pv's progress is shown; with a date that has no %N, the
   # time counts seconds; and with noclobber from the environment, the archive is written
   mkdir "$tf/odd"

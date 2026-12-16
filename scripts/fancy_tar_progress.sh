@@ -3765,7 +3765,8 @@ pause_job() {
     [ -z "$untied" ] || kill -s STOP -- -"$untied" 2>/dev/null
     trap - TSTP
     kill -s TSTP "$$"
-    # Continued
+    # Continued, in front of the terminal (fg) or not (bg)
+    job_in_front=""
     job_paused=false
     trap 'job_paused=true' TSTP
     [ -z "$untied" ] || kill -s CONT -- -"$untied" 2>/dev/null
@@ -3803,12 +3804,15 @@ read_apart() {
     run_apart "$run_dir/$var" "$@"
     { read -r "$var" < "$run_dir/$var"; } 2>/dev/null
 }
-# Show what is new on descriptor $1, the job's errors or progress
+# Show what is new on descriptor $1, the job's errors or progress. (With SIGTTOU ignored, so that
+# stty tostop cannot stop the run here when it is in the background after all.)
 show_new() {
     local text
+    trap '' TTOU
     while { IFS= LC_ALL=C read -r -d '' -n 4096 text <&"$1"; } 2>/dev/null || [ -n "$text" ]; do
         printf '%s' "$text" >&2
     done
+    trap - TTOU
 }
 # Set job_in_front to whether this run is in front of its terminal, has none, or cannot tell
 look_in_front() {
@@ -3917,6 +3921,8 @@ cleanup_on_exit() {
     fi
     # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
     trap '' INT TERM HUP TSTP
+    # (a signal may have come in show_new, and what runs below would get its setting)
+    trap - TTOU
     stop_job
     cleanup_progress
     rm -rf "$run_dir"
