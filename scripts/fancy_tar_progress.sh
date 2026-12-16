@@ -3102,14 +3102,14 @@ refuse_if_empty_password() {
         *) return 0 ;;
     esac
     # Only 7z's refusal to open its files (status 2, which other errors have too, and "Wrong
-    # password") shows they are protected
+    # password", before the name of a file) shows they are protected
     start_job "$run_dir/check.out" seven_zip_fed 0 t -spd -p "$1"
     wait_job
     status=$?
     if [ "$status" -eq 0 ]; then
         echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
         return 1
-    elif [ "$status" -ne 2 ] || ! LC_ALL=C grep -q 'Wrong password' "$run_dir/check.out"; then
+    elif [ "$status" -ne 2 ] || ! LC_ALL=C grep -q '^ERROR: [^:/]*Wrong password[?]* : ' "$run_dir/check.out"; then
         echo "Error: 7z could not test '$(shown "$1")', so it cannot be checked."
         return 1
     fi
@@ -3814,7 +3814,7 @@ look_in_front() {
     { : < /dev/tty; } 2>/dev/null || return
     read_apart state ps -o stat= -p "$$"
     case "$state" in
-        ""|*+*) ;;
+        *+*) ;;
         *) job_in_front=false ;;
     esac
 }

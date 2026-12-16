@@ -4451,32 +4451,38 @@ EOF
 else
   echo "ℹ️  Skipped no more processes test (root has no such limit)"
 fi
-# A zip that 7z made without the password is refused when the check of it cannot run 7z either:
-# the 7z that archives gets an empty password, and leaves a directory where the check would
-# record the PID of its 7z
+# A zip that 7z made without the password is refused when the check of it cannot run 7z either
+# (pid: a directory is where the check would record the PID of its 7z), or 7z fails there for
+# another reason than the password (error)
 if command -v 7z >/dev/null 2>&1 && { command -v setsid || command -v perl; } >/dev/null 2>&1; then
   mkdir "$tf/empty"
   cat > "$tf/empty/7z" <<EOF
 #!/bin/bash
-[ "\$1" = a ] || exec $(printf '%q' "$(type -P 7z)") "\$@"
+case "\$UNCHECKED:\$*" in
+  *:a\ *) ;;
+  error:t\ *\ -p\ *) echo "ERROR: CRC Failed : Wrong password : a"; exit 2 ;;
+  *) exec $(printf '%q' "$(type -P 7z)") "\$@" ;;
+esac
 printf '\n\n' | $(printf '%q' "$(type -P 7z)") "\$@"
 status=\$?
-for dir in $(printf '%q' "$tf/left")/tmp.*; do rm -f "\$dir/pid"; mkdir "\$dir/pid"; done
+[ "\$UNCHECKED" = error ] || for dir in $(printf '%q' "$tf/left")/tmp.*; do rm -f "\$dir/pid"; mkdir "\$dir/pid"; done
 [ "\$status" -ne 0 ] || echo x > $(printf '%q' "$tf/mark")
 exit \$status
 EOF
   chmod +x "$tf/empty/7z"
-  rm -f "$tf/mark"
-  tf_status=0
-  TMPDIR="$tf/left" PATH="$tf/empty:$tf/shim:$PATH" $SCRIPT "$tf/in" --zip --key-file "$tf/key" -o "$tf/o/a.zip" \
-    </dev/null >"$tf/empty.out" 2>&1 || tf_status=$?
-  [ ! -e "$tf/o/a.zip" ] || tf_status="$tf_status, wrote a zip"
-  if [ ! -s "$tf/mark" ]; then
-    echo "ℹ️  Skipped unchecked zip password test (this 7z takes no empty password)"
-  elif ! grep -q 'could not test' "$tf/empty.out"; then
-    tf_status="$tf_status, $(tail -n 1 "$tf/empty.out")"
-  fi
-  tf_check "unchecked zip password" "$tf_status" 2
+  for tf_case in pid error; do
+    rm -f "$tf/mark"
+    tf_status=0
+    UNCHECKED="$tf_case" TMPDIR="$tf/left" PATH="$tf/empty:$tf/shim:$PATH" $SCRIPT "$tf/in" --zip --key-file "$tf/key" -o "$tf/o/a.zip" \
+      </dev/null >"$tf/empty.out" 2>&1 || tf_status=$?
+    [ ! -e "$tf/o/a.zip" ] || tf_status="$tf_status, wrote a zip"
+    if [ ! -s "$tf/mark" ]; then
+      echo "ℹ️  Skipped unchecked zip password test (this 7z takes no empty password)"
+    elif ! grep -q 'could not test' "$tf/empty.out"; then
+      tf_status="$tf_status, $(tail -n 1 "$tf/empty.out")"
+    fi
+    tf_check "unchecked zip password, $tf_case" "$tf_status" 2
+  done
 else
   echo "ℹ️  Skipped unchecked zip password test (needs 7z, and setsid or perl)"
 fi
@@ -4549,7 +4555,12 @@ for tf_opts in "--split-size=100K -o a.tar.gz" "--use=gzip -o a.tar.gz" "--zip -
     </dev/null >/dev/null 2>&- || tf_status=$?
   case "$tf_opts" in
     *--split-size*gz) cat "$tf/o"/a.tar.gz "$tf/o"/a.tar.gz.a? | gzip -t 2>/dev/null ;;
-    *.zip) zip -sf "$tf/o/a.zip" </dev/null 2>/dev/null | grep 'Total 1 ' >/dev/null ;;
+    *.zip)
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -t "$tf/o/a.zip" </dev/null >/dev/null 2>&1
+      else
+        zip -sf "$tf/o/a.zip" </dev/null 2>/dev/null | grep 'Total 1 ' >/dev/null
+      fi ;;
     *.7z) 7z t "$(ls "$tf/o"/a.7z* | head -n 1)" </dev/null >/dev/null 2>&1 ;;
     *) gzip -t "$tf/o/a.tar.gz" 2>/dev/null ;;
   esac || tf_status="$tf_status, no good archive"
@@ -4635,7 +4646,7 @@ EOF
     # (relative names: tar warns about others, and a run writing that there is stopped)
     tf_run="PATH=$(printf '%q' "$tf/wait:$tf/shim"):\$PATH $(printf '%q ' "$script_path" in --use=gzip -o o/a.tar.gz)"
     for tf_case in bg fg; do
-      rm -f "$tf/mark" "$tf/go" "$tf/seen"
+      rm -f "$tf/mark" "$tf/go" "$tf/seen" "$tf/bg-pid"
       if [ "$tf_case" = fg ]; then
         tf_job="UNTIL=progress $tf_run >/dev/null & echo \$! > $(printf '%q' "$tf/bg-pid"); while [ ! -s $(printf '%q' "$tf/mark") ]; do sleep 0.1; done; sleep 0.5; fg"
       else
@@ -4652,11 +4663,13 @@ EOF
   else
     echo "ℹ️  Skipped runs in the background of a terminal tests (needs pv and gzip)"
   fi
-  # An archive written to such a terminal, not compressed (gzip refuses to write to one)
-  tf_on_terminal "stty tostop; PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") -n -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
+  # An archive written to such a terminal, not compressed, as gzip refuses to write to one
+  tf_on_terminal "stty tostop; PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") -n -o /dev/fd/3 3>/dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
   tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
   LC_ALL=C grep -a ustar "$tf/tty.out" >/dev/null || tf_status="$tf_status, no archive was written"
   tf_check "archive to a terminal" "${tf_status:-did not end}" 0
+  tf_on_terminal "PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=gzip -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
+  tf_check "compressed archive to a terminal" "$(cat "$tf/tty-status" 2>/dev/null || echo did not end)" 2
 else
   echo "ℹ️  Skipped runs with stty tostop tests (needs perl and script)"
 fi
