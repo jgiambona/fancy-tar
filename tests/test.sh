@@ -3594,6 +3594,45 @@ zip|--zip --password=pw-le|C
 7z|--7z --split-size=1K|utf8
 EOF
 rm -rf "$le"
+# A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
+# would match beside it, one left out with --exclude and a symlink (which a directory's
+# listing leaves out), are not archived (#108). The name ending in a space is one
+# seven_zip_names gives on the command line rather than in the list. The command --debug
+# prints has -spd as well (a split run's is written out apart from the one run).
+if command -v 7z >/dev/null 2>&1; then
+  wc_dir="$TMP/wild"
+  wc_want='d/a*.txt|d/b?.txt|d/c* |d/plain.txt|'
+  while IFS='|' read -r wc_name wc_opts; do
+    rm -rf "$wc_dir" && mkdir -p "$wc_dir/d" "$wc_dir/tmp"
+    echo other > "$wc_dir/other"
+    for wc_file in 'a*.txt' 'b?.txt' 'c* ' plain.txt a1.txt b1.txt 'c1 '; do
+      echo "$wc_file" > "$wc_dir/d/$wc_file"
+    done
+    for wc_file in a2.txt b2.txt 'c2 '; do
+      ln -s ../other "$wc_dir/d/$wc_file"
+    done
+    wc_status=0
+    (cd "$wc_dir" && TMPDIR="$PWD/tmp" "$script_path" d $wc_opts --debug --exclude a1.txt --exclude b1.txt \
+      --exclude 'c1 ' -o "$wc_name" </dev/null >run.log 2>&1) || wc_status=$?
+    wc_first="$wc_dir/$wc_name"
+    [ -e "$wc_first" ] || wc_first="$wc_first.001"
+    wc_got=$(7z l -ba -slt -spd -ppw "$wc_first" </dev/null 2>/dev/null | sed -n 's/^Path = //p' | LC_ALL=C sort | tr '\n' '|')
+    wc_printed=$(grep -A1 '^🔧 Creating .*:$' "$wc_dir/run.log" | grep -c ' 7z a .*-spd ' || true)
+    if [ "$wc_status" -ne 0 ] || [ "$wc_got" != "$wc_want" ] || [ "$wc_printed" -ne 1 ]; then
+      echo "❌ 7z wildcard name test failed ($wc_opts: status $wc_status, stored '$wc_got', printed with -spd: $wc_printed)"
+      FAILED=1
+    fi
+  done <<'EOF'
+w.7z|--7z
+w.7z|--7z --password=pw
+w.7z|--7z --split-size=1K
+w.7z|--7z --split-size=1K --password=pw
+w.zip|--zip --password=pw
+EOF
+  rm -rf "$wc_dir"
+else
+  echo "ℹ️  Skipped 7z wildcard name test (7z not installed)"
+fi
 fi
 
 if section manifest; then

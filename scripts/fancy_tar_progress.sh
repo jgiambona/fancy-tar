@@ -375,6 +375,8 @@ parts_total() {
 # On the command line a name starting with - or @ is given as ./name, as 7z reads -name as a
 # switch and @name as a list file (p7zip has no --), and zip reads -name as an option. Both
 # store it without the ./.
+# Each "7z a" gets -spd, or 7z would read a name holding * or ?, in the list or on the command
+# line, as a pattern and add the other files it matches (#108).
 seven_zip_names() {
     local tool="$1" list="$2" f kept
     shift 2
@@ -603,13 +605,13 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        show_command "Creating split 7z archive" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif ! tar_names "$tar_list" "${input_files[@]}"; then
@@ -3736,14 +3738,14 @@ elif [ "$use_7z" = true ]; then
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
         # -mhe=on encrypts the headers too, so the names cannot be listed without it
-        cmd_7z=("${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_7z=("${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         { feed_password 2 | "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
             8> "$sevenz_log" || log_failed "$sevenz_log"
         password_via_7z=true
     else
-        cmd_7z=($seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_7z=($seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         { "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
@@ -3770,7 +3772,7 @@ elif [ "$use_zip" = true ]; then
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
         # a name starting with @ or - from being read as a list file or a switch.
-        cmd_zip=("${no_terminal[@]}" $seven_zip_env 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_zip=("${no_terminal[@]}" $seven_zip_env 7z a -sae -tzip -mem=ZipCrypto -spf2 -spd -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         { feed_password 2 | "${cmd_zip[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
