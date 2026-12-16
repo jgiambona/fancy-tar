@@ -3144,9 +3144,9 @@ for args_case in with without; do
   [ "$args_case" = without ] && { args_path=$(path_without realpath); args_calls=""; }
   : > "$args/realpath.log"
   args_status=0
-  (cd "$args" && PATH="$args_path" REALPATH_LOG="$PWD/realpath.log" "$script_path" in/f*.txt in/file-link \
-    in/dir-link "in/sub dir" -o o.tar.gz --force </dev/null >run.log 2>&1) || args_status=$?
-  args_got=$(tar -tzf "$args/o.tar.gz" 2>/dev/null | LC_ALL=C sort | tr '\n' '|') || true
+  (cd "$args" && CDPATH="" PATH="$args_path" REALPATH_LOG="$PWD/realpath.log" "$script_path" in/f*.txt in/file-link \
+    in/dir-link "in/sub dir" -o "$args_case.tar.gz" </dev/null >run.log 2>&1) || args_status=$?
+  args_got=$(tar -tzf "$args/$args_case.tar.gz" 2>/dev/null | LC_ALL=C sort | tr '\n' '|') || true
   args_ran=$(LC_ALL=C sort "$args/realpath.log" | tr '\n' '|')
   if [ "$args_status" -ne 0 ] || [ "$args_got" != "$args_want" ] || [ "$args_ran" != "$args_calls" ]; then
     echo "❌ Many arguments test failed ($args_case realpath: status $args_status, got '$args_got', realpath ran for '$args_ran')"
