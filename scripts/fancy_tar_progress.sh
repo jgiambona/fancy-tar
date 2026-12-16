@@ -740,7 +740,10 @@ create_split_archive() {
         case "$pipe_status" in
             0|3) split_success=true ;;
         esac
-        if [ -f "${output}.aa" ] && ! mv "${output}.aa" "$output"; then
+        # (Even an empty tar archive has a first part)
+        if $split_success && ! { [ -s "${output}.aa" ] && mv "${output}.aa" "$output" \
+            && [ -s "$output" ] && [ ! -e "${output}.aa" ]; }; then
+            echo "Error: The first part of the archive is missing, empty or could not be renamed."
             split_success=false
         fi
     fi
@@ -781,6 +784,10 @@ create_split_archive() {
         done < <(tar_split_parts "$output")
     fi
     shopt -u nullglob
+    if [ ${#parts[@]} -eq 0 ]; then
+        echo "Error: The split archive has no parts."
+        return 4
+    fi
     for f in "${parts[@]}"; do
         size=$(file_size "$f")
         if [ ! -s "$f" ]; then
@@ -1531,7 +1538,7 @@ write_manifest() {
     fi
     local copied=true
     { [ "$wrote" = true ] && cat "$built" > "$manifest_file"; } || copied=false
-    rm -rf "$tempdir"
+    rm -rf "$tempdir" || copied=false
     if [ "$copied" = true ] && [ "$unreadable" -gt 0 ]; then
         echo "⚠️  $unreadable file(s) have no SHA256 in the manifest: they could not be read back from the archive."
     fi
@@ -3086,7 +3093,7 @@ refuse_if_empty_password() {
         wait_job
         status=$?
         errors=$(cat "$error_file")
-        rm -f "$error_file"
+        remove_working_file "$error_file" || return 1
         if [ "$status" -ne 0 ]; then
             echo "Error: 7z could not list '$(shown "$1")' with the password, so it cannot be checked."
             printf '%s\n' "$errors" | grep -m 1 -i 'error' | sed 's/^ *//; s/^/       /'
@@ -3302,6 +3309,8 @@ fi
 stage=""
 keep_stage=false
 publishing=false
+# The archive that gpg or openssl is to encrypt, until it has been encrypted and removed
+to_encrypt=""
 # Where run_untied records the PID of a 7z that left its job's process group
 untied_file="$run_dir/pid"
 # Set below; cleared here so that the exit trap never acts on values from the environment
@@ -3321,6 +3330,9 @@ if [ "$output_is_stream" != true ]; then
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     output="$stage/$(basename -- "$output")"
+    if [ -z "$split_size" ] && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
+        to_encrypt="$output"
+    fi
 fi
 
 # The name staged file $1 gets once published, for messages and file contents
@@ -3339,6 +3351,19 @@ sha256_line() {
     local sum
     sum=$(sha256_hex < "$1") || return 1
     printf '%s  %s\n' "$sum" "$(shown "$1")"
+}
+
+# True when the staging directory is a directory of this user's, not a symlink
+own_stage() {
+    [ -d "$stage" ] && [ ! -L "$stage" ] && [ -O "$stage" ]
+}
+
+# Remove file $1 from the staging directory. One that cannot be removed is emptied, and fails.
+remove_working_file() {
+    own_stage && rm -f "$1" && [ ! -e "$1" ] && return 0
+    [ -L "$1" ] || { own_stage && : > "$1"; } 2>/dev/null
+    echo "Error: Could not remove the working file '$1'."
+    return 1
 }
 
 # True when $1 is one of the remaining arguments
@@ -3526,8 +3551,12 @@ publish_through_link() {
 publish_staged() {
     local f dest
     # Someone able to rename entries in the target directory could have swapped it
-    if [ ! -d "$stage" ] || [ -L "$stage" ] || [ ! -O "$stage" ]; then
+    if ! own_stage; then
         echo "Error: The working directory '$stage' was replaced during the run."
+        return 1
+    fi
+    if [ -z "$split_size" ] && [ ! -s "$output" ]; then
+        echo "Error: The archive '$output' is missing or empty."
         return 1
     fi
     shopt -s nullglob
@@ -3933,8 +3962,14 @@ cleanup_on_exit() {
             keep_stage=false
         fi
     fi
-    if [ -n "$stage" ] && [ "$keep_stage" != true ]; then
-        rm -rf "$stage"
+    if [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
+        if [ -n "$to_encrypt" ] && own_stage; then
+            # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
+            [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
+            [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
+            [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
+        fi
+        echo "⚠️  Could not remove the staging directory '$stage'."
     fi
 }
 trap cleanup_on_exit EXIT
@@ -4120,6 +4155,17 @@ fail_before_publish() {
     exit 2
 }
 
+# Put encrypted file $1 in the place of the archive it was made from, under the name $2
+finish_encryption() {
+    [ -s "$1" ] || fail_before_publish "The encrypted archive is missing or empty"
+    remove_working_file "$to_encrypt" || fail_before_publish "Could not finish the encryption"
+    to_encrypt=""
+    if [ "$1" != "$2" ]; then
+        mv -f "$1" "$2" && [ -s "$2" ] || fail_before_publish "Could not finish the encryption"
+    fi
+    output="$2"
+}
+
 # Test the staged archive with 7z, which gets the password on its stdin
 test_with_password() {
     local status=0
@@ -4230,29 +4276,23 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     elif [ -n "$encrypt_method" ]; then
         echo "🔒 Encrypting archive..."
         if [ "$encrypt_method" = "gpg" ]; then
-            # Store original output name
-            original_output="$output"
-            # Determine final GPG output name
+            # gpg writes NAME.gpg; an archive already named so is renamed first
             if [[ "$output" == *.gpg ]]; then
-                # Output already has .gpg extension, use as-is
                 gpg_output="$output"
-                # Create temporary name for the archive before encryption
-                temp_output="${output%.gpg}.tmp"
-                # Move the archive to temporary name
-                mv "$output" "$temp_output"
-                original_output="$temp_output"
+                mv -f "$output" "${output%.gpg}.tmp" \
+                    || fail_before_publish "Could not rename the archive to encrypt it"
+                to_encrypt="${output%.gpg}.tmp"
             else
-                # Add .gpg extension
                 gpg_output="${output}.gpg"
             fi
-            
+
             if [ ${#recipients[@]} -gt 0 ]; then
                 # Public key encryption (multiple recipients supported)
                 gpg_args=(--encrypt)
                 for r in "${recipients[@]}"; do
                     gpg_args+=(--recipient "$r")
                 done
-                gpg_args+=(--output "$gpg_output" "$original_output")
+                gpg_args+=(--output "$gpg_output" "$to_encrypt")
                 show_command "Encrypting with GPG public key(s)" gpg "${gpg_args[@]}"
                 # gpg asks on the terminal whether to use a key that is not trusted, which a job
                 # cannot: then it runs in the foreground, and a signal waits for it to end
@@ -4267,10 +4307,6 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                     echo "Error: Failed to encrypt with GPG public key(s)"
                     exit 2
                 fi
-                # Remove original file
-                rm "$original_output"
-                # Update output variable to final name
-                output="$gpg_output"
             else
                 # Symmetric encryption
                 if ! have_password; then
@@ -4282,18 +4318,15 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 if gpg --dump-options 2>/dev/null | grep -qx -- '--pinentry-mode'; then
                     gpg_sym_args+=(--pinentry-mode loopback)
                 fi
-                gpg_sym_args+=(--output "$gpg_output" "$original_output")
+                gpg_sym_args+=(--output "$gpg_output" "$to_encrypt")
                 show_command "Encrypting with GPG symmetric (passphrase on stdin)" gpg "${gpg_sym_args[@]}"
                 start_job "" encrypt_with_password gpg "${gpg_sym_args[@]}"
                 if ! wait_job; then
                     echo "Error: Failed to encrypt with GPG"
                     exit 2
                 fi
-                # Remove original file
-                rm "$original_output"
-                # Update output variable to final name
-                output="$gpg_output"
             fi
+            finish_encryption "$gpg_output" "$gpg_output"
         elif [ "$encrypt_method" = "openssl" ]; then
             if ! have_password; then
                 prompt_password
@@ -4305,7 +4338,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 echo "Error: Failed to encrypt with OpenSSL"
                 exit 2
             fi
-            mv "${output}.enc" "$output"
+            finish_encryption "${output}.enc" "$output"
         fi
         echo "✅ Encryption complete"
     fi

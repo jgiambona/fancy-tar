@@ -2120,6 +2120,128 @@ SH
 fi
 rm -rf "$TMP/se" "$TMP/se-bin" "$TMP/se-rand.bin"
 
+# A command that fails once the archive is made stops the run (#122): it exits 2, says why and
+# writes nothing, and with --force the old files stay. $FAIL names what the shims make fail in
+# the staging directory, with status $FAIL_STATUS (0: it does nothing, yet reports success).
+# rm still removes directories, except the manifest's and with rm-all.
+fs_dir="$PWD/$TMP/failed-step"
+mkdir -p "$fs_dir/bin" "$fs_dir/o"
+for tool in mv rm gpg openssl split 7z; do
+  type -P "$tool" >/dev/null || continue
+  cat > "$fs_dir/bin/$tool" <<EOF
+#!/bin/bash
+case "$tool:\$FAIL:\$*" in
+  rm:*rm-all*:*/.fancy-tar.*|rm:rm-manifest:-rf*/.manifest.*) exit 1 ;;
+  rm:*:-rf*) ;;
+  mv:mv-copies:*/.fancy-tar.*) [ "\$1" != -f ] || shift; exec cp "\$@" ;;
+  mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
+  openssl:*symlink*:enc\ *)
+    for arg; do case "\$arg" in */.fancy-tar.*.gz) dir="\${arg%/*}" ;; esac; done
+    mv "\$dir" "\$dir.moved" && ln -s $(printf '%q' "$fs_dir/other") "\$dir"
+    exit 1 ;;
+  gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:*split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
+  7z:volume:a\ *)
+    # Leave no volume
+    $(printf '%q' "$(type -P "$tool")") "\$@" || exit
+    for arg; do case "\$arg" in */.fancy-tar.*.7z) rm -f "\$arg".0* ;; esac; done
+    exit 0 ;;
+esac
+exec $(printf '%q' "$(type -P "$tool")") "\$@"
+EOF
+done
+chmod +x "$fs_dir/bin"/*
+# Run the cases on stdin: tool needed|what fails|its status|output name|message|options
+failed_step_cases() {
+  local tool fail fail_status name message opts force status out left
+  while IFS='|' read -r tool fail fail_status name message opts; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "ℹ️  Skipped failed $fail test for $opts (not installed: $tool)"
+      continue
+    fi
+    for force in "" --force; do
+      rm -rf "$fs_dir/o" && mkdir -p "$fs_dir/o"
+      if [ -n "$force" ]; then
+        echo old > "$fs_dir/o/$name"
+        echo old > "$fs_dir/o/$name.sha256"
+      fi
+      status=0
+      out=$(FAIL="$fail" FAIL_STATUS="$fail_status" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" $opts $force \
+        -o "$fs_dir/o/$name" 2>&1 </dev/null) || status=$?
+      left=$(cd "$fs_dir/o" && ls -A | tr '\n' ' ')
+      if [ "$status" -ne 2 ] || ! echo "$out" | grep -qF -- "$message" || [ "$left" != "${force:+$name $name.sha256 }" ] \
+        || { [ -n "$force" ] && [ "$(cat "$fs_dir/o/$name" "$fs_dir/o/$name.sha256")" != "$(printf 'old\nold')" ]; }; then
+        echo "❌ Failed $fail (status $fail_status) does not stop the run ($name $opts $force: status $status, left: $left)"
+        echo "$out" | tail -3
+        FAILED=1
+      fi
+    done
+  done
+}
+failed_step_cases <<EOF
+openssl|mv|1|a.tar.gz|Could not finish the encryption|--encrypt=openssl --password=pw --hash
+openssl|mv|0|a.tar.gz|Could not finish the encryption|--encrypt=openssl --password=pw
+openssl|rm|1|a.tar.gz|Could not remove the working file|--encrypt=openssl --password=pw
+openssl|encrypt|0|a.tar.gz|encrypted archive is missing or empty|--encrypt=openssl --password=pw
+gpg|rm|1|a.tar.gz|Could not remove the working file|--encrypt=gpg --password=pw --hash
+gpg|rm|0|a.tar.gz|Could not remove the working file|--encrypt=gpg --password=pw
+gpg|rm|1|a.tar.gz.gpg|Could not remove the working file|--encrypt=gpg --password=pw
+gpg|mv|1|a.tar.gz.gpg|Could not rename the archive|--encrypt=gpg --password=pw
+gpg|encrypt|0|a.tar.gz|encrypted archive is missing or empty|--encrypt=gpg --password=pw
+7z|rm|1|a.7z|Could not remove the working file|--7z --password=pw
+7z|rm|1|a.7z|Could not remove the working file|--7z --password=pw --split-size=1M
+openssl|mv|1|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+openssl|mv|0|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+split|mv-copies|0|a.tar.gz|first part of the archive|--split-size=1M
+openssl|encrypt|0|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+7z|volume|0|a.7z|has no parts|--7z --split-size=1M
+split|split|0|a.tar.gz|first part of the archive|--split-size=1M
+tar|rm-manifest|1|a.tar.gz|Could not write the manifest|--manifest text
+tar|rm-manifest|1|a.tar.gz|Could not write the manifest|--manifest text --split-size=1M
+EOF
+# When nothing can be removed, the run says so and leaves the file it could not remove empty:
+# after encryption, and when encryption itself fails
+while IFS='|' read -r tool fail name file; do
+  command -v "$tool" >/dev/null 2>&1 || continue
+  rm -rf "$fs_dir/o" && mkdir -p "$fs_dir/o"
+  fs=0
+  fo=$(FAIL="$fail" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt="$tool" --password=pw \
+    -o "$fs_dir/o/$name" 2>&1 </dev/null) || fs=$?
+  file=$(echo "$fs_dir/o"/.fancy-tar.*/"$file")
+  if [ "$fs" -ne 2 ] || ! echo "$fo" | grep -q "Could not remove the staging directory" \
+    || [ -n "$(ls "$fs_dir/o")" ] || [ ! -e "$file" ] || [ -s "$file" ]; then
+    echo "❌ Failed removal of everything does not stop the run ($tool, $fail: status $fs)"
+    echo "$fo" | tail -3
+    FAILED=1
+  fi
+done <<EOF
+openssl|rm-all|a.tar.gz|a.tar.gz
+openssl|rm-all encrypt|a.tar.gz|a.tar.gz
+gpg|rm-all encrypt|a.tar.gz.gpg|a.tar.gz.tmp
+EOF
+# ...and leaves alone a file of the caller's named as its own working files are
+mkdir -p "$fs_dir/cwd" "$fs_dir/o2"
+echo keep > "$fs_dir/cwd/.tmp"
+fs=0
+(cd "$fs_dir/cwd" && FAIL="rm-all split" FAIL_STATUS=1 PATH="$fs_dir/bin:$PATH" "$script_path" .tmp --split-size=1M \
+  -o "$fs_dir/o2/a.tar.gz" >/dev/null 2>&1 </dev/null) || fs=$?
+if [ "$fs" -ne 2 ] || [ "$(cat "$fs_dir/cwd/.tmp" 2>/dev/null)" != keep ]; then
+  echo "❌ Failed removal of everything changed a file of the caller's (status $fs)"
+  FAILED=1
+fi
+# A staging directory that is a symlink is left alone
+if command -v openssl >/dev/null 2>&1; then
+  mkdir -p "$fs_dir/other" "$fs_dir/o3"
+  echo keep > "$fs_dir/other/a.tar.gz"
+  fs=0
+  FAIL="rm-all symlink" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password=pw \
+    -o "$fs_dir/o3/a.tar.gz" >/dev/null 2>&1 </dev/null || fs=$?
+  if [ "$fs" -ne 2 ] || [ ! -d "$(echo "$fs_dir/o3"/.fancy-tar.*.moved)" ] \
+    || [ "$(cat "$fs_dir/other/a.tar.gz" 2>/dev/null)" != keep ]; then
+    echo "❌ Staging directory that is a symlink test failed (status $fs)"
+    FAILED=1
+  fi
+fi
+
 # --recipient (also unsplit, with names that hold spaces, quotes and $( )), and a split tar
 # for --recipient: every part is encrypted to the key, and the joined parts
 # decrypt with it. A key that is not trusted is refused before anything is written (gpg in
@@ -2190,6 +2312,13 @@ else
       echo "$rc_out" | tail -3
       FAILED=1
     fi
+    # A failed file command stops the run, as above
+    GNUPGHOME="$gnupg_own" failed_step_cases <<EOF
+gpg|rm|1|a.tar.gz|Could not remove the working file|--encrypt=gpg --recipient $own_id
+gpg|rm|0|a.tar.gz|Could not remove the working file|--encrypt=gpg --recipient $own_id
+gpg|rm|1|a.tar.gz.gpg|Could not remove the working file|--encrypt=gpg --recipient $own_id
+gpg|mv|1|a.tar.gz.gpg|Could not rename the archive|--encrypt=gpg --recipient $own_id
+EOF
   fi
   for home in "$gnupg_own" "$gnupg_other"; do
     GNUPGHOME="$home" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
@@ -2197,6 +2326,7 @@ else
   done
   rm -rf "$TMP/se" "$TMP/se-in.txt" "$TMP/se-rand.bin" "$TMP/se-other.pub"
 fi
+rm -rf "$fs_dir"
 
 # Encryption with no password given and no terminal to ask on is refused before anything is
 # written (it once used the fixed password "test")
