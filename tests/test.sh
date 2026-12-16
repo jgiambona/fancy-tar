@@ -411,6 +411,64 @@ EOF
 else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
 fi
+# p7zip 16.02 in an ASCII locale (Utf16=off) stores a name that is not ASCII garbled (#69):
+# each 7z command then runs under a UTF-8 locale where 7z says Utf16=on. With none, or with a
+# name that is not UTF-8 (which 7z would refuse there), 7z runs as before and a warning says
+# so. A 7z shim plays p7zip 16.02 (Utf16=off unless LC_ALL names a UTF-8 locale, or always
+# with U16_NEVER=1) and logs each command's LC_ALL before running 7z.
+if command -v 7z >/dev/null 2>&1; then
+  u16="$PWD/$TMP/utf16"
+  rm -rf "$u16" && mkdir -p "$u16/bin" "$u16/in"
+  printf a > "$u16/in/café.txt"
+  cat > "$u16/bin/7z" <<EOF
+#!/bin/bash
+printf '%s|%s\n' "\${LC_ALL-unset}" "\${1-}" >> "$u16/log"
+if [ \$# -eq 0 ]; then
+  utf16=off
+  case "\${LC_ALL-}" in *.UTF-8|*.utf8) [ "\${U16_NEVER-}" = 1 ] || utf16=on ;; esac
+  echo "p7zip Version 16.02 (locale=C,Utf16=\$utf16,HugeFiles=on,64 bits)"
+  exit 0
+fi
+exec $(printf %q "$(command -v 7z)") "\$@"
+EOF
+  chmod +x "$u16/bin/7z"
+  # (A name that is not UTF-8 cannot be made on some file systems, such as APFS)
+  u16_latin1=$(printf 'caf\351.txt')
+  u16_cases="utf8 never"
+  { printf b > "$u16/in/$u16_latin1"; } 2>/dev/null && u16_cases+=" latin1"
+  for u16_case in $u16_cases; do
+    rm -f "$u16/log" "$u16"/o.7z*
+    u16_never=0
+    [ "$u16_case" = never ] && u16_never=1
+    u16_names=(café.txt)
+    [ "$u16_case" = latin1 ] && u16_names+=("$u16_latin1")
+    u16_status=0
+    u16_out=$(cd "$u16/in" && env LC_ALL=C U16_NEVER="$u16_never" PATH="$u16/bin:$PATH" \
+      "$script_path" "${u16_names[@]}" --7z --manifest csvhash -o "$u16/o.7z" </dev/null 2>&1) || u16_status=$?
+    u16_bad=""
+    if [ "$u16_case" = utf8 ]; then
+      # Every 7z command with arguments ran under a UTF-8 locale, one of them made the archive,
+      # and the manifest has the file's row (é may be stored decomposed, as on macOS)
+      u16_bad=$(awk -F'|' '$2 != "" && $1 !~ /(UTF-8|utf8)$/' "$u16/log" 2>/dev/null)
+      grep -q '|a$' "$u16/log" 2>/dev/null || u16_bad+=" (no 7z a)"
+      LC_ALL=C grep -qx 'caf[^,]*\.txt,.*,ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb' "$u16/o.7z.csv" 2>/dev/null \
+        || u16_bad+=" (no manifest row)"
+      echo "$u16_out" | grep -q 'stores a name that is not ASCII garbled' && u16_bad+=" (warned)"
+    else
+      # Every 7z command ran in the C locale, as before, and a warning says names are garbled
+      u16_bad=$(awk -F'|' '$2 != "" && $1 != "C"' "$u16/log" 2>/dev/null)
+      echo "$u16_out" | grep -q 'stores a name that is not ASCII garbled' || u16_bad+=" (no warning)"
+    fi
+    if [ "$u16_status" -ne 0 ] || [ -n "$u16_bad" ]; then
+      echo "❌ p7zip Utf16=off test failed ($u16_case: status $u16_status, $(printf %q "$u16_bad"))"
+      echo "$u16_out" | tail -3
+      FAILED=1
+    fi
+  done
+  rm -rf "$u16"
+else
+  echo "ℹ️  Skipped p7zip Utf16=off test (7z not installed)"
+fi
 
 # 11b. Test --7z with an extensionless name writes, checks and reports the .7z file 7z creates:
 #      an existing one is renamed around, not added to
