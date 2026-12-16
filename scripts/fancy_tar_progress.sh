@@ -2152,8 +2152,8 @@ filter_files() {
         fi
         
         if [ -d "$resolved_source" ]; then
-            # The list is opened once for each directory: a listing still running when a
-            # signal ends the run must not open it by name again, as run_dir is gone by then
+            # This shell opens the list, once: a listing still running when a signal ends the
+            # run must not open it by name, as run_dir is gone by then
             if [ "$no_recurse" = true ]; then
                 # Only files in current directory
                 find "$resolved_source" -maxdepth 1 -type f | while IFS= read -r file; do
@@ -2163,20 +2163,20 @@ filter_files() {
                     else
                         printf '%s\n' "$file"
                     fi
-                done >> "$all_files_list"
+                done
             else
                 # All files recursively
                 find "$resolved_source" -type f | while IFS= read -r file; do
-                    # Not this run's own files, when the temporary directory is in the source
-                    [[ "$file" == "$run_dir"/* ]] && continue
+                    # Not this list itself, when the temporary directory is in the source
+                    [ "$file" -ef "$all_files_list" ] && continue
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
                         printf '%s\n' "${file#"$current_dir"/}"
                     else
                         printf '%s\n' "$file"
                     fi
-                done >> "$all_files_list"
-            fi
+                done
+            fi >> "$all_files_list"
         else
             # Single file - use the original source path for tar
             echo "$original_source" >> "$all_files_list"
@@ -2220,7 +2220,7 @@ filter_files() {
                         echo "Error: --files-from matched a name with a newline in it, which cannot be archived: $line"
                         return 1
                     fi
-                    if [ -f "$file" ]; then
+                    if [ -f "$file" ] && [ ! "$file" -ef "$all_files_list" ]; then
                         # Use the original file path as provided
                         printf '%s\n' "$file" >> "$all_files_list"
                         file_matched=true
@@ -2467,13 +2467,12 @@ trap 'rm -rf -- "$run_dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-# The physical path, as find prints paths (see filter_files); it is absolute, so it never
-# starts with a dash, as a relative TMPDIR could
-if ! run_dir=$(mktemp -d) || ! run_dir_physical=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
+# The absolute path, which never starts with a dash, as one under a relative TMPDIR could
+if ! run_dir=$(mktemp -d) || ! run_dir_absolute=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
     echo "Error: Could not create a temporary directory."
     exit 2
 fi
-run_dir="$run_dir_physical"
+run_dir="$run_dir_absolute"
 trap - TERM HUP
 
 # Apply file filtering for all archive types
@@ -3274,7 +3273,9 @@ fi
 echo "Archiving files"
 echo "🗜️  Compressing archive..."
 
-# The logs of the progress display, 7z and zip, which --debug keeps
+# The logs of the progress display, 7z and zip, which --debug keeps. This shell opens them, and
+# split_output_file, before it starts the command in the background ({ ... & } > file): one
+# started as a signal ends the run must not open them by name, as run_dir is gone by then.
 log_dir="$run_dir"
 [ -n "$DEBUG" ] && log_dir="$debug_dir"
 progress_file="$log_dir/progress.log"
@@ -3282,7 +3283,7 @@ sevenz_log="$log_dir/7z.log"
 zip_log="$log_dir/zip.log"
 
 # Start progress monitoring in background
-show_enhanced_progress "$total_size" > "$progress_file" &
+{ show_enhanced_progress "$total_size" & } > "$progress_file"
 progress_pid=$!
 
 # Function to cleanup progress monitoring
@@ -3384,7 +3385,7 @@ if [ -n "$split_size" ]; then
     fi
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
-    create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
+    { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" & } > "$split_output_file"
     archive_pid=$!
     wait $archive_pid
     archive_status=$?
@@ -3409,13 +3410,13 @@ elif [ "$use_7z" = true ]; then
         cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
-        feed_password 2 | "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
+        { feed_password 2 | "${cmd_7z[@]}" 2>&1 & } > "$sevenz_log"
         password_via_7z=true
     else
         cmd_7z=(7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
-        "${cmd_7z[@]}" > "$sevenz_log" 2>&1 &
+        { "${cmd_7z[@]}" 2>&1 & } > "$sevenz_log"
     fi
     archive_pid=$!
     [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
@@ -3441,19 +3442,19 @@ elif [ "$use_zip" = true ]; then
         cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
-        feed_password 2 | "${cmd_zip[@]}" > "$zip_log" 2>&1 &
+        { feed_password 2 | "${cmd_zip[@]}" 2>&1 & } > "$zip_log"
         password_via_7z=true
     elif have_password; then
         echo "⚠️  7z is not installed, so zip gets the password on its command line, where other"
         echo "   local users can see it while zip runs. Install 7z, or use --7z or --encrypt, to avoid this."
         show_command "Creating ZIP archive" zip -e -P "********" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
         # Untraced, so --debug does not print the password
-        ( { set +x; } 2>/dev/null; exec zip -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" > "$zip_log" 2>&1 &
+        { ( { set +x; } 2>/dev/null; exec zip -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" 2>&1 & } > "$zip_log"
     else
         cmd_zip=(zip -@ "$output" "${seven_zip_files[@]}")
         show_command "Creating ZIP archive" "${cmd_zip[@]}" "<" "$names_list"
         debug_log "zip command: ${cmd_zip[*]} < $names_list > $zip_log 2>&1 &"
-        "${cmd_zip[@]}" < "$names_list" > "$zip_log" 2>&1 &
+        { "${cmd_zip[@]}" < "$names_list" 2>&1 & } > "$zip_log"
     fi
     archive_pid=$!
     [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid

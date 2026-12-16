@@ -3236,14 +3236,21 @@ cat > "$tf/shim/mktemp" <<EOF
 [ "\$FAIL" = mktemp ] && exit 1
 case "\$*" in
   ""|-d)
-    made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-$tf/left}/tmp.XXXXXX") || exit 1
-    [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); sleep 1; }
+    left=$(printf '%q' "$tf/left")
+    made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-\$left}/tmp.XXXXXX") || exit 1
+    [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
     echo "\$made"
     exit 0
     ;;
 esac
 exec $(printf '%q' "$tf_mktemp") "\$@"
 EOF
+# Wait until the test makes $tf/go, for at most 20 seconds
+cat > "$tf/wait-go" <<EOF
+#!/bin/bash
+for ((i = 0; i < 200; i++)); do [ -e $(printf '%q' "$tf/go") ] && exit; sleep 0.1; done
+EOF
+chmod +x "$tf/wait-go"
 for tf_tool in find tar zip split; do
   type -P "$tf_tool" >/dev/null || continue
   cat > "$tf/shim/$tf_tool" <<EOF
@@ -3251,7 +3258,7 @@ for tf_tool in find tar zip split; do
 case "$tf_tool \$*" in
   tar*--null*|find*|zip*-@*|split*)
     [ "\$FAIL" = $tf_tool ] && exit 2
-    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); sleep 1; printf '/a\n/b\n'; exit 0; }
+    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\n/b\n'; exit 0; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
@@ -3333,6 +3340,7 @@ if command -v perl >/dev/null 2>&1; then
       tf_want=143
       kill -TERM "$tf_pid" 2>/dev/null || true
     fi
+    [ "$tf_tool" = mktemp ] && : > "$tf/go"
     tf_status=0
     wait "$tf_pid" 2>/dev/null || tf_status=$?
     if [ $((SECONDS - tf_start)) -ge 10 ]; then
@@ -3347,7 +3355,7 @@ else
   echo "ℹ️  Skipped interrupted temporary files tests (needs perl)"
 fi
 # A listing that goes on after SIGTERM ended the run does not look for the removed list
-rm -f "$tf/mark"
+rm -f "$tf/mark" "$tf/go"
 STALL=late-find TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \
   </dev/null >"$tf/late.out" 2>&1 &
 tf_pid=$!
@@ -3355,7 +3363,8 @@ wait_for "$tf/mark" 10
 kill -TERM "$tf_pid" 2>/dev/null || true
 tf_status=0
 wait "$tf_pid" 2>/dev/null || tf_status=$?
-sleep 2
+: > "$tf/go"
+sleep 1
 if [ ! -s "$tf/mark" ] || grep -q 'No such file' "$tf/late.out"; then
   echo "❌ Temporary files test failed (late listing: $(tail -n 1 "$tf/late.out"))"
   FAILED=1
@@ -3372,6 +3381,18 @@ if [ "$tf_names" != "keep.txt " ]; then
 fi
 rm -f "$tf/left/keep.txt"
 tf_check "temporary directory in the source" "$tf_status" 0
+# Nor with --files-from, when a pattern matches them
+tf_status=0
+echo keep > "$tf/left/keep.txt"
+printf '%s\n' "$TMP/temp-files/left/*.txt" "$TMP/temp-files/left/*/*" > "$tf/list"
+PATH="$tf/shim:$PATH" $SCRIPT --files-from "$tf/list" -o "$tf/o/a.tar.gz" </dev/null >/dev/null 2>&1 || tf_status=$?
+tf_names=$(tar -tzf "$tf/o/a.tar.gz" 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')
+if [ "$tf_names" != "keep.txt " ]; then
+  echo "❌ Temporary files test failed (temporary directory in --files-from: archived $tf_names)"
+  FAILED=1
+fi
+rm -f "$tf/left/keep.txt"
+tf_check "temporary directory in --files-from" "$tf_status" 0
 # A relative temporary directory whose name starts with a dash
 mkdir "$tf/-dash"
 tf_status=0
