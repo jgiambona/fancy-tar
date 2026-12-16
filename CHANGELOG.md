@@ -15,6 +15,8 @@
 - **Temporary files** are all removed when a run ends, also when it fails or is interrupted. Every run left two log files in the system temporary directory. `--debug` still keeps its logs, now including `progress.log`. ([#78](https://github.com/jgiambona/fancy-tar/issues/78))
 - **A full temporary directory** stops the run with an error and exit 2 when the list of files to archive, or of `--exclude`/`--include` patterns, cannot be written in full. The run went on with the names already written: it could report success with files missing from the archive, or with excluded files in it. ([#83](https://github.com/jgiambona/fancy-tar/issues/83))
 - **`--manifest` with a password 7z** no longer fails at times with `Interrupted system call`, or never ends, on a busy Mac (macOS's bash 3.2). ([#77](https://github.com/jgiambona/fancy-tar/issues/77))
+- **A split 7z with many parts** no longer fails with "Too many open files". p7zip opens every part at once, so a set could not have more parts than the shell's limit on open files (256 in a macOS terminal, 1024 on most Linux), and neither could a split zip with a manifest. fancy-tar raises the limit for its own run, and for a set of more than 200 parts prints the `ulimit` command that 7z may need to open it. ([#88](https://github.com/jgiambona/fancy-tar/issues/88))
+- **Zip manifests on Linux** in a UTF-8 locale give a name holding DEL as stored, with its hash, where 7z is installed. unzip shows DEL there as two other characters, which the manifest kept, and on Fedora the file had no hash. Where unzip cannot tell two such names apart, neither gets a hash. ([#88](https://github.com/jgiambona/fancy-tar/issues/88))
 
 ## [1.9.0] - 2026-12-14
 

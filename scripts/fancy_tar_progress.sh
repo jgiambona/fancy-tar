@@ -710,6 +710,10 @@ create_split_archive() {
     else
         echo "   $(tar_test_command "$output" "$(join_target "$output")")"
     fi
+    # p7zip opens every part at once, and a shell's limit can be as low as 256 (macOS)
+    if [[ "$output" == *.7z || "$output" == *.zip ]] && [ ${#parts[@]} -gt 200 ]; then
+        echo "   (If 7z cannot open this many parts, first run: ulimit -Sn $((${#parts[@]} + 100)))"
+    fi
     echo ""
 
     # After split archive creation, if 7z and --verify, run 7z t on the first part:
@@ -1076,13 +1080,19 @@ write_manifest() {
             done < <(printf '%s\n' "$long" | tail -n $((n + 1)) | head -n "$n")
             [ "$i" -eq "$n" ] || listed=false
             # unzip shows a control character in a name as ^ and a letter (a tab as ^I, as it
-            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. 7z lists
-            # such a name as stored, but breaks the line at a newline in it: a name 7z gives
-            # is taken where unzip shows it the same way, in the same place. Where it does
-            # not, or without 7z, the name keeps the form unzip shows. It gets no hash if it
-            # may hold a control character (^ and a letter), or if unzip shows another member
-            # the same way, as a lookup by that form could read the other member.
-            if [ "$listed" = true ] && [[ "$listing" == *'^'* || "$listing" == *'?'* ]]; then
+            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. In a UTF-8
+            # locale Linux's unzip turns DEL into the bytes C1 BF, which Debian's and Ubuntu's
+            # shows as they are and Fedora's as ??; in an ASCII one Debian's shows DEL itself.
+            # 7z lists such a name as stored, but breaks the line at a newline in it: a name 7z
+            # gives is taken where unzip shows it the same way, in the same place. Where it
+            # does not, or without 7z, the name keeps the form unzip shows. It gets no hash if
+            # it may hold a control character (^ and a letter), or if unzip shows another
+            # member the same way, as a lookup by that form could read the other member. A name
+            # that itself holds C1 BF (as in GBK) is found by them too, so where unzip shows
+            # two names alike with those bytes, or as ?? when 7z does not give the other one as
+            # ??, neither lookup is safe and they get no hash.
+            if [ "$listed" = true ] \
+                && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$listing" == *$'\xc1\xbf'* ]]; then
                 local named="" line_note="name not exactly readable without 7z"
                 if command -v 7z >/dev/null 2>&1; then
                     line_note="name not exactly readable"
@@ -1097,8 +1107,9 @@ write_manifest() {
                         m_note+=("")
                     fi
                 done < <(LC_ALL=C awk '
-                    BEGIN { for (k = 1; k < 32; k++) ctl[sprintf("%c", k)] = "^" sprintf("%c", k + 64); ctl["\177"] = "?" }
-                    function shown(s,   out, k, c) {
+                    BEGIN { for (k = 1; k < 32; k++) ctl[sprintf("%c", k)] = "^" sprintf("%c", k + 64) }
+                    function shown(s, del,   out, k, c) {
+                        ctl["\177"] = del
                         out = ""
                         for (k = 1; k <= length(s); k++) {
                             c = substr(s, k, 1)
@@ -1114,10 +1125,18 @@ write_manifest() {
                     }
                     { unz[++n] = $0; seen[$0]++ }
                     END {
+                        # (changed: the members 7z names otherwise than unzip shows them)
+                        for (k = 1; k <= n; k++) if (path[k] != unz[k]) changed[unz[k]]++
                         for (k = 1; k <= n; k++) {
                             if (n7 == n) {
                                 name = path[k] ((folder[k] && unz[k] ~ /\/$/) ? "/" : "")
-                                if (shown(name) == unz[k]) { print "=" name; continue }
+                                if ((seen[unz[k]] == 1 || unz[k] !~ /\301\277/) \
+                                    && (shown(name, "?") == unz[k] || shown(name, "\177") == unz[k] \
+                                        || shown(name, "\301\277") == unz[k] \
+                                        || (changed[unz[k]] == 1 && shown(name, "??") == unz[k]))) {
+                                    print "=" name
+                                    continue
+                                }
                             }
                             print ((unz[k] ~ /\^[@-_]/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
                         }
@@ -1239,7 +1258,10 @@ write_manifest() {
                     *) quoted+="$c" ;;
                 esac
             done
-            $seven_zip_env unzip -p "$read" "$quoted"
+            $seven_zip_env unzip -p "$read" "$quoted" && return
+            # 11: no such member. In a UTF-8 locale Linux's unzip finds DEL only as C1 BF
+            [ $? -eq 11 ] && [[ "$name" == *$'\177'* ]] \
+                && $seven_zip_env unzip -p "$read" "${quoted//$'\177'/$'\xc1\xbf'}"
         elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
             # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
             # a name starting with -). A list file would trim a space at its end ("-a " read
@@ -3513,6 +3535,13 @@ if [ -n "$split_size" ]; then
             exit 2
         fi
     fi
+    # p7zip holds every part open while it writes or reads a set (the manifest lists a split
+    # zip with it), so the soft limit on open files (256 in a macOS terminal, 1024 on most
+    # Linux) would cap the number of parts: raise it to the hard limit. Where that fails, or
+    # is too low, making or listing the set fails.
+    case "$output" in
+        *.7z|*.zip) ulimit -Sn hard 2>/dev/null || debug_log "Could not raise the limit on open files" ;;
+    esac
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
     { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" >&8 8>&- & archive_pid=$!; } \
