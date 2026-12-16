@@ -498,13 +498,14 @@ tar_names() {
 # Run a command that has no controlling terminal (see no_terminal), in a job (see start_job).
 # The command records its PID in $untied_file while it is still in the job's process group, and
 # only then starts its own session, where the PID is also its process group. So once stop_job
-# has emptied the job's group, a command that left it is always recorded.
+# has emptied the job's group, a command that left it is always recorded. Exits 125 when the
+# PID cannot be recorded, and the command does not run.
 run_untied() {
     if [ ${#no_terminal[@]} -eq 0 ]; then
         "$@"
         return
     fi
-    /bin/sh -c 'echo "$$" > "$1" || exit 2; shift; exec "$@"' \
+    /bin/sh -c 'echo "$$" > "$1" || exit 125; shift; exec "$@"' \
         sh "$untied_file" "${no_terminal[@]}" "$@"
     local status=$?
     rm -f "$untied_file"
@@ -2526,18 +2527,42 @@ filter_files() {
     fi
 }
 
+# pv, with its progress in the file wait_job shows it from when stderr is a terminal
+show_pv() {
+    if [ -n "$job_errors" ]; then
+        pv "${pv_args[@]}" 2> "$job_progress"
+    else
+        pv "${pv_args[@]}"
+    fi
+}
+
 # The job that create_archive starts, which uses its variables
 run_tar() {
     # (macOS's tar leaves a temporary file there when it is stopped)
     export TMPDIR="$run_dir"
+    # An archive written to a terminal: as a job is in the background of it, stty tostop would
+    # stop the command that writes there, unless that ignores SIGTTOU
+    case "$output" in
+        /dev/tty*|/dev/pts/*)
+            { make_tar /dev/stdout; } | /bin/sh -c 'trap "" TTOU; exec cat' > "$output"
+            local status=(${PIPESTATUS[@]})
+            [ "${status[1]}" -eq 0 ] || return 1
+            return "${status[0]}"
+            ;;
+    esac
+    make_tar "$output"
+}
+# Write the archive to file $1 (as a job, see run_tar)
+make_tar() {
+    local output="$1"
     if [ "$have_pv" != true ]; then
-        tar "${tar_args[@]}"
+        tar -f "$output" "${tar_args[@]}"
         pipeline_status tar $?
     elif [ -n "$compression_tool" ]; then
-        tar "${pipe_args[@]}" | pv "${pv_args[@]}" | "$compression_tool" > "$output"
+        tar "${pipe_args[@]}" | show_pv | "$compression_tool" > "$output"
         pipeline_status "tar pv $compression_tool" "${PIPESTATUS[@]}"
     else
-        tar "${pipe_args[@]}" | pv "${pv_args[@]}" > "$output"
+        tar "${pipe_args[@]}" | show_pv > "$output"
         pipeline_status "tar pv" "${PIPESTATUS[@]}"
     fi
 }
@@ -2648,11 +2673,11 @@ create_archive() {
                     ;;
             esac
         fi
-        tar_args+=("-f" "$output" "${tar_create_opts[@]}" --null -T "$tar_list")
+        tar_args+=("${tar_create_opts[@]}" --null -T "$tar_list")
         
-        show_command "Creating tar archive" "tar" "${tar_args[@]}"
+        show_command "Creating tar archive" "tar" -f "$output" "${tar_args[@]}"
         if [ -n "$DEBUG" ]; then
-            echo "Debug: executing: tar ${tar_args[*]}" >&2
+            echo "Debug: executing: tar -f $output ${tar_args[*]}" >&2
         fi
     fi
     
@@ -3045,9 +3070,9 @@ refuse_if_empty_password() {
         # (in the private staging directory, removed on any exit)
         local error_file
         error_file=$(mktemp "$(dirname -- "$1")/.check.XXXXXX") || return 1
-        status=0
         start_job "$error_file" seven_zip_fed 0 l -slt -spd -p "$1"
-        wait_job || status=$?
+        wait_job
+        status=$?
         errors=$(cat "$error_file")
         if [ "$status" -eq 0 ]; then
             rm -f "$error_file"
@@ -3060,9 +3085,9 @@ refuse_if_empty_password() {
             printf '%s\n' "$errors" | grep -m 1 -i 'error' | sed 's/^ *//; s/^/       /'
             return 1
         fi
-        status=0
         start_job "$error_file" seven_zip_fed 1 l -slt -spd "$1"
-        wait_job || status=$?
+        wait_job
+        status=$?
         errors=$(cat "$error_file")
         rm -f "$error_file"
         if [ "$status" -ne 0 ]; then
@@ -3083,9 +3108,15 @@ refuse_if_empty_password() {
         *$'\n'"Size = "[1-9]*) ;;
         *) return 0 ;;
     esac
+    # Only 7z's refusal to open its files (status 2: "Wrong password") shows they are protected
     start_job /dev/null seven_zip_fed 0 t -spd -p "$1"
-    if wait_job; then
+    wait_job
+    status=$?
+    if [ "$status" -eq 0 ]; then
         echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
+        return 1
+    elif [ "$status" -ne 2 ]; then
+        echo "Error: 7z could not test '$(shown "$1")', so it cannot be checked."
         return 1
     fi
 }
@@ -3273,11 +3304,12 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# Set below; cleared here so that the exit trap never acts on values from the environment
+# Where run_untied records the PID of a 7z that left its job's process group
 untied_file="$run_dir/pid"
+# Set below; cleared here so that the exit trap never acts on values from the environment
 archive_pid=""
 job_running=false
-job_paused=false
+starting=false
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
@@ -3554,11 +3586,11 @@ fi
 echo "Archiving files"
 echo "🗜️  Compressing archive..."
 
-# Each command started in the background below writes to a file in run_dir through file
-# descriptor 8, which this shell opens ({ command >&8 8>&- & pid=$!; } 8> file): one started as
-# a signal ends the run must not open the file by name, as run_dir is gone by then. Opening it
-# for the group alone leaves a file descriptor 8 of the caller's as it was. When it cannot be
-# opened the command is not started, so stop the run.
+# A command started in the background gets its output file as descriptor 8, which this shell
+# opens ({ command >&8 8>&- & pid=$!; } 8> file): one started as a signal ends the run must not
+# open the file by name, as run_dir may be gone by then. Opening it for the group alone leaves a
+# file descriptor 8 of the caller's as it was. When it cannot be opened the command is not
+# started: for the progress display and the jobs, that stops the run.
 log_failed() {
     echo "Error: Could not write to '$1'."
     exit 2
@@ -3662,15 +3694,18 @@ stop_group() {
 #
 # Job control (set -m) gives the job its own process group, in the background of the terminal.
 # There a write to the terminal can stop it for good (stty tostop), and pv shows nothing. So
-# what it writes to a stderr that is a terminal goes to a file, which wait_job shows.
+# what it writes to a stderr that is a terminal goes to a file, and pv's progress to another,
+# which wait_job shows.
 # (SIGKILL to this shell leaves the job running.)
 start_job() {
     local out="$1"
     shift
     job_errors=""
+    job_progress=""
     if [ -t 2 ]; then
         job_errors="$run_dir/job.err"
-        : > "$job_errors" || log_failed "$job_errors"
+        job_progress="$run_dir/job.progress"
+        { : > "$job_errors"; } 2>/dev/null && { : > "$job_progress"; } 2>/dev/null || log_failed "$job_errors"
     fi
     # The caller may have closed stderr, which 0>&2 below needs
     : 0>&2 || exec 2>/dev/null
@@ -3679,11 +3714,11 @@ start_job() {
     archive_pid=""
     job_paused=false
     trap 'job_paused=true' TSTP
-    trap 'job_in_front=""' CONT
     job_running=true
     # The job's stderr is /dev/null until run_job has opened the right one, as bash 3.2 at times
     # reports a harmless "child setpgid" error. Its stdin holds the right one until then: another
     # descriptor could be the one that -o /dev/fd/N names.
+    starting=true
     set -m
     if [ -n "$out" ]; then
         { run_job "$@" >&8 8>&- & archive_pid=$!; } 8> "$out" 0>&2 2>/dev/null || log_failed "$out"
@@ -3691,10 +3726,11 @@ start_job() {
         { run_job "$@" & archive_pid=$!; } 0>&2 2>/dev/null
     fi
     set +m
+    starting=false
 }
 run_job() {
     if [ -n "$job_errors" ]; then
-        exec 2> "$job_errors"
+        exec 2> "$job_errors" || exit 125
     else
         exec 2>&0
     fi
@@ -3731,15 +3767,16 @@ pause_job() {
     [ -z "$untied" ] || kill -s STOP -- -"$untied" 2>/dev/null
     trap - TSTP
     kill -s TSTP "$$"
-    # Continued
+    # Continued, in front of the terminal (fg) or not (bg)
     job_paused=false
+    job_in_front=""
     trap 'job_paused=true' TSTP
     [ -z "$untied" ] || kill -s CONT -- -"$untied" 2>/dev/null
     kill -s CONT -- -"$archive_pid" 2>/dev/null
 }
 # From here on Ctrl-Z stops this shell at once, also one that wait_job has not acted on
 end_pausing() {
-    trap - TSTP CONT
+    trap - TSTP
     if [ "$job_paused" = true ]; then
         job_paused=false
         kill -s TSTP "$$"
@@ -3750,44 +3787,61 @@ end_pausing() {
 run_apart() {
     local out="$1"
     shift
+    starting=true
     set -m
     { "$@" >&8 8>&- & } 8> "$out" 2>/dev/null
     set +m
+    starting=false
     wait $!
     # (a trap that ends this wait early can leave bash 3.2 with its own handler for Ctrl-C,
     # which then does nothing)
     trap 'exit 130' INT
 }
-# Show what the job has written to its errors file since the last time (descriptor 6)
-show_job_errors() {
+# Set the variable named $1 to the first line that a short command prints (see run_apart)
+read_apart() {
+    local var="$1"
+    shift
+    run_apart "$run_dir/$var" "$@"
+    { read -r "$var" < "$run_dir/$var"; } 2>/dev/null
+}
+# Show what is new on descriptor $1, the job's errors or progress
+show_new() {
     local text
-    while { IFS= LC_ALL=C read -r -d '' -n 4096 text <&6; } 2>/dev/null || [ -n "$text" ]; do
+    while { IFS= LC_ALL=C read -r -d '' -n 4096 text <&"$1"; } 2>/dev/null || [ -n "$text" ]; do
         printf '%s' "$text" >&2
     done
+}
+# Set job_in_front to whether this run is in front of its terminal, has none, or cannot tell
+look_in_front() {
+    local state=""
+    job_in_front=true
+    { : < /dev/tty; } 2>/dev/null || return
+    read_apart state ps -o stat= -p "$$"
+    case "$state" in
+        ""|*+*) ;;
+        *) job_in_front=false ;;
+    esac
 }
 # Set job_time to the time since $1 (from date +%s.%N), as 0m 00.0s
 job_clock() {
     local now="" tenths
-    run_apart "$run_dir/clock" date +%s.%N
-    { read -r now < "$run_dir/clock"; } 2>/dev/null
+    read_apart now date +%s.%N
     [[ "$now" =~ ^[0-9]+\.[0-9]+$ && "$1" =~ ^[0-9]+\.[0-9]+$ ]] || return
     local now_part=${now#*.} start_part=${1#*.}
     tenths=$(( (${now%.*} - ${1%.*}) * 10 + ${now_part:0:1} - ${start_part:0:1} ))
     [ "$tenths" -ge 0 ] || tenths=0
     printf -v job_time '%dm %02d.%ds' $((tenths / 600)) $((tenths / 10 % 60)) $((tenths % 10))
 }
-# Wait for the job and return its status. With $1, show that and the time meanwhile.
+# Wait for the job and return its status (125 when it could not be run). With $1, show that and
+# the time meanwhile.
 wait_job() {
-    local label="$1" begun status=2 i state spin_chars='|/-\'
+    local label="$1" begun="" status=125 i nap=0.02 spin_chars='|/-\'
     # (Not traced)
     { set +x; } 2>/dev/null
     [ -z "$DEBUG" ] || label=""
     job_in_front=""
     job_time="0m 00.0s"
-    if [ -n "$label" ]; then
-        run_apart "$run_dir/clock" date +%s.%N
-        { read -r begun < "$run_dir/clock"; } 2>/dev/null
-    fi
+    [ -z "$label" ] || read_apart begun date +%s.%N
     {
         # Look at the job every 0.1 s (more often at first) rather than wait for it: bash can
         # miss a signal that comes as wait starts, and would then act on it only once the job
@@ -3796,29 +3850,22 @@ wait_job() {
             kill -0 "$archive_pid" 2>/dev/null || break
             [ "$job_paused" = true ] && pause_job
             if [ -n "$job_errors" ]; then
-                # Held back while the run is in the background of the terminal, where pv would
-                # show nothing. fg and bg send SIGCONT, after which it is looked up again.
-                if [ -z "$job_in_front" ]; then
-                    job_in_front=true
-                    state=""
-                    run_apart "$run_dir/state" ps -o stat= -p "$$"
-                    { read -r state < "$run_dir/state"; } 2>/dev/null
-                    case "$state" in
-                        ""|*+*) ;;
-                        *) [ -z "$job_in_front" ] || job_in_front=false ;;
-                    esac
+                # While the run is in the background of the terminal, what the job writes is held
+                # back. Nothing says when fg brings it to the front, so look again each second.
+                if [ -z "$job_in_front" ] || { [ "$job_in_front" = false ] && [ $((i % 10)) -eq 0 ]; }; then
+                    look_in_front
                 fi
-                [ "$job_in_front" = true ] && show_job_errors
+                if [ "$job_in_front" = true ]; then
+                    show_new 6
+                    show_new 5
+                fi
             fi
             if [ -n "$label" ] && [ $((i % 2)) -eq 0 ]; then
                 job_clock "$begun"
                 printf '\r%s %s ⏳ %s' "$label" "${spin_chars:i / 2 % 4:1}" "$job_time"
             fi
-            if [ "$i" -lt 5 ]; then
-                run_apart /dev/null sleep 0.02
-            else
-                run_apart /dev/null sleep 0.1
-            fi
+            [ "$i" -lt 5 ] || nap=0.1
+            run_apart /dev/null sleep "$nap"
         done
         end_pausing
         wait "$archive_pid"
@@ -3826,8 +3873,16 @@ wait_job() {
         # Also stop what the job left running, as when its shell alone was killed
         stop_job
         archive_pid=""
-        show_job_errors
-    } 6< "${job_errors:-/dev/null}"
+        if [ -n "$job_errors" ]; then
+            # (pv writes nothing in the background, where stty tostop would stop this shell)
+            [ "$job_in_front" = true ] || look_in_front
+            [ "$job_in_front" = false ] || show_new 5
+            show_new 6
+            if [ "$status" -ne 0 ] && ! { printf '%8192s' "" >> "$job_errors"; } 2>/dev/null; then
+                echo "⚠️  There is no space left in '$run_dir', so messages may be missing here."
+            fi
+        fi
+    } 6< "${job_errors:-/dev/null}" 5< "${job_progress:-/dev/null}"
     if [ -n "$label" ]; then
         job_clock "$begun"
         printf '\r%s   ⏳ %s\n' "$label" "$job_time"
@@ -3838,6 +3893,8 @@ wait_job() {
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
 cleanup_on_exit() {
+    # bash 3.2 ends the run with this status when it cannot start a process
+    [ "$?" -ne 128 ] || [ "$starting" != true ] || echo "Error: Could not start a process: too many are running."
     # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
     trap '' INT TERM HUP TSTP
     stop_job
@@ -4171,8 +4228,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 gpg_args+=(--output "$gpg_output" "$original_output")
                 show_command "Encrypting with GPG public key(s)" gpg "${gpg_args[@]}"
                 # gpg asks on the terminal whether to use a key that is not trusted, which a job
-                # cannot: then it runs in the foreground, where a signal waits for it to end
-                if gpg_never_asks >/dev/null; then
+                # cannot: then it runs in the foreground, and a signal waits for it to end
+                start_job /dev/null gpg_never_asks
+                if wait_job; then
                     start_job "" gpg --batch "${gpg_args[@]}"
                     wait_job
                 else
