@@ -1561,6 +1561,13 @@ exclude_patterns=()
 include_patterns=()
 files_from=""
 
+# Set pattern to the value of option $1, given as --name=value. (By byte, as bash on Linux can
+# change one that is not valid in the locale: see name_matches.)
+pattern_value() {
+    local LC_ALL=C
+    pattern=${1#*=}
+}
+
 # Parse command line arguments
 recipients=()
 while [[ $# -gt 0 ]]; do
@@ -1718,7 +1725,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --exclude=*)
-            exclude_patterns+=("${1#*=}")
+            pattern_value "$1" 2>/dev/null
+            exclude_patterns+=("$pattern")
             shift
             ;;
         --include)
@@ -1730,7 +1738,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --include=*)
-            include_patterns+=("${1#*=}")
+            pattern_value "$1" 2>/dev/null
+            include_patterns+=("$pattern")
             shift
             ;;
         --files-from)
@@ -2310,20 +2319,19 @@ split_name() {
     name=${1##*/}
 }
 
-# Set text to $1 without the backslashes that mislead bash, or to nothing if $1 is all ASCII
+# Set text to two bytes, an a, and $1 without the backslashes that mislead bash
 text_to_check() {
     local LC_ALL=C
-    text=""
-    [[ $1 != *[$'\200'-$'\377']* ]] || text=${1//\\/a}
+    text=$'\303\251a'${1//\\/a}
 }
 
 # Whether $1 is valid in the locale: bash matches a string that is not by byte, and then ? takes
-# only the first of the two bytes put before it here. (In a locale where those are not one
+# only the first of the two bytes put before it. (In a locale where those are not one
 # character, such as C, all is matched as it is.)
 valid_in_locale() {
     local text
     text_to_check "$1" 2>/dev/null
-    [[ -z $text || $'\303\251a'$text == ?a* || $'\303\251' != ? ]]
+    [[ $text == ?a* || $'\303\251' != ? ]]
 }
 
 matches_by_byte() {
@@ -2356,10 +2364,76 @@ name_matches() {
     fi
 }
 
-# Set by_byte to the paths that pattern $1 matches by byte (with IFS empty)
+# Set by_byte to the paths that pattern $2 matches by byte in directory $1
 expand_by_byte() {
     local LC_ALL=C
-    by_byte=($1)
+    by_byte=("$1"$2)
+}
+
+# Set part to the first part of the path pattern in rest, and take it off there. One with no
+# wildcard in it is a name: take the backslashes off that quote a character in it.
+next_part() {
+    local LC_ALL=C quoted
+    part=${rest%%/*}
+    rest=${rest#*/}
+    part_is_name=false
+    [[ $part != *[*?[]* ]] || return 0
+    part_is_name=true
+    quoted=$part part=""
+    while [[ $quoted == *\\* ]]; do
+        part+=${quoted%%\\*}
+        quoted=${quoted#*\\}
+        part+=${quoted:0:1}
+        quoted=${quoted:1}
+    done
+    part+=$quoted
+}
+
+# Set found to the paths that --files-from pattern $1 matches (with IFS empty). bash matches each
+# part of a path by itself, and so does this, as a name may be valid and that of its directory
+# not. Where all are valid, what bash finds is taken.
+expand_paths() {
+    local rest="$1/" part part_is_name dir path paths by_byte odd=false
+    valid_in_locale "$1" || odd=true
+    found=("")
+    [[ $1 != /* ]] || found=(/)
+    while [ -n "$rest" ]; do
+        next_part 2>/dev/null
+        [ -n "$part" ] || continue
+        check_patterns "$part"
+        paths=("${found[@]}")
+        found=()
+        for dir in "${paths[@]}"; do
+            [[ -z $dir || $dir == / ]] || dir+=/
+            if [ "$part_is_name" = true ]; then
+                found+=("$dir$part")
+            elif valid_in_locale "$dir"; then
+                # Valid names as bash finds them, and the others by byte
+                [ "$patterns_valid" = false ] || for path in "$dir"$part; do
+                    check_name "$path"
+                    if [ "$name_valid" = true ]; then found+=("$path"); else odd=true; fi
+                done
+                expand_by_byte "$dir" "$part" 2>/dev/null
+                for path in "${by_byte[@]}"; do
+                    check_name "$path"
+                    [ "$patterns_valid" = true ] && [ "$name_valid" = true ] && continue
+                    found+=("$path")
+                    odd=true
+                done
+            else
+                # bash 5.3 finds nothing in some of these directories, except by byte
+                odd=true
+                path='*'
+                [[ $part != .* && $part != \\.* ]] || path='.*'
+                expand_by_byte "$dir" "$path" 2>/dev/null
+                for path in "${by_byte[@]}"; do
+                    check_name "$path"
+                    ! name_matches "$part" || found+=("$path")
+                done
+            fi
+        done
+    done
+    [ "$odd" = true ] || found=($1)
 }
 
 # Function to filter files based on --exclude, --include, and --files-from patterns
@@ -2492,7 +2566,7 @@ filter_files() {
         # Without the carriage returns of a list saved with CRLF line ends
         local names_list="$run_dir/files_from.txt"
         LC_ALL=C sed $'s/\r$//' < "$files_from" > "$names_list" || list_failed || return 1
-        local files_from_ifs file_matched by_byte odd_paths odd_matched=false
+        local files_from_ifs file_matched found
         # The last line counts even without a newline after it
         while { IFS= LC_ALL=C read -r line; } 2>/dev/null || [ -n "$line" ]; do
             # Skip blank lines and comments
@@ -2506,18 +2580,8 @@ filter_files() {
                 files_from_ifs=$IFS
                 IFS=
                 file_matched=false
-                # Bash can miss a path that is not valid in the locale: those are matched by
-                # byte as well, and all are when the pattern is not valid
-                expand_by_byte "$line" 2>/dev/null
-                odd_paths=()
-                check_patterns "$line"
-                for file in "${by_byte[@]}"; do
-                    if [ "$patterns_valid" = false ] || ! valid_in_locale "$file"; then
-                        odd_paths+=("$file")
-                        odd_matched=true
-                    fi
-                done
-                for file in $line "${odd_paths[@]}"; do
+                expand_paths "$line"
+                for file in "${found[@]}"; do
                     # The list is one name per line: a name holding a newline would be
                     # read back as two other names
                     if [[ "$file" == *$'\n'* ]]; then
@@ -2547,12 +2611,6 @@ filter_files() {
                 fi
             fi
         done < "$names_list"
-
-        # A path matched both ways is archived once
-        if [ "$odd_matched" = true ]; then
-            LC_ALL=C awk '!($0 in seen) { seen[$0]; print }' "$all_files_list" > "$names_list" \
-                && mv "$names_list" "$all_files_list" || list_failed || return 1
-        fi
     fi
     
     # Apply --exclude patterns
