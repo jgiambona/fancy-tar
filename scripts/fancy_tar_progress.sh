@@ -2153,20 +2153,15 @@ filter_files() {
         local resolved_source=""
         local original_source="$source"
         
-        # Resolve the path for existence checks, but preserve original for tar
-        if command -v realpath >/dev/null 2>&1; then
-            resolved_source=$(realpath "$source")
-        else
-            # Fallback: resolve paths as realpath would, physically for a directory (the
-            # prefix it is made relative to is pwd -P)
-            if [ -d "$source" ]; then
-                resolved_source=$(cd "$source" && pwd -P)
-            elif [[ "$source" == /* ]]; then
-                # Already absolute
-                resolved_source="$source"
+        # Resolve a directory, to walk it. A file is archived by its name as given, so no
+        # process is started for it: one for each took most of the run with thousands (#73)
+        if [ -d "$source" ]; then
+            if command -v realpath >/dev/null 2>&1; then
+                resolved_source=$(realpath "$source")
             else
-                # Convert to absolute for existence check
-                resolved_source="$(pwd -P)/$source"
+                # Fallback: resolve it as realpath would, physically (the prefix it is made
+                # relative to is pwd -P)
+                resolved_source=$(cd "$source" && pwd -P)
             fi
         fi
         
