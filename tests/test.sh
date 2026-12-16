@@ -971,9 +971,9 @@ if section tar-status; then
 # 11d. Test a failing stage of the tar pipeline fails the run (exit 2) and leaves no archive,
 #      while a GNU tar warning (exit 1, such as a file changed as it was read) keeps the
 #      archive and exits 1. A tar shim runs the real tar, then exits as told and names itself
-#      GNU tar or not; gzip, pigz, split, zip and mv shims fail when told to. pv is replaced
-#      by cat (or fails) for the pv path, or hidden for the path where tar compresses, and
-#      --split-size takes the split path.
+#      GNU tar or not; gzip, pigz, split, cat, zip and mv shims fail when told to. pv is
+#      replaced by cat (or fails) for the pv path, or hidden for the path where tar
+#      compresses, and --split-size takes the split path.
 shim_tar_dir="$PWD/$TMP/shims-tar"
 mkdir -p "$shim_tar_dir/bin" "$shim_tar_dir/pv"
 # Options only GNU tar takes (--no-unquote) are dropped when the real tar is not GNU tar
@@ -994,15 +994,25 @@ $(printf '%q' "$(command -v tar)") "\${args[@]}" || exit
 exit "\${TAR_EXIT:-0}"
 EOF
 # The script uses pigz for .gz when it is installed. A failing tool reads its input first,
-# so the command before it is not stopped by a closed pipe.
+# so the command before it is not stopped by a closed pipe; one in STOP_TOOL does not.
 for tool in gzip pigz split; do
   command -v "$tool" >/dev/null 2>&1 || continue
   cat > "$shim_tar_dir/bin/$tool" <<EOF
 #!/bin/bash
+case "\$STOP_TOOL" in *$tool*) exit 1 ;; esac
 case "\$FAIL_TOOL" in *$tool*) cat >/dev/null; exit 1 ;; esac
 exec $(printf '%q' "$(command -v "$tool")") "\$@"
 EOF
 done
+# cat cuts a stream (it has no arguments) short and fails when told to
+real_cat=$(printf '%q' "$(command -v cat)")
+cat > "$shim_tar_dir/bin/cat" <<EOF
+#!/bin/bash
+[ -n "\$CAT_FAIL" ] && [ \$# -eq 0 ] || exec $real_cat "\$@"
+head -c 1024
+$real_cat >/dev/null
+exit 1
+EOF
 if command -v zip >/dev/null 2>&1; then
   printf '#!/bin/bash\n%q "$@" || exit\nexit "${ZIP_EXIT:-0}"\n' "$(command -v zip)" > "$shim_tar_dir/bin/zip"
 fi
@@ -1019,17 +1029,18 @@ archive_content() {
   if [ "$2" = split ]; then cat "$1" "$1".[a-z][a-z]; else cat "$1"; fi |
     case "$1" in *.gz) gzip -dc ;; *) cat ;; esac | tar -xOf -
 }
-# name|env|mode|archive extension|extra option|expect: keep (status 1, the archive kept
+# name|env|mode|archive extension|extra options|expect: keep (status 1, the archive kept
 # whole) or fail (status 2, nothing kept)|on failure, the command the message blames
 while IFS='|' read -r case_name case_env mode ext opt expect blame; do
   [ -z "$case_name" ] && continue
   [ "$case_name" = gzip-fail-plain ] && [ "$gnu_tar" = false ] && continue
+  [[ "$opt" == *openssl* ]] && ! command -v openssl >/dev/null 2>&1 && continue
   case_path="$shim_tar_dir/pv:$shim_tar_dir/bin:$PATH"
   [ "$mode" = plain ] && case_path="$plain_path"
   out="$TMP/pipe-$case_name.$ext"
   extra=()
   [ "$mode" = split ] && extra=(--split-size=64K)
-  [ -n "$opt" ] && extra+=("$opt")
+  [ -n "$opt" ] && extra+=($opt)
   case_status=0
   case_out=$(env PATH="$case_path" $case_env $SCRIPT "$TMP/random.bin" "${extra[@]}" -o "$out" 2>&1 </dev/null) || case_status=$?
   ok=true
@@ -1070,7 +1081,13 @@ gzip-fail-plain|FAIL_TOOL=gzip,pigz|plain|tar.gz||fail|tar
 gzip-fail-split|FAIL_TOOL=gzip,pigz|split|tar.gz||fail|gzip|pigz
 warn-and-gzip-fail-pv|TAR_FLAVOUR=gnu TAR_EXIT=1 FAIL_TOOL=gzip,pigz|pv|tar.gz||fail|gzip|pigz
 pv-fail|PV_FAIL=1|pv|tar.gz||fail|pv
+pv-fail-raw|PV_FAIL=1|pv|tar|-n|fail|pv
 split-fail|FAIL_TOOL=split|split|tar||fail|split
+split-stops|STOP_TOOL=split|split|tar||fail|split
+split-stops-gz|STOP_TOOL=split|split|tar.gz||fail|split
+cat-fail-split|CAT_FAIL=1|split|tar||fail|cat
+cat-fail-split-gz|CAT_FAIL=1|split|tar.gz||fail|cat
+cat-fail-split-encrypt|CAT_FAIL=1|split|tar|--encrypt=openssl --password=pw|fail|cat
 split-rename-fail|MV_FAIL_AA=1|split|tar||fail
 EOF
 # With --print-filename a warned run prints the names it kept and exits 1; a failed one
