@@ -3836,6 +3836,8 @@ check_dirs() {
   local d
   for d in "\${dirs[@]}"; do [ -d "\$d" ] || echo "\$d" > $(printf '%q' "$tf/early"); done
 }
+# (7z is asked for its version before the directories are made, too)
+[ -d "\${dirs[\${#dirs[@]}-1]}" ] || exec $(printf '%q' "$(type -P "$tf_tool")") "\$@"
 case "$tf_tool:\$STALL:\$*" in
   split:parts*|7z:names:) trap '' TERM HUP ;;
   7z:add:a\ *) trap 'sleep 1; check_dirs; echo x > $(printf '%q' "$tf/stopped"); exit 1' TERM ;;
