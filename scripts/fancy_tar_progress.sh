@@ -5,6 +5,9 @@ VERSION="1.9.0"
 # delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
 unset ZIPOPT ZIP
 
+# SHELLOPTS in the environment can turn noclobber on: > could then not write a file again
+set +C
+
 # Pre-scan for --debug flag to enable debug output as early as possible
 for arg in "$@"; do
     if [[ "$arg" == "--debug" ]]; then
@@ -508,7 +511,8 @@ run_untied() {
     /bin/sh -c 'echo "$$" > "$1" || exit 125; shift; exec "$@"' \
         sh "$untied_file" "${no_terminal[@]}" "$@"
     local status=$?
-    rm -f "$untied_file"
+    # (its stdin may still hold a password)
+    rm -f "$untied_file" </dev/null
     return $status
 }
 
@@ -3708,7 +3712,6 @@ start_job() {
     archive_pid=""
     job_paused=false
     trap 'job_paused=true' TSTP
-    trap 'job_in_front=""' CONT
     job_running=true
     # The job's stderr is /dev/null until run_job has opened the right one, as bash 3.2 at times
     # reports a harmless "child setpgid" error. Its stdin holds the right one until then: another
@@ -3770,7 +3773,7 @@ pause_job() {
 }
 # From here on Ctrl-Z stops this shell at once, also one that wait_job has not acted on
 end_pausing() {
-    trap - TSTP CONT
+    trap - TSTP
     if [ "$job_paused" = true ]; then
         job_paused=false
         kill -s TSTP "$$"
@@ -3809,37 +3812,39 @@ show_new() {
 }
 # Set job_in_front to whether this run is in front of its terminal, has none, or cannot tell
 look_in_front() {
-    local state=""
+    local state="" fields
     job_in_front=true
     { : < /dev/tty; } 2>/dev/null || return
-    if ! command -v ps >/dev/null 2>&1; then
-        # (as in a small container; after the command's name: state ppid pgrp session tty tpgid)
-        { IFS= read -r state < "/proc/$$/stat"; } 2>/dev/null || return
-        local fields
+    if { IFS= read -r state < "/proc/$$/stat"; } 2>/dev/null; then
+        # (Linux; after the command's name: state ppid pgrp session tty tpgid)
         read -r -a fields <<< "${state##*) }"
         [ "${fields[2]}" = "${fields[5]}" ] || job_in_front=false
         return
     fi
     read_apart state ps -o stat= -p "$$"
     case "$state" in
-        *+*) ;;
+        ""|*+*) ;;
         *) job_in_front=false ;;
     esac
 }
-# Set job_time to the time since $1 (from date +%s.%N), as 0m 00.0s
+# Set job_time to the time since $1 (from date +%s.%N), as 0m 00.0s. (A date without %N gives
+# "N" or nothing after the dot: whole seconds then.)
 job_clock() {
     local now="" tenths
     read_apart now date +%s.%N
+    [[ "$now" =~ ^[0-9]+\.[0-9]+$ ]] || now="${now%%.*}.0"
+    set -- "$1" "${1%%.*}"
+    [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]] || set -- "$2.0" "$2"
     [[ "$now" =~ ^[0-9]+\.[0-9]+$ && "$1" =~ ^[0-9]+\.[0-9]+$ ]] || return
     local now_part=${now#*.} start_part=${1#*.}
-    tenths=$(( (${now%.*} - ${1%.*}) * 10 + ${now_part:0:1} - ${start_part:0:1} ))
+    tenths=$(( (${now%.*} - $2) * 10 + ${now_part:0:1} - ${start_part:0:1} ))
     [ "$tenths" -ge 0 ] || tenths=0
     printf -v job_time '%dm %02d.%ds' $((tenths / 600)) $((tenths / 10 % 60)) $((tenths % 10))
 }
 # Wait for the job and return its status (125 when it could not be run). With $1, show that and
 # the time meanwhile.
 wait_job() {
-    local label="$1" begun="" status=125 i nap=0.02 spin_chars='|/-\'
+    local label="$1" begun="" status=125 i nap=0.02 looked=0 spin_chars='|/-\'
     # (Not traced)
     { set +x; } 2>/dev/null
     [ -z "$DEBUG" ] || label=""
@@ -3855,9 +3860,11 @@ wait_job() {
             [ "$job_paused" = true ] && pause_job
             if [ -n "$job_errors" ]; then
                 # While the run is in the background of the terminal, what the job writes is held
-                # back. Being continued (SIGCONT) makes it look again, but nothing says when fg
-                # brings a run that was not stopped to the front, so also look each second.
-                if [ -z "$job_in_front" ] || { [ "$job_in_front" = false ] && [ $((i % 10)) -eq 0 ]; }; then
+                # back. Nothing says when fg or bg changes that, so look each second, and also
+                # after the run was stopped. (No trap for SIGCONT: timeout sends it right after
+                # SIGTERM, and bash could then lose the SIGTERM.)
+                if [ -z "$job_in_front" ] || [ "$SECONDS" -ne "$looked" ]; then
+                    looked=$SECONDS
                     look_in_front
                 fi
                 if [ "$job_in_front" = true ]; then
@@ -3881,7 +3888,7 @@ wait_job() {
         if [ -n "$job_errors" ]; then
             # (pv shows no progress in the background, where stty tostop would stop this shell;
             # why it failed is shown)
-            [ "$job_in_front" = true ] || look_in_front
+            look_in_front
             if [ "$job_in_front" = true ]; then
                 show_new 5
             elif [ "$status" -ne 0 ]; then

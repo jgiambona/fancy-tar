@@ -4335,11 +4335,12 @@ tf_stall() {
   tf_stalled=$(cat "$tf/mark" 2>/dev/null || true)
   [ -n "$tf_stalled" ]
 }
-# case[:signal] (SIGTERM if none is given; INT goes to the whole process group, as Ctrl-C does)
+# case[:signal] (SIGTERM if none is given; INT goes to the whole process group, as Ctrl-C does;
+# CONT: SIGTERM and then SIGCONT at once, as timeout does)
 for tf_case in parts parts-int parts-twice parts-shell parts-both names add \
   run-tar run-tar:INT run-tar:HUP run-pv run-gzip run-zip run-zip:INT run-zip:HUP run-zip-key run-7z run-7z:INT \
   run-7z-key run-7z-key:INT run-openssl run-openssl:INT run-gpg run-gpg-key run-gpg-ask add-gpg-ask check list list:INT test \
-  stream stream:HUP; do
+  stream stream:HUP run-tar:CONT parts:CONT run-zip:CONT; do
   tf_signal=${tf_case#*:}
   [ "$tf_signal" != "$tf_case" ] || tf_signal=TERM
   tf_case=${tf_case%:*}
@@ -4368,6 +4369,7 @@ for tf_case in parts parts-int parts-twice parts-shell parts-both names add \
       case "$tf_signal" in
         INT) tf_want=130; kill -INT -"$tf_pid" 2>/dev/null || true ;;
         HUP) tf_want=129; kill -HUP "$tf_pid" 2>/dev/null || true ;;
+        CONT) kill -TERM "$tf_pid" 2>/dev/null || true; kill -CONT "$tf_pid" 2>/dev/null || true ;;
         *) kill -TERM "$tf_pid" 2>/dev/null || true ;;
       esac ;;
   esac
@@ -4483,6 +4485,20 @@ EOF
     fi
     tf_check "unchecked zip password, $tf_case" "$tf_status" 2
   done
+  # A password that 7z did not read does not reach the rm of the file with its PID
+  mkdir "$tf/unread"
+  printf '#!/bin/bash\nexit 2\n' > "$tf/unread/7z"
+  cat > "$tf/unread/rm" <<EOF
+#!/bin/bash
+case "\$*" in */pid) echo "stdin: \$(cat)" > $(printf '%q' "$tf/unread/seen") ;; esac
+exec $(printf '%q' "$(type -P rm)") "\$@"
+EOF
+  chmod +x "$tf/unread"/*
+  tf_status=0
+  TMPDIR="$tf/left" PATH="$tf/unread:$tf/shim:$PATH" $SCRIPT "$tf/in" --7z --key-file "$tf/key" -o "$tf/o/a.7z" \
+    </dev/null >/dev/null 2>&1 || tf_status=$?
+  [ "$(cat "$tf/unread/seen" 2>/dev/null)" = "stdin: " ] || tf_status="$tf_status, rm got something on stdin"
+  tf_check "unread password" "$tf_status" 2
 else
   echo "ℹ️  Skipped unchecked zip password test (needs 7z, and setsid or perl)"
 fi
@@ -4673,6 +4689,43 @@ EOF
     tf_on_terminal "PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=gzip -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
     tf_check "compressed archive to a terminal" "$(cat "$tf/tty-status" 2>/dev/null || echo did not end)" 2
   fi
+  # On a terminal: with a ps that fails, pv's progress is shown; with a date that has no %N, the
+  # time counts seconds; and with noclobber from the environment, the archive is written
+  mkdir "$tf/odd"
+  cat > "$tf/odd/ps" <<'EOF'
+#!/bin/bash
+[ "$ODD" = ps ] || PATH=${PATH#*:} exec ps "$@"
+echo "ps: unrecognized option: p" >&2
+exit 1
+EOF
+  cat > "$tf/odd/date" <<'EOF'
+#!/bin/bash
+[ "$ODD:$*" = date:+%s.%N ] && set -- +%s.N
+PATH=${PATH#*:} exec date "$@"
+EOF
+  cat > "$tf/odd/zip" <<'EOF'
+#!/bin/bash
+[ "$ODD" != date ] || sleep 2.2
+PATH=${PATH#*:} exec zip "$@"
+EOF
+  chmod +x "$tf/odd"/*
+  for tf_case in "ps pv -o o/a.tar.gz" "date zip --zip -o o/a.zip" "noclobber tar -o o/a.tar.gz" "noclobber zip --zip -o o/a.zip"; do
+    read -r tf_case tf_tool tf_opts <<< "$tf_case"
+    if ! command -v "$tf_tool" >/dev/null 2>&1; then
+      echo "ℹ️  Skipped run with another $tf_case test (no $tf_tool)"
+      continue
+    fi
+    tf_run="$(printf '%q' "$script_path") in $tf_opts"
+    [ "$tf_case" != noclobber ] || tf_run="set -o noclobber; export SHELLOPTS; $tf_run"
+    tf_on_terminal "cd $(printf '%q' "$tf"); export ODD=$tf_case PATH=$(printf '%q' "$tf/odd"):\$PATH; $tf_run; echo \$? >| tty-status"
+    tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
+    case "$tf_case" in
+      ps) LC_ALL=C grep -a '[0-9]%' "$tf/tty.out" >/dev/null || tf_status="$tf_status, no progress" ;;
+      date) LC_ALL=C grep -a 'with zip.*0m 0[2-9]' "$tf/tty.out" >/dev/null || tf_status="$tf_status, no time" ;;
+    esac
+    [ -n "$(ls "$tf/o")" ] || tf_status="$tf_status, no archive"
+    tf_check "run with another $tf_case, $tf_tool" "${tf_status:-did not end}" 0
+  done
 else
   echo "ℹ️  Skipped runs with stty tostop tests (needs perl and script)"
 fi
