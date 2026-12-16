@@ -1329,6 +1329,37 @@ zip|--zip|87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7
 zip-password|--zip --key-file man-key|N/A \(encrypted\)
 7z-password|--7z --key-file man-key|N/A \(encrypted\)
 EOF
+# A password 7z's listing is read through a FIFO, whose opens SIGCHLD (a child's exit) must
+# not fail or leave waiting: bash 3.2 does not retry an interrupted open (later versions are
+# not interrupted, so there this passes either way). Each run's shells get SIGCHLD every 50
+# microseconds or so for 2 seconds from the moment the FIFO is made. One run can miss the
+# open, so there are five.
+if command -v 7z >/dev/null 2>&1 && perl -MTime::HiRes -e 1 2>/dev/null; then
+  rm -rf "$TMP/check" "$TMP/fifo-bin" && mkdir -p "$TMP/check" "$TMP/fifo-bin"
+  cat > "$TMP/fifo-bin/mkfifo" <<EOF
+#!/bin/bash
+$(printf '%q' "$(command -v mkfifo)") "\$@" || exit
+used=$(printf '%q' "$PWD/$TMP/fifo-bin/used")
+perl -MTime::HiRes=time,usleep -e '\$end = time + 2; open(F, ">", shift); close F;
+    while (time < \$end) { kill "CHLD", -getpgrp; usleep 50 }' "\$used" </dev/null >/dev/null 2>&1 &
+while [ ! -e "\$used" ]; do sleep 0.01; done
+EOF
+  chmod +x "$TMP/fifo-bin/mkfifo"
+  for i in 1 2 3 4 5; do
+    case_status=0
+    rm -rf "$TMP"/check/f.7z* "$TMP/fifo-bin/used"
+    case_out=$(cd "$TMP" && PATH="$PWD/fifo-bin:$PATH" with_watchdog 60 \
+      "$script_path" man-in --manifest txt --7z --key-file man-key -o check/f.7z 2>&1) || case_status=$?
+    listed=$(grep -E '^man-in/' "$TMP/check/f.7z.txt" 2>/dev/null | sort | tr '\n' '|' || true)
+    if [ "$case_status" -ne 0 ] || [ ! -e "$TMP/fifo-bin/used" ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ]; then
+      echo "❌ 7z password manifest under SIGCHLD test failed (run $i: status $case_status, listed '$listed')"
+      echo "$case_out" | tail -5
+      FAILED=1
+      break
+    fi
+  done
+  rm -rf "$TMP/fifo-bin"
+fi
 # With both --zip and --7z a 7z is built; --verify and the manifest treat it as one
 if command -v 7z >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"

@@ -11,6 +11,7 @@
 - **Manifests** of a tar made by bsdtar (macOS) or of a zip give a name holding a tab, a carriage return or another control character as stored, not as the listing escapes it (`\t`, `^I`), and csvhash hashes the member by that name. A zip's names come from 7z where it is installed. Without 7z, a name unzip shows changed keeps that form and gets `N/A (name not exactly readable without 7z)` with a warning: a tab file used to get the hash of a file named `^It`. bsdtar members named with a leading `^` or a trailing `$` get their hash too. ([#67](https://github.com/jgiambona/fancy-tar/issues/67))
 - **Temporary files** are all removed when a run ends, also when it fails or is interrupted. Every run left two log files in the system temporary directory. `--debug` still keeps its logs, now including `progress.log`. ([#78](https://github.com/jgiambona/fancy-tar/issues/78))
 - **A full temporary directory** stops the run with an error and exit 2 when the list of files to archive, or of `--exclude`/`--include` patterns, cannot be written in full. The run went on with the names already written: it could report success with files missing from the archive, or with excluded files in it. ([#83](https://github.com/jgiambona/fancy-tar/issues/83))
+- **`--manifest` with a password 7z** no longer fails at times with `Interrupted system call`, or never ends, on a busy Mac (macOS's bash 3.2). ([#77](https://github.com/jgiambona/fancy-tar/issues/77))
 
 ## [1.9.0] - 2026-12-14
 
