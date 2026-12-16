@@ -5,6 +5,7 @@
 ### Changed
 - **CSV manifests** (`--manifest csv`/`csvhash`) write a Path starting with `=`, `+`, `-`, `@`, `'`, a tab or a carriage return with a `'` in front of it, and quoted, so a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading the manifest back gets the name by dropping one leading `'` from a Path that starts with one. ([#61](https://github.com/jgiambona/fancy-tar/issues/61))
 - **A failed `--zip` or `--7z` run** says why: the exit status of zip or 7z and its warnings and errors (the last 20 lines of them), such as the names of unreadable files. It used to say only that the archive could not be created. With `--debug` it names the log, which is kept. ([#82](https://github.com/jgiambona/fancy-tar/issues/82))
+- **Zip runs** ignore the default options zip reads from the `ZIPOPT` and `ZIP` environment variables: `-x` there left files out of the archive, and `-m` deleted the files archived. Use `--exclude` instead. ([#81](https://github.com/jgiambona/fancy-tar/issues/81))
 
 ### Fixed
 - **Large directories** no longer fail with "Argument list too long": tar, zip and 7z get the file names in a list file, and the size total takes one pass, so 40,000 files take about 35 s instead of failing after ten minutes. ([#62](https://github.com/jgiambona/fancy-tar/issues/62))
@@ -17,6 +18,7 @@
 - **`--manifest` with a password 7z** no longer fails at times with `Interrupted system call`, or never ends, on a busy Mac (macOS's bash 3.2). ([#77](https://github.com/jgiambona/fancy-tar/issues/77))
 - **A split 7z with many parts** no longer fails with "Too many open files". p7zip opens every part at once, so a set could not have more parts than the shell's limit on open files (256 in a macOS terminal, 1024 on most Linux), and neither could a split zip with a manifest. fancy-tar raises the limit for its own run, and for a set of more than 200 parts prints the `ulimit` command that 7z may need to open it. ([#88](https://github.com/jgiambona/fancy-tar/issues/88))
 - **Zip manifests on Linux** in a UTF-8 locale give a name holding DEL as stored, with its hash, where 7z is installed. unzip shows DEL there as two other characters, which the manifest kept, and on Fedora the file had no hash. Where unzip cannot tell two such names apart, neither gets a hash. ([#88](https://github.com/jgiambona/fancy-tar/issues/88))
+- **Zip archives** are no longer reported as created when a file was deleted before zip read it. zip left it out with a warning nobody saw, and the run exited 0. It now exits 2 and writes nothing, as with tar and 7z, and names the files that cannot be found or read. A warning names any FIFO or device given as an input, which zip leaves out. ([#81](https://github.com/jgiambona/fancy-tar/issues/81))
 
 ## [1.9.0] - 2026-12-14
 
