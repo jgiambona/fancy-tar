@@ -383,11 +383,12 @@ parts_total() {
 # gets one, too long to exist. (Not for a path with .., whose directories p7zip opens as they
 # are.) In a directory read that way, also for a file's name holding * or ?, any 7z leaves out
 # a file it does not find without a word: see seven_zip_is_complete, which takes the number of
-# names from $2.count. It stores a file given twice once there. So with such a name in the
-# run, the names are first made alike: one slash for several; no ./ before a name alone or in
-# a path through such a directory (7z would look in the directory again for it, and store
-# ./a?/f as f); and on macOS in composed form (NFC), as p7zip compares them there, which opens
-# the same files (perl may be told by the environment to read or write other than bytes).
+# names from $2.count. Elsewhere it refuses a file given twice. So with such a name in the
+# run, the names are first made alike, and each is given once: one slash for several; no ./
+# before a name alone or in a path through such a directory (7z would look in the directory
+# again for it, and store ./a?/f as f); and on macOS in composed form (NFC), as p7zip compares
+# them there, which opens the same files (perl may be told by the environment to read or write
+# other than bytes). Other paths with ./ or ../ stay: see seven_zip_path_hint.
 seven_zip_names() {
     local tool="$1" list="$2" f kept none about="" names=( )
     shift 2
@@ -397,21 +398,21 @@ seven_zip_names() {
         echo $# > "$list.count" || return 1
     fi
     if [ "$tool" = 7z ] && printf '%s\n' "$@" | LC_ALL=C grep '[*?]' >/dev/null; then
-        printf '%s\n' "$@" | LC_ALL=C sed -e 's|//*|/|g' -e 's|^\./\([^/]*\)$|\1|' \
-            -e '/[*?].*\//!b' -e 's|^\./||' -e ':a' -e 's|/\./|/|' -e 'ta' > "$list.names" || return 1
-        if [ "$(uname)" = Darwin ] && env -u PERL5OPT -u PERL_UNICODE perl -MUnicode::Normalize -ne '
+        printf '%s\n' "$@" | LC_ALL=C sed -e 's|//*|/|g' -e 's|^\(\./\)\{1,\}\([^/]*\)$|\2|' \
+            -e '/[*?].*\//!b' -e ':a' -e 's|/\./|/|' -e 'ta' -e 's|^\./||' > "$list.names" || return 1
+        if [ "$(uname)" = Darwin ] && env -u PERL5OPT -u PERL_UNICODE -u PERLIO perl -MUnicode::Normalize -ne '
                 my $name = $_;
                 if (utf8::decode($name)) { $name = NFC($name); utf8::encode($name); $_ = $name }
                 print' < "$list.names" > "$list.nfc" 2>/dev/null; then
             mv -f "$list.nfc" "$list.names" || return 1
         fi
-        (set -o pipefail; LC_ALL=C sort -u "$list.names" | wc -l) > "$list.count" || return 1
+        LC_ALL=C awk '!($0 in seen) { seen[$0]; print }' "$list.names" > "$list.once" || return 1
         while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
             names+=("$f")
-        done < "$list.names" || return 1
-        [ ${#names[@]} -eq $# ] || return 1
+        done < "$list.once" || return 1
+        echo ${#names[@]} > "$list.count" || return 1
         set -- "${names[@]}"
-        rm -f "$list.names" "$list.nfc"
+        rm -f "$list.names" "$list.nfc" "$list.once"
         if [[ "$about" == *p7zip* ]]; then
             printf '%s\n' "$@" | LC_ALL=C awk -F/ '
                 /^\.\.\// || /\/\.\.\// { next }
@@ -3953,6 +3954,16 @@ verify_with_kind() {
     fi
 }
 
+# After a failed 7z: p7zip looks for a directory named with * or ? again beside each file given
+# with ./ or ../ in its path, and fails (E_FAIL) when a file there matches the name
+seven_zip_path_hint() {
+    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C grep '[*?].*/' >/dev/null || return 0
+    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C grep -E '(^|/)\.\.?/' >/dev/null || return 0
+    echo "   A directory to archive has * or ? in its name, and a file is given with ./ or ../ in its"
+    echo "   path, which some 7z versions cannot always combine. Give the path without ./ or ../"
+    echo "   (q/file or /full/path/file, not ./q/file), or rename the directory."
+}
+
 # Name the files to archive that cannot be found any more, or read, as zip -MM stops at the
 # first, and 7z can leave one out without a word (else 7z and tar name each one)
 report_unusable_files() {
@@ -4208,6 +4219,8 @@ else
     if [ "$zip_tool" = zip ] || [ "$seven_zip_incomplete" = true ] \
         || [[ -n "$split_size" && "$output" == *.zip ]]; then
         report_unusable_files
+    elif [ -n "$seven_zip_output" ]; then
+        seven_zip_path_hint
     fi
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."

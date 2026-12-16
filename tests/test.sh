@@ -3607,7 +3607,9 @@ rm -rf "$le"
 # the command line keeps its directory when that starts with @ or -, and csvhash reads the
 # file back by it (it hashes none in an archive with a password). ./ changes neither which file is found (./top, with files that a? would
 # match) nor where one in such a directory is stored; PERL_UNICODE does not change names. On
-# macOS the accent is also given composed, which is the same file. A file deleted before 7z
+# macOS the accent is also given composed, which is the same file. So are r/h and x1*/f, which
+# 7z would refuse twice, and x3*/f has a double slash. p7zip cannot always archive a file given
+# as ./q/h beside such a directory: the run then says what to do. A file deleted before 7z
 # reads it, which 7z leaves out there with exit 0, fails the run: a 7z shim deletes it. A file
 # stored twice (by ./ as well) does not make up for it.
 if command -v 7z >/dev/null 2>&1; then
@@ -3622,7 +3624,7 @@ if command -v 7z >/dev/null 2>&1; then
   for wc_i in 1 2 3 4 5 6 7 8; do
     wc_want+="p/u$wc_i?/f:6|"
   done
-  wc_want+='top:3|x1*/f:6|x2*/f:6|'
+  wc_want+='r/h:3|top:3|x1*/f:6|x2*/f:6|x3*/f:6|'
   while IFS='|' read -r wc_name wc_opts; do
     rm -rf "$wc_dir" && mkdir -p "$wc_dir/tmp" "$wc_dir/d/*" "$wc_dir/d/q?" "$wc_dir/d/qz"
     echo other > "$wc_dir/other"
@@ -3645,12 +3647,12 @@ if command -v 7z >/dev/null 2>&1; then
       done
       wc_args+=("n$wc_i*" "p/u$wc_i?")
     done
-    mkdir "$wc_dir/a?" "$wc_dir/x1*" "$wc_dir/x2*"
-    printf wanted | tee "$wc_dir/a?/f" "$wc_dir/x1*/f" > "$wc_dir/x2*/f"
-    for wc_file in ab 'a!' az top; do
+    mkdir "$wc_dir/a?" "$wc_dir/x1*" "$wc_dir/x2*" "$wc_dir/x3*" "$wc_dir/r"
+    printf wanted | tee "$wc_dir/a?/f" "$wc_dir/x1*/f" "$wc_dir/x2*/f" > "$wc_dir/x3*/f"
+    for wc_file in ab 'a!' az top r/h; do
       printf top > "$wc_dir/$wc_file"
     done
-    wc_args+=('a?' ./top './x1*/f' './x2*/f')
+    wc_args+=('a?' ./top './x1*/f' 'x1*/./f' '././x2*/f' 'x3*//f' r/h r/h)
     [ ! -e "$wc_dir/d/"$'caf\xc3\xa9.txt' ] || wc_args+=($'d/caf\xc3\xa9.txt')
     for wc_file in @e -e; do
       mkdir "$wc_dir/$wc_file"
@@ -3672,6 +3674,16 @@ if command -v 7z >/dev/null 2>&1; then
       FAILED=1
     fi
     mkdir -p "$wc_dir/g" "$wc_dir/out"
+    wc_status=0
+    wc_out=$(cd "$wc_dir" && printf x | tee r/ab 'r/a!' > r/az && "$script_path" ./r/h 'a?' $wc_opts \
+      -o "out/$wc_name" </dev/null 2>&1) || wc_status=$?
+    if [ "$wc_status" -ne 0 ] && { [ "$wc_status" -ne 2 ] || [ -n "$(ls -A "$wc_dir/out")" ] \
+      || [[ "$wc_out" != *"Give the path without ./ or ../"* ]]; }; then
+      echo "❌ 7z ./ path test failed ($wc_opts: status $wc_status)"
+      echo "$wc_out" | tail -5
+      FAILED=1
+    fi
+    rm -rf "$wc_dir/out" && mkdir "$wc_dir/out"
     echo kept > "$wc_dir/g/kept.txt"
     echo gone > "$wc_dir/g/gone*.txt"
     wc_status=0
