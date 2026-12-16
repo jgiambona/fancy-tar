@@ -3239,6 +3239,8 @@ case "\$*" in
     left=$(printf '%q' "$tf/left")
     made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-\$left}/tmp.XXXXXX") || exit 1
     [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
+    # A log that cannot be opened: there is a directory at its name
+    case "\$FAIL" in log-*) mkdir "\$made/\${FAIL#log-}" ;; esac
     echo "\$made"
     exit 0
     ;;
@@ -3258,7 +3260,7 @@ for tf_tool in find tar zip split; do
 case "$tf_tool \$*" in
   tar*--null*|find*|zip*-@*|split*)
     [ "\$FAIL" = $tf_tool ] && exit 2
-    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\n/b\n'; exit 0; }
+    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\n/b\n'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
@@ -3306,6 +3308,28 @@ if [ "$tf_out" != "Error: Could not create a temporary directory." ]; then
   FAILED=1
 fi
 tf_check "failed mktemp" "$tf_status" 2
+# A log that cannot be opened stops the run, and what --force would replace stays
+for tf_case in progress.log:tar.gz split.out:tar.gz zip.log:zip 7z.log:7z; do
+  tf_ext=${tf_case#*:}
+  case "$tf_ext" in
+    zip|7z) tf_opts="--$tf_ext" ;;
+    *) tf_opts="" ;;
+  esac
+  [ "${tf_case%:*}" = split.out ] && tf_opts=--split-size=100K
+  if [ "$tf_ext" != tar.gz ] && ! command -v "$tf_ext" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped unwritable ${tf_case%:*} test (needs $tf_ext)"
+    continue
+  fi
+  echo old > "$tf/o/a.$tf_ext"
+  tf_status=0
+  tf_out=$(FAIL="log-${tf_case%:*}" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" $tf_opts --force -o "$tf/o/a.$tf_ext" \
+    </dev/null 2>&1) || tf_status=$?
+  if [ "$(cat "$tf/o/a.$tf_ext" 2>/dev/null)" != old ] || ! printf '%s\n' "$tf_out" | grep -q 'Error: Could not write to'; then
+    echo "❌ Temporary files test failed (unwritable ${tf_case%:*}: $(printf '%s\n' "$tf_out" | tail -n 1))"
+    FAILED=1
+  fi
+  tf_check "unwritable ${tf_case%:*}" "$tf_status" 2
+done
 # Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM only
 # fancy-tar. It stops at once, though the tool is stalled for 20 seconds. (mktemp is stalled
 # with the directory made but its name not printed yet, find while the files are listed.)
@@ -3354,6 +3378,34 @@ if command -v perl >/dev/null 2>&1; then
 else
   echo "ℹ️  Skipped interrupted temporary files tests (needs perl)"
 fi
+# A run ended by SIGTERM while it lists files or splits does not hold its stdout open until
+# the tools it started end: a reader of it gets the end of the output at once
+command -v perl >/dev/null 2>&1 && for tf_tool in find split; do
+  rm -f "$tf/mark"
+  rm -f "$tf/pipe"
+  mkfifo "$tf/pipe"
+  cat "$tf/pipe" > /dev/null &
+  tf_reader=$!
+  STALL="$tf_tool" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" \
+    perl -e 'setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" --split-size=100K -o "$tf/o/a.tar.gz" \
+    </dev/null >"$tf/pipe" 2>/dev/null &
+  tf_pid=$!
+  wait_for "$tf/mark" 10
+  kill -TERM "$tf_pid" 2>/dev/null || true
+  tf_status=0
+  wait "$tf_pid" 2>/dev/null || tf_status=$?
+  for tf_i in $(seq 1 50); do
+    kill -0 "$tf_reader" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [ ! -s "$tf/mark" ] || kill -0 "$tf_reader" 2>/dev/null; then
+    echo "❌ Temporary files test failed ($tf_tool ended by SIGTERM: its stdout stays open)"
+    FAILED=1
+  fi
+  kill -KILL -"$tf_pid" 2>/dev/null || true
+  wait "$tf_reader" 2>/dev/null || true
+  tf_check "$tf_tool with a reader" "$tf_status" 143
+done
 # A listing that goes on after SIGTERM ended the run does not look for the removed list
 rm -f "$tf/mark" "$tf/go"
 STALL=late-find TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \
@@ -3364,8 +3416,10 @@ kill -TERM "$tf_pid" 2>/dev/null || true
 tf_status=0
 wait "$tf_pid" 2>/dev/null || tf_status=$?
 : > "$tf/go"
+wait_for "$tf/late-done" 20
+# (time for the reader of the names to get them)
 sleep 1
-if [ ! -s "$tf/mark" ] || grep -q 'No such file' "$tf/late.out"; then
+if [ ! -s "$tf/late-done" ] || grep -q 'No such file' "$tf/late.out"; then
   echo "❌ Temporary files test failed (late listing: $(tail -n 1 "$tf/late.out"))"
   FAILED=1
 fi

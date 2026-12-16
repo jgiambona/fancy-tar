@@ -2154,6 +2154,7 @@ filter_files() {
         if [ -d "$resolved_source" ]; then
             # This shell opens the list, once: a listing still running when a signal ends the
             # run must not open it by name, as run_dir is gone by then
+            exec 8>> "$all_files_list" || return 1
             if [ "$no_recurse" = true ]; then
                 # Only files in current directory
                 find "$resolved_source" -maxdepth 1 -type f | while IFS= read -r file; do
@@ -2163,7 +2164,7 @@ filter_files() {
                     else
                         printf '%s\n' "$file"
                     fi
-                done
+                done >&8 8>&-
             else
                 # All files recursively
                 find "$resolved_source" -type f | while IFS= read -r file; do
@@ -2175,8 +2176,9 @@ filter_files() {
                     else
                         printf '%s\n' "$file"
                     fi
-                done
-            fi >> "$all_files_list"
+                done >&8 8>&-
+            fi
+            exec 8>&-
         else
             # Single file - use the original source path for tar
             echo "$original_source" >> "$all_files_list"
@@ -3273,9 +3275,17 @@ fi
 echo "Archiving files"
 echo "🗜️  Compressing archive..."
 
-# The logs of the progress display, 7z and zip, which --debug keeps. This shell opens them, and
-# split_output_file, before it starts the command in the background ({ ... & } > file): one
-# started as a signal ends the run must not open them by name, as run_dir is gone by then.
+# Open file $1 on file descriptor 8, for a command started in the background (>&8 8>&-), or
+# stop the run. This shell opens it, not the command: one started as a signal ends the run
+# must not open a file in run_dir by name, as run_dir is gone by then.
+open_log() {
+    if ! exec 8> "$1"; then
+        echo "Error: Could not write to '$1'."
+        exit 2
+    fi
+}
+
+# The logs of the progress display, 7z and zip, which --debug keeps
 log_dir="$run_dir"
 [ -n "$DEBUG" ] && log_dir="$debug_dir"
 progress_file="$log_dir/progress.log"
@@ -3283,8 +3293,10 @@ sevenz_log="$log_dir/7z.log"
 zip_log="$log_dir/zip.log"
 
 # Start progress monitoring in background
-{ show_enhanced_progress "$total_size" & } > "$progress_file"
+open_log "$progress_file"
+show_enhanced_progress "$total_size" >&8 8>&- &
 progress_pid=$!
+exec 8>&-
 
 # Function to cleanup progress monitoring
 cleanup_progress() {
@@ -3385,8 +3397,10 @@ if [ -n "$split_size" ]; then
     fi
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
-    { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" & } > "$split_output_file"
+    open_log "$split_output_file"
+    create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" >&8 8>&- &
     archive_pid=$!
+    exec 8>&-
     wait $archive_pid
     archive_status=$?
     archive_pid=""
@@ -3404,21 +3418,23 @@ elif [ "$use_7z" = true ]; then
         echo "Error: Could not write the list of files to archive."
         exit 1
     fi
+    open_log "$sevenz_log"
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
         # -mhe=on encrypts the headers too, so the names cannot be listed without it
         cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
-        { feed_password 2 | "${cmd_7z[@]}" 2>&1 & } > "$sevenz_log"
+        feed_password 2 | "${cmd_7z[@]}" >&8 2>&1 8>&- &
         password_via_7z=true
     else
         cmd_7z=(7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
-        { "${cmd_7z[@]}" 2>&1 & } > "$sevenz_log"
+        "${cmd_7z[@]}" >&8 2>&1 8>&- &
     fi
     archive_pid=$!
+    exec 8>&-
     [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
     debug_log "7z started with archive_pid: $archive_pid"
     spinner_with_timer "$archive_pid" "Compressing with 7z..."
@@ -3434,6 +3450,7 @@ elif [ "$use_zip" = true ]; then
         echo "Error: Could not write the list of files to archive."
         exit 1
     fi
+    open_log "$zip_log"
     if [ "$zip_tool" = 7z ]; then
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
@@ -3442,21 +3459,22 @@ elif [ "$use_zip" = true ]; then
         cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
-        { feed_password 2 | "${cmd_zip[@]}" 2>&1 & } > "$zip_log"
+        feed_password 2 | "${cmd_zip[@]}" >&8 2>&1 8>&- &
         password_via_7z=true
     elif have_password; then
         echo "⚠️  7z is not installed, so zip gets the password on its command line, where other"
         echo "   local users can see it while zip runs. Install 7z, or use --7z or --encrypt, to avoid this."
         show_command "Creating ZIP archive" zip -e -P "********" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
         # Untraced, so --debug does not print the password
-        { ( { set +x; } 2>/dev/null; exec zip -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" 2>&1 & } > "$zip_log"
+        ( { set +x; } 2>/dev/null; exec zip -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" >&8 2>&1 8>&- &
     else
         cmd_zip=(zip -@ "$output" "${seven_zip_files[@]}")
         show_command "Creating ZIP archive" "${cmd_zip[@]}" "<" "$names_list"
         debug_log "zip command: ${cmd_zip[*]} < $names_list > $zip_log 2>&1 &"
-        { "${cmd_zip[@]}" < "$names_list" 2>&1 & } > "$zip_log"
+        "${cmd_zip[@]}" < "$names_list" >&8 2>&1 8>&- &
     fi
     archive_pid=$!
+    exec 8>&-
     [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
     debug_log "zip started with archive_pid: $archive_pid"
     spinner_with_timer "$archive_pid" "Compressing with zip..."
