@@ -3282,8 +3282,15 @@ no match|tar||2|--include nothing -o $TMP/temp-files/o/a.tar.gz
 failed tar|tar|tar|2|-o $TMP/temp-files/o/a.tar.gz
 failed zip|zip|zip|2|--zip -o $TMP/temp-files/o/a.zip
 failed split|split|split|2|--split-size=100K -o $TMP/temp-files/o/a.tar.gz
-failed mktemp|tar|mktemp|2|-o $TMP/temp-files/o/a.tar.gz
 EOF
+# When mktemp fails, the run says so before it lists any file
+tf_status=0
+tf_out=$(FAIL=mktemp PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" </dev/null 2>&1) || tf_status=$?
+if [ "$tf_out" != "Error: Could not create a temporary directory." ]; then
+  echo "❌ Temporary files test failed (failed mktemp: $tf_out)"
+  FAILED=1
+fi
+tf_check "failed mktemp" "$tf_status" 2
 # Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM only
 # fancy-tar. (find is stalled while the files are listed, before anything else is set up.)
 if command -v perl >/dev/null 2>&1; then
