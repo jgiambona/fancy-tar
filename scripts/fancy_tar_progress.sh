@@ -567,12 +567,12 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
         if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        show_command "Creating split 7z archive" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
         if $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
@@ -2703,22 +2703,27 @@ if ! have_password && [ ! -t 0 ] && needs_password_prompt; then
     prompt_password
 fi
 
-# p7zip 16.02, in a locale whose character set is ASCII (C, POSIX), says Utf16=off and stores
-# a name that is not ASCII garbled, whether given or found in a directory: café as cafÃ©
-# (#69). When 7z writes the archive and a name it will store is not ASCII, each 7z command
-# runs under a UTF-8 locale in which 7z says Utf16=on, if one is installed, and so does unzip
-# reading the archive back (in an ASCII locale it shows a name 7z marked as UTF-8 as
-# caf#U00e9): seven_zip_env is "env LC_ALL=<locale>", or empty, and is expanded unquoted
-# before the command. Not when a name is not UTF-8, which 7z then refuses; such a name, or
-# no UTF-8 locale, gets a warning instead.
+# p7zip 16.02, in a locale whose character set is ASCII (C, POSIX), says Utf16=off, stores a
+# name that is not ASCII garbled, whether given or found in a directory (café as cafÃ©), and
+# reads a password that is not ASCII its own way, which other 7-Zips cannot open (#69). When
+# 7z writes the archive (--7z, a split .7z, or an unsplit zip with a password) and a name it
+# will store, or the password, is not ASCII, each 7z command runs under a UTF-8 locale in
+# which 7z says Utf16=on, if one is installed, and so does unzip reading the archive back (in
+# an ASCII locale it shows a name 7z marked as UTF-8 as caf#U00e9): seven_zip_env is
+# "env LC_ALL=<locale>", or empty, and is expanded unquoted before the command. Not when such
+# a name or password is not UTF-8, which 7z then refuses; that, or no UTF-8 locale, gets a
+# warning instead, and 7z runs as before.
 seven_zip_env=""
-if { [ "$use_7z" = true ] || { [ "$use_zip" = true ] && { have_password || needs_password_prompt; }; }; } \
+if { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
+        || { [ "$use_zip" = true ] && [ -z "$split_size" ] && { have_password || needs_password_prompt; }; }; } \
     && command -v 7z >/dev/null 2>&1; then
     case "$(locale charmap 2>/dev/null)" in
         ANSI_X3.4-1968|US-ASCII|ASCII)
             if 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
-                # The names 7z will store, those inside a directory too (as ./name, which find
-                # cannot read as an option)
+                seven_zip_high=$(printf '[\200-\377]')
+                # The names 7z will store, those inside a directory too (unless --no-recurse),
+                # each as ./name or /name, which find cannot read as an option. xargs splits a
+                # long list (ARG_MAX).
                 seven_zip_walk=( )
                 for file in "${FILTERED_FILES[@]}"; do
                     case "$file" in
@@ -2726,11 +2731,16 @@ if { [ "$use_7z" = true ] || { [ "$use_zip" = true ] && { have_password || needs
                         *) seven_zip_walk+=("./$file") ;;
                     esac
                 done
-                seven_zip_stored=$(LC_ALL=C find "${seven_zip_walk[@]}" -print 2>/dev/null)
-                if printf '%s' "$seven_zip_stored" | LC_ALL=C grep -q '[^ -~]'; then
+                seven_zip_depth=""
+                [ "$no_recurse" = true ] && seven_zip_depth="-maxdepth 1"
+                seven_zip_stored=$(printf '%s\0' "${seven_zip_walk[@]}" \
+                    | LC_ALL=C xargs -0 sh -c 'find "$@" '"$seven_zip_depth"' -print 2>/dev/null' find)
+                seven_zip_stored+=$'\n'$(feed_password)
+                if printf '%s' "$seven_zip_stored" | LC_ALL=C grep -q "$seven_zip_high"; then
                     if command -v iconv >/dev/null 2>&1 \
                         && printf '%s' "$seven_zip_stored" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
-                        for seven_zip_locale in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+                        for seven_zip_locale in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 \
+                            $(locale -a 2>/dev/null | grep -iE '\.utf-?8$'); do
                             if env LC_ALL="$seven_zip_locale" 7z </dev/null 2>/dev/null | grep -q 'Utf16=on'; then
                                 seven_zip_env="env LC_ALL=$seven_zip_locale"
                                 break
@@ -2738,10 +2748,10 @@ if { [ "$use_7z" = true ] || { [ "$use_zip" = true ] && { have_password || needs
                         done
                     fi
                     if [ -z "$seven_zip_env" ]; then
-                        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
+                        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given, and reads such a password its own way. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
                     fi
                 fi
-                unset seven_zip_walk seven_zip_stored
+                unset seven_zip_high seven_zip_walk seven_zip_depth seven_zip_stored seven_zip_locale
             fi
             ;;
     esac
@@ -3571,7 +3581,7 @@ verify_with_kind() {
             echo "⚠️  Verification skipped: a zip with a password is tested with 7z, which is not installed."
             return 0
         fi
-        show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
+        show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z t "$output"
         wait_untied $seven_zip_env 7z t "$output" < <(feed_password) || fail_before_publish "Archive verification failed"
     elif [ -z "$kind" ]; then
         echo "⚠️  Verification skipped: no test for archives compressed with $compression_tool."
@@ -3710,7 +3720,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         if have_password; then
             # 7z asks for the password when it opens the archive (its headers are encrypted), and
             # reads it from stdin
-            show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
+            show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z t "$output"
             wait_untied $seven_zip_env 7z t "$output" < <(feed_password) \
                 || fail_before_publish "Archive verification failed"
         else
