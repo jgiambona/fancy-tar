@@ -19,6 +19,7 @@
 - **A split 7z with many parts** no longer fails with "Too many open files". p7zip opens every part at once, so a set could not have more parts than the shell's limit on open files (256 in a macOS terminal, 1024 on most Linux), and neither could a split zip with a manifest. fancy-tar raises the limit for its own run, and for a set of more than 200 parts prints the `ulimit` command that 7z may need to open it. ([#88](https://github.com/jgiambona/fancy-tar/issues/88))
 - **Zip manifests on Linux** in a UTF-8 locale give a name holding DEL as stored, with its hash, where 7z is installed. unzip shows DEL there as two other characters, which the manifest kept, and on Fedora the file had no hash. Where unzip cannot tell two such names apart, neither gets a hash. ([#88](https://github.com/jgiambona/fancy-tar/issues/88))
 - **Zip archives** are no longer reported as created when a file was deleted before zip read it. zip left it out with a warning nobody saw, and the run exited 0. It now exits 2 and writes nothing, as with tar and 7z, and names the files that cannot be found or read. A warning names any FIFO or device given as an input, which zip leaves out. ([#81](https://github.com/jgiambona/fancy-tar/issues/81))
+- **Interrupted split runs** stop the commands that write the parts, and wait for them, before they remove their temporary directories. A run ended by SIGTERM could leave a `.fancy-tar.*` directory beside the output. ([#84](https://github.com/jgiambona/fancy-tar/issues/84))
 
 ## [1.9.0] - 2026-12-14
 

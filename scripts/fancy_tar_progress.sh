@@ -430,19 +430,17 @@ tar_names() {
 }
 
 # As wait_untied, for the background create_split_archive, whose detached_pid the main shell
-# cannot see. The command, once in its own session, records its process group in
-# $split_untied_file before it starts, and cleanup_progress stops that group. Each side
-# writes its own file and hard-links it to that name, which fails if the name exists: the
-# name never holds a partial write, and a command that would start after cleanup finds it
-# taken and does not start.
+# cannot see. The command records its PID in $split_untied_file while it is still in the
+# job's process group, and only then starts its own session, where the PID is also its
+# process group. So once stop_split_job has emptied the job's group, a command that left it
+# is always recorded.
 split_untied() {
     if [ ${#no_terminal[@]} -eq 0 ]; then
         "$@"
         return
     fi
-    "${no_terminal[@]}" /bin/sh -c 'echo "$$" > "$1.$$" && ln "$1.$$" "$1" 2>/dev/null \
-        || { rm -f "$1.$$"; exit 130; }; rm -f "$1.$$"; shift; exec "$@"' \
-        sh "$split_untied_file" "$@" <&0 &
+    /bin/sh -c 'echo "$$" > "$1" || exit 2; shift; exec "$@"' \
+        sh "$split_untied_file" "${no_terminal[@]}" "$@" <&0 &
     wait $!
     local status=$?
     rm -f "$split_untied_file"
@@ -3132,8 +3130,9 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# Set below; cleared here so that the exit trap never acts on a PID file from the environment
+# Set below; cleared here so that the exit trap never acts on values from the environment
 split_untied_file=""
+split_running=false
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
@@ -3484,20 +3483,43 @@ cleanup_progress() {
     if [ -n "$detached_pid" ]; then
         kill -TERM -"$detached_pid" 2>/dev/null
     fi
-    # Claim the name ("x"), or stop the group recorded at it (see split_untied)
-    if [ -n "$split_untied_file" ]; then
-        echo x > "$split_untied_file.claim"
-        if ! ln "$split_untied_file.claim" "$split_untied_file" 2>/dev/null; then
-            local untied
-            untied=$(cat "$split_untied_file" 2>/dev/null)
-            [ -n "$untied" ] && [ "$untied" != x ] && kill -TERM -"$untied" 2>/dev/null
-        fi
-        rm -f "$split_untied_file.claim"
+}
+# Stop process group $1 and wait until it is gone: SIGTERM, then SIGKILL after 2 seconds. Stop
+# waiting 3 seconds later: what is left then is dead but not reaped (as in a container whose
+# first process reaps nothing), or stuck in the kernel and dies before it runs again.
+stop_group() {
+    local i signal
+    for ((i = 0; i < 50; i++)); do
+        signal=0
+        [ "$i" -eq 0 ] && signal=TERM
+        [ "$i" -ge 20 ] && signal=KILL
+        kill -s "$signal" -- -"$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+}
+# Stop the background create_split_archive and every command it started, which write to
+# run_dir and the staging directory, before those are removed. Its process group goes first:
+# after that nothing can start, and split_untied_file names the 7z that left the group, if any.
+stop_split_job() {
+    # $! and not archive_pid, which a signal right after the launch leaves unset
+    local job=$! untied
+    set +m
+    [ "$split_running" = true ] || return 0
+    split_running=false
+    # (the progress display's PID when the job did not start)
+    [ "$job" != "$progress_pid" ] || return 0
+    stop_group "$job"
+    untied=$(cat "$split_untied_file" 2>/dev/null)
+    if [ -n "$untied" ]; then
+        stop_group "$untied"
     fi
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
 cleanup_on_exit() {
+    # A second signal must not end the cleanup early
+    trap '' INT TERM HUP
+    stop_split_job
     cleanup_progress
     rm -rf "$run_dir"
     if [ "$publishing" = true ]; then
@@ -3582,10 +3604,16 @@ if [ -n "$split_size" ]; then
     esac
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
-    { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" >&8 8>&- & archive_pid=$!; } \
+    # Job control (set -m) gives the job its own process group, for stop_split_job. It also
+    # leaves the job's stdin alone, which is /dev/null without it.
+    split_running=true
+    set -m
+    { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" </dev/null >&8 8>&- & archive_pid=$!; } \
         8> "$split_output_file" || log_failed "$split_output_file"
+    set +m
     wait $archive_pid
     archive_status=$?
+    split_running=false
     archive_pid=""
     cat "$split_output_file"
 elif [ "$use_7z" = true ]; then

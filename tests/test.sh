@@ -3817,6 +3817,66 @@ command -v perl >/dev/null 2>&1 && for tf_tool in find split; do
   wait "$tf_reader" 2>/dev/null || true
   tf_check "$tf_tool with a reader" "$tf_status" 143
 done
+# A split run ended by SIGTERM stops the commands it runs in the background and waits for them
+# before it removes its directories (#84): none is still running once it has exited, and no
+# directory stays beside the output. Stalled in turn: split, which goes on making parts and
+# ignores SIGTERM; the 7z that is asked for its version while the list of names is written,
+# which ignores it too; and the 7z that archives, in a session of its own, which takes a
+# second to stop.
+mkdir "$tf/stop"
+echo secret > "$tf/key"
+for tf_tool in split 7z; do
+  type -P "$tf_tool" >/dev/null || continue
+  cat > "$tf/stop/$tf_tool" <<EOF
+#!/bin/bash
+case "$tf_tool:\$STALL:\$*" in
+  split:parts:*|7z:names:) trap '' TERM ;;
+  7z:add:a\ *) trap 'sleep 1; exit 1' TERM ;;
+  *) exec $(printf '%q' "$(type -P "$tf_tool")") "\$@" ;;
+esac
+echo \$\$ > $(printf '%q' "$tf/mark")
+for ((i = 0; i < 4000; i++)); do
+  [ "$tf_tool" = split ] && : > "\${@: -1}late\$i"
+  sleep 0.005
+done 2>/dev/null
+EOF
+  chmod +x "$tf/stop/$tf_tool"
+done
+for tf_case in parts names add; do
+  tf_tool=7z
+  tf_opts="--7z --key-file $tf/key --split-size=100K -o $TMP/temp-files/o/a.7z"
+  if [ "$tf_case" = parts ]; then
+    tf_tool=split
+    tf_opts="--split-size=100K -o $TMP/temp-files/o/a.tar.gz"
+  fi
+  if ! command -v "$tf_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped stopped split job test ($tf_case: needs $tf_tool)"
+    continue
+  fi
+  rm -f "$tf/mark"
+  STALL="$tf_case" TMPDIR="$tf/left" PATH="$tf/stop:$tf/shim:$PATH" $SCRIPT "$tf/in" $tf_opts \
+    </dev/null >/dev/null 2>&1 &
+  tf_pid=$!
+  wait_for "$tf/mark" 10
+  tf_start=$SECONDS
+  kill -TERM "$tf_pid" 2>/dev/null || true
+  tf_status=0
+  wait "$tf_pid" 2>/dev/null || tf_status=$?
+  tf_took=$((SECONDS - tf_start))
+  tf_stalled=$(cat "$tf/mark" 2>/dev/null || true)
+  tf_bad=""
+  [ -n "$tf_stalled" ] || tf_bad+=" $tf_tool did not start;"
+  if [ -n "$tf_stalled" ] && kill -KILL "$tf_stalled" 2>/dev/null; then
+    tf_bad+=" $tf_tool was still running;"
+  fi
+  [ -z "$(ls -A "$tf/o")" ] || tf_bad+=" left beside the output: $(ls -A "$tf/o" | tr '\n' ' ');"
+  [ "$tf_took" -lt 10 ] || tf_bad+=" took ${tf_took}s;"
+  if [ -n "$tf_bad" ]; then
+    echo "❌ Temporary files test failed (stopped split job, $tf_case:$tf_bad)"
+    FAILED=1
+  fi
+  tf_check "stopped split job, $tf_case" "$tf_status" 143
+done
 # A listing that goes on after SIGTERM ended the run does not look for the removed list
 rm -f "$tf/mark" "$tf/go"
 STALL=late-find TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \
