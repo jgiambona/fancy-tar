@@ -4,7 +4,7 @@
 
 ### Changed
 - **CSV manifests** (`--manifest csv`/`csvhash`) write a Path starting with `=`, `+`, `-`, `@`, `'`, a tab or a carriage return with a `'` in front of it, and quoted, so a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading the manifest back gets the name by dropping one leading `'` from a Path that starts with one. ([#61](https://github.com/jgiambona/fancy-tar/issues/61))
-- **A failed `--zip` or `--7z` run** says why: the exit status of zip or 7z and its warnings and errors (the last 20 lines of them), such as a full disk or the name of an unreadable file. It used to say only that the archive could not be created. With `--debug` it names the log, which is kept. ([#82](https://github.com/jgiambona/fancy-tar/issues/82))
+- **A failed `--zip` or `--7z` run** says why: the exit status of zip or 7z and its warnings and errors (the last 20 lines of them), such as the names of unreadable files. It used to say only that the archive could not be created. With `--debug` it names the log, which is kept. ([#82](https://github.com/jgiambona/fancy-tar/issues/82))
 
 ### Fixed
 - **Large directories** no longer fail with "Argument list too long": tar, zip and 7z get the file names in a list file, and the size total takes one pass, so 40,000 files take about 35 s instead of failing after ten minutes. ([#62](https://github.com/jgiambona/fancy-tar/issues/62))
