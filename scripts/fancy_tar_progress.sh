@@ -933,6 +933,31 @@ write_manifest() {
         tar "$mode" -f "$read" "$@"
     }
 
+    # Set name to the name bsdtar's listing shows as $1, as stored: the listing writes a
+    # backslash as \\, a tab, newline and the like as \t, \n..., and any other byte it
+    # cannot print as \ooo, always three digits. (Not printf %b, which reads \0015 as
+    # one byte, 015, where bsdtar means \001 then 5.)
+    bsdtar_name() {
+        local shown="$1" c k
+        name=""
+        for ((k = 0; k < ${#shown}; k++)); do
+            c=${shown:k:1}
+            if [ "$c" = '\' ]; then
+                if [[ "${shown:k+1:3}" =~ ^[0-7]{3}$ ]]; then
+                    printf -v c "\\${shown:k+1:3}"
+                    k=$((k + 3))
+                elif [[ "${shown:k+1:1}" == [abfnrtv] ]]; then
+                    printf -v c "\\${shown:k+1:1}"
+                    k=$((k + 1))
+                else
+                    c=${shown:k+1:1}
+                    k=$((k + 1))
+                fi
+            fi
+            name+=$c
+        done
+    }
+
     # One listing of the archive gives every row: m_path, m_csize (compressed size),
     # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order, and
     # m_link, the member a tar hard link names. m_note gives a reason a member has no hash,
@@ -1144,19 +1169,15 @@ write_manifest() {
             done < <(printf '%s\n' "$long")
             [ "$i" -eq "$n" ] || listed=false
             # The -tv lines are matched above by the escaped names; the manifest gives the
-            # names as stored. bsdtar writes a backslash as \\, a tab, newline and the like
-            # as \t, \n..., and any other byte it cannot print as \ooo, which %b reads back
-            # (a backslash being always escaped, no other escape %b knows can occur).
+            # names as stored
             if [ "$listed" = true ] && [ "$bsd_tar" = true ] && [[ "$listing$long" == *'\'* ]]; then
                 local stored=( ) links=( )
-                # (Only a name with a backslash: bash 3.2's printf -v leaves the variable
-                # as the last printf -v made it when the output is empty)
                 for name in "${m_path[@]}"; do
-                    [[ "$name" == *'\'* ]] && printf -v name '%b' "$name"
+                    bsdtar_name "$name"
                     stored+=("$name")
                 done
                 for name in "${m_link[@]}"; do
-                    [[ "$name" == *'\'* ]] && printf -v name '%b' "$name"
+                    bsdtar_name "$name"
                     links+=("$name")
                 done
                 m_path=("${stored[@]}")

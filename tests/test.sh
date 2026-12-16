@@ -3107,10 +3107,12 @@ cn="$TMP/ctl-names"
 rm -rf "$cn" && mkdir -p "$cn/in" "$cn/fail-7z"
 printf '#!/bin/sh\nexit 1\n' > "$cn/fail-7z/7z"
 chmod +x "$cn/fail-7z/7z"
-# (DEL from printf: bash 3.2 puts \001 before it in a $'...' inside an array)
+# (DEL and \001 from printf: bash 3.2 puts \001 before them in a $'...' inside an array)
 cn_del=$(printf '\177')
-cn_names=($'\t''t' $'in\tner' '^It' 'b\sl' $'cr\r' "del$cn_del" 'del?' 'end$' '^lead')
-cn_data=(tab inner lit bsl cr del qm end lead)
+cn_soh=$(printf '\001')
+# (x<001>5: bsdtar lists it as x\0015, which printf %b would read as x<CR>)
+cn_names=($'\t''t' $'in\tner' '^It' 'b\sl' $'cr\r' "del$cn_del" 'del?' 'end$' '^lead' "x${cn_soh}5")
+cn_data=(tab inner lit bsl cr del qm end lead oct)
 cn_made=true
 for ((cn_i = 0; cn_i < ${#cn_names[@]}; cn_i++)); do
   { printf '%s' "${cn_data[$cn_i]}" > "$cn/in/${cn_names[$cn_i]}"; } 2>/dev/null || cn_made=false
@@ -3128,6 +3130,7 @@ b\\sl|9869bf660fcd599baf1b9781ccd17796a0509f17a1b3af41e37192f538cccfd3
 \"cr"$'\r'"\"|2b6bdfb2a0c30eaf5b7e128575ecc13354d74315c22edafa1141ea3445cefc5d
 del$cn_del|75e3090289e2955dfaecfe21eabbe80b7146ab62339454a3dcd1a0ca53111381
 del?|1dc1a057de09d1ce65500de53bc00ce231d9656c934cf73844f62646957152df
+x${cn_soh}5|65e10716f363b5a652c29abf06e4ec50b64951850bf239ce56e5ae4b278b2fbf
 $cn_end"
 while IFS='|' read -r cn_case cn_opts cn_need; do
   cn_missing=""
@@ -3152,7 +3155,7 @@ while IFS='|' read -r cn_case cn_opts cn_need; do
     cn_note="N/A (name not exactly readable)"
     [ "$cn_case" = zip-no-7z ] && cn_note="N/A (name not exactly readable without 7z)"
     cn_want=$cn_end
-    for cn_shown in '^It' '^It' 'in^Iner' 'hl^Ik' 'cr^M' 'del?' 'del?'; do
+    for cn_shown in '^It' '^It' 'in^Iner' 'hl^Ik' 'cr^M' 'del?' 'del?' 'x^A5'; do
       cn_want+=$'\n'"$cn_shown|$cn_note"
     done
     # (b\sl is read by 7z alone)
