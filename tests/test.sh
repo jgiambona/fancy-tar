@@ -3180,7 +3180,7 @@ fi
 
 if section publish; then
 # The exit cleanup of a run that does not split leaves alone a directory and a PID file
-# named by split_untied_dir and split_untied_file in the environment, and does not signal
+# named by run_dir and split_untied_file in the environment, and does not signal
 # the process group that file names
 ev="$TMP/env-untied"
 if command -v perl >/dev/null 2>&1; then
@@ -3196,11 +3196,11 @@ if command -v perl >/dev/null 2>&1; then
     sleep 0.1
   done
   if [ "$(cat "$ev/keep/pid" 2>/dev/null)" != "$ev_pid" ]; then
-    echo "❌ Inherited split_untied_dir test failed (its helper process did not start)"
+    echo "❌ Inherited run_dir test failed (its helper process did not start)"
     FAILED=1
   else
     ev_status=0
-    split_untied_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
+    run_dir="$PWD/$ev/keep" split_untied_file="$PWD/$ev/keep/pid" \
       $SCRIPT "$TMP/sample.txt" -o "$ev/o.tar.gz" </dev/null >/dev/null 2>&1 || ev_status=$?
     # Give a TERM sent at fancy-tar's exit time to reach the helper
     for ev_i in $(seq 1 10); do
@@ -3210,7 +3210,7 @@ if command -v perl >/dev/null 2>&1; then
     printf '%s\n' "$ev_pid" > "$ev/want"
     if [ "$ev_status" -ne 0 ] || ! cmp -s "$ev/want" "$ev/keep/pid" \
       || [ -e "$ev/hit" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
-      echo "❌ Inherited split_untied_dir test failed (status $ev_status)"
+      echo "❌ Inherited run_dir test failed (status $ev_status)"
       FAILED=1
     fi
   fi
@@ -3218,7 +3218,7 @@ if command -v perl >/dev/null 2>&1; then
   wait "$ev_pid" 2>/dev/null || true
   rm -rf "$ev"
 else
-  echo "ℹ️  Skipped inherited split_untied_dir test (needs perl)"
+  echo "ℹ️  Skipped inherited run_dir test (needs perl)"
 fi
 fi
 
@@ -3234,7 +3234,14 @@ tf_mktemp=$(type -P mktemp)
 cat > "$tf/shim/mktemp" <<EOF
 #!/bin/bash
 [ "\$FAIL" = mktemp ] && exit 1
-case "\$*" in ""|-d) exec $(printf '%q' "$tf_mktemp") "\$@" $(printf '%q' "$tf/left")/tmp.XXXXXX ;; esac
+case "\$*" in
+  ""|-d)
+    made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-$tf/left}/tmp.XXXXXX") || exit 1
+    [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); sleep 1; }
+    echo "\$made"
+    exit 0
+    ;;
+esac
 exec $(printf '%q' "$tf_mktemp") "\$@"
 EOF
 for tf_tool in find tar zip split; do
@@ -3244,6 +3251,7 @@ for tf_tool in find tar zip split; do
 case "$tf_tool \$*" in
   tar*--null*|find*|zip*-@*|split*)
     [ "\$FAIL" = $tf_tool ] && exit 2
+    [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); sleep 1; printf '/a\n/b\n'; exit 0; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
@@ -3292,9 +3300,10 @@ if [ "$tf_out" != "Error: Could not create a temporary directory." ]; then
 fi
 tf_check "failed mktemp" "$tf_status" 2
 # Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM only
-# fancy-tar. (find is stalled while the files are listed, before anything else is set up.)
+# fancy-tar. It stops at once, though the tool is stalled for 20 seconds. (mktemp is stalled
+# with the directory made but its name not printed yet, find while the files are listed.)
 if command -v perl >/dev/null 2>&1; then
-  for tf_case in find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
+  for tf_case in mktemp:TERM find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
     tf_tool=${tf_case%:*}
     if ! command -v "$tf_tool" >/dev/null 2>&1; then
       echo "ℹ️  Skipped interrupted $tf_tool temporary files test (needs $tf_tool)"
@@ -3311,10 +3320,12 @@ if command -v perl >/dev/null 2>&1; then
       </dev/null >/dev/null 2>&1 &
     tf_pid=$!
     wait_for "$tf/mark" 10
-    if [ ! -s "$tf/mark" ]; then
-      echo "❌ Temporary files test failed (interrupted $tf_tool: it did not start)"
+    # (also check that the run does put its files there)
+    if [ ! -s "$tf/mark" ] || [ -z "$(ls -A "$tf/left")" ]; then
+      echo "❌ Temporary files test failed (interrupted $tf_tool: it did not start, or used another directory)"
       FAILED=1
     fi
+    tf_start=$SECONDS
     if [ "${tf_case#*:}" = INT ]; then
       tf_want=130
       kill -INT -"$tf_pid" 2>/dev/null || true
@@ -3324,6 +3335,10 @@ if command -v perl >/dev/null 2>&1; then
     fi
     tf_status=0
     wait "$tf_pid" 2>/dev/null || tf_status=$?
+    if [ $((SECONDS - tf_start)) -ge 10 ]; then
+      echo "❌ Temporary files test failed (interrupted $tf_case: took $((SECONDS - tf_start))s to stop)"
+      FAILED=1
+    fi
     # The stalled tool, which SIGTERM to fancy-tar alone leaves running
     kill -KILL -"$tf_pid" 2>/dev/null || true
     tf_check "interrupted $tf_case" "$tf_status" "$tf_want"
@@ -3331,21 +3346,60 @@ if command -v perl >/dev/null 2>&1; then
 else
   echo "ℹ️  Skipped interrupted temporary files tests (needs perl)"
 fi
+# A listing that goes on after SIGTERM ended the run does not look for the removed list
+rm -f "$tf/mark"
+STALL=late-find TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" \
+  </dev/null >"$tf/late.out" 2>&1 &
+tf_pid=$!
+wait_for "$tf/mark" 10
+kill -TERM "$tf_pid" 2>/dev/null || true
+tf_status=0
+wait "$tf_pid" 2>/dev/null || tf_status=$?
+sleep 2
+if [ ! -s "$tf/mark" ] || grep -q 'No such file' "$tf/late.out"; then
+  echo "❌ Temporary files test failed (late listing: $(tail -n 1 "$tf/late.out"))"
+  FAILED=1
+fi
+tf_check "late listing" "$tf_status" 143
+# The temporary directory inside the source: the run's own files are not archived
+tf_status=0
+echo keep > "$tf/left/keep.txt"
+PATH="$tf/shim:$PATH" $SCRIPT "$tf/left" -o "$tf/o/a.tar.gz" </dev/null >/dev/null 2>&1 || tf_status=$?
+tf_names=$(tar -tzf "$tf/o/a.tar.gz" 2>/dev/null | sed 's|.*/||' | tr '\n' ' ')
+if [ "$tf_names" != "keep.txt " ]; then
+  echo "❌ Temporary files test failed (temporary directory in the source: archived $tf_names)"
+  FAILED=1
+fi
+rm -f "$tf/left/keep.txt"
+tf_check "temporary directory in the source" "$tf_status" 0
+# A relative temporary directory whose name starts with a dash
+mkdir "$tf/-dash"
+tf_status=0
+tf_out=$(cd "$tf" && LEFT=-dash PATH="$tf/shim:$PATH" "$script_path" in --split-size=100K -o o/a.tar.gz </dev/null 2>&1) || tf_status=$?
+if [ -n "$(ls -A "$tf/-dash")" ] || ! printf '%s\n' "$tf_out" | grep -q 'Split archive created successfully'; then
+  echo "❌ Temporary files test failed (-dash: left $(ls -A "$tf/-dash" | tr '\n' ' '))"
+  FAILED=1
+fi
+tf_check "-dash" "$tf_status" 0
 # --debug keeps its logs, in its own directory, and nothing else stays
-if command -v zip >/dev/null 2>&1; then
+for tf_tool in zip 7z; do
+  if ! command -v "$tf_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped --debug --$tf_tool temporary files test (needs $tf_tool)"
+    continue
+  fi
   tf_status=0
-  TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" --zip --debug -o "$tf/o/a.zip" \
+  TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" "--$tf_tool" --debug -o "$tf/o/a.$tf_tool" \
     </dev/null >/dev/null 2>&1 || tf_status=$?
   tf_left=$(ls -A "$tf/left" | sed 's/\.[^.]*$//' | tr '\n' ' ')
-  if [ "$tf_status" -ne 0 ] || [ "$tf_left" != "fancy-tar-debug " ] \
-    || [ ! -s "$(echo "$tf/left"/fancy-tar-debug.*/zip.log)" ] \
-    || [ ! -f "$(echo "$tf/left"/fancy-tar-debug.*/progress.log)" ]; then
-    echo "❌ Temporary files test failed (--debug: status $tf_status, left: $tf_left)"
+  if [ "$tf_left" != "fancy-tar-debug " ] \
+    || [ ! -s "$tf/left"/fancy-tar-debug.*/"$tf_tool.log" ] \
+    || [ ! -f "$tf/left"/fancy-tar-debug.*/progress.log ]; then
+    echo "❌ Temporary files test failed (--debug --$tf_tool: left: $tf_left)"
     FAILED=1
   fi
-else
-  echo "ℹ️  Skipped --debug temporary files test (needs zip)"
-fi
+  rm -rf "$tf/left"/fancy-tar-debug.*
+  tf_check "--debug --$tf_tool" "$tf_status" 0
+done
 rm -rf "$tf"
 fi
 

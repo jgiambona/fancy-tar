@@ -2152,26 +2152,30 @@ filter_files() {
         fi
         
         if [ -d "$resolved_source" ]; then
+            # The list is opened once for each directory: a listing still running when a
+            # signal ends the run must not open it by name again, as run_dir is gone by then
             if [ "$no_recurse" = true ]; then
                 # Only files in current directory
                 find "$resolved_source" -maxdepth 1 -type f | while IFS= read -r file; do
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
-                        printf '%s\n' "${file#"$current_dir"/}" >> "$all_files_list"
+                        printf '%s\n' "${file#"$current_dir"/}"
                     else
-                        printf '%s\n' "$file" >> "$all_files_list"
+                        printf '%s\n' "$file"
                     fi
-                done
+                done >> "$all_files_list"
             else
                 # All files recursively
                 find "$resolved_source" -type f | while IFS= read -r file; do
+                    # Not this run's own files, when the temporary directory is in the source
+                    [[ "$file" == "$run_dir"/* ]] && continue
                     # Convert absolute path to relative path
                     if [[ "$file" == "$current_dir"/* ]]; then
-                        printf '%s\n' "${file#"$current_dir"/}" >> "$all_files_list"
+                        printf '%s\n' "${file#"$current_dir"/}"
                     else
-                        printf '%s\n' "$file" >> "$all_files_list"
+                        printf '%s\n' "$file"
                     fi
-                done
+                done >> "$all_files_list"
             fi
         else
             # Single file - use the original source path for tar
@@ -2456,14 +2460,21 @@ done
 # A private directory for the temporary files of this run (file lists, logs), removed however
 # the run ends. The traps are extended once there is a staging directory, and cleanup_on_exit
 # takes over below. (bash 3.2 can skip the EXIT trap on Ctrl-C without the INT trap. TERM and
-# HUP run it at once without one, where a trap would wait for find to finish.)
+# HUP run it at once without one, where a trap would wait for find to finish, so theirs only
+# hold a signal back until run_dir is set.)
 run_dir=""
-trap '[ -z "$run_dir" ] || rm -rf "$run_dir"' EXIT
+trap 'rm -rf -- "$run_dir"' EXIT
 trap 'exit 130' INT
-if ! run_dir=$(mktemp -d); then
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+# The physical path, as find prints paths (see filter_files); it is absolute, so it never
+# starts with a dash, as a relative TMPDIR could
+if ! run_dir=$(mktemp -d) || ! run_dir_physical=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
     echo "Error: Could not create a temporary directory."
     exit 2
 fi
+run_dir="$run_dir_physical"
+trap - TERM HUP
 
 # Apply file filtering for all archive types
 filter_files "${input_files[@]}"
@@ -2985,9 +2996,7 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# Set below; cleared here so that the exit trap never acts on a name or PID file from the
-# environment
-split_untied_dir=""
+# Set below; cleared here so that the exit trap never acts on a PID file from the environment
 split_untied_file=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
@@ -2995,7 +3004,7 @@ if [ "$output_is_stream" != true ]; then
         echo "Error: Cannot create a working directory in '$stage_parent'."
         exit 2
     fi
-    # Replaced by cleanup_on_exit below; removes it if the run stops before then
+    # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
     trap 'rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
     # Leave through exit on a signal, so that the EXIT trap always runs
     trap 'exit 130' INT
@@ -3300,9 +3309,6 @@ cleanup_progress() {
 # interrupted publish put in place
 cleanup_on_exit() {
     cleanup_progress
-    if [ -n "$split_untied_dir" ]; then
-        rm -rf "$split_untied_dir"
-    fi
     rm -rf "$run_dir"
     if [ "$publishing" = true ]; then
         unpublish
@@ -3377,8 +3383,7 @@ if [ -n "$split_size" ]; then
         fi
     fi
     split_output_file="$run_dir/split.out"
-    split_untied_dir=$(mktemp -d)
-    split_untied_file="$split_untied_dir/pid"
+    split_untied_file="$run_dir/pid"
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
     archive_pid=$!
     wait $archive_pid
