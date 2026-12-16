@@ -3976,7 +3976,7 @@ cleanup_on_exit() {
             keep_stage=false
         fi
     fi
-    if [ -n "$stage" ] && [ "$keep_stage" != true ] && ! rm -rf "$stage"; then
+    if [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
         [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
         [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
         echo "⚠️  Could not remove the staging directory '$stage'."
@@ -4168,8 +4168,12 @@ fail_before_publish() {
 # Put encrypted file $1 in the place of the archive it was made from, under the name $2
 finish_encryption() {
     if [ ! -s "$1" ]; then
-        # (With both gone, the working directory is not this run's any more: leave it alone)
-        [ -e "$to_encrypt" ] || keep_stage=true
+        # With both gone, the working directory may not be this run's any more: leave it alone
+        if [ ! -e "$to_encrypt" ]; then
+            keep_stage=true
+            echo "Error: The archive is gone from the working directory '$stage' (was it replaced"
+            echo "       or moved during the run?), so that directory is not removed: check what it holds."
+        fi
         fail_before_publish "The encrypted archive is missing or empty"
     fi
     remove_working_file "$to_encrypt" || fail_before_publish "Could not finish the encryption"

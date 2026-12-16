@@ -2133,6 +2133,7 @@ for tool in mv rm gpg openssl split 7z; do
 case "$tool:\$FAIL:\$*" in
   rm:*rm-all*:*/.fancy-tar.*|rm:rm-manifest:-rf*/.manifest.*) exit 1 ;;
   rm:*:-rf*) ;;
+  mv:mv-copies:*/.fancy-tar.*) [ "\$1" != -f ] || shift; exec cp "\$@" ;;
   mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
   gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
   7z:volume:a\ *)
@@ -2190,6 +2191,7 @@ gpg|encrypt|0|a.tar.gz|encrypted archive is missing or empty|--encrypt=gpg --pas
 7z|rm|1|a.7z|Could not remove the working file|--7z --password=pw --split-size=1M
 openssl|mv|1|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
 openssl|mv|0|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+split|mv-copies|0|a.tar.gz|first part of the archive|--split-size=1M
 openssl|encrypt|0|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
 7z|volume|0|a.7z|has no parts|--7z --split-size=1M
 split|split|0|a.tar.gz|first part of the archive|--split-size=1M
@@ -2752,7 +2754,7 @@ while IFS='|' read -r tool needs opts; do
   race_status=0
   race_out=$(PATH="$race_dir/swap:$PATH" SWAP_IN="$tool" SWAP="$PWD/$TMP/race" $SCRIPT "$TMP/sample.txt" --use=gzip $opts \
     -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
-  if [ "$race_status" -ne 2 ] || [ ! -d "$TMP/race/away" ] || [ -e "$TMP/race/other.txt" ] \
+  if [ "$race_status" -ne 2 ] || ! echo "$race_out" | grep -qF "/race/.fancy-tar." || [ ! -d "$TMP/race/away" ] || [ -e "$TMP/race/other.txt" ] \
     || [ "$(cat "$TMP/race"/.fancy-tar.*/other.txt 2>/dev/null)" != keep ]; then
     echo "❌ Replaced working directory test failed ($tool: status $race_status)"
     echo "$race_out" | tail -3
