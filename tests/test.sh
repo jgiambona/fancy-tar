@@ -4668,8 +4668,11 @@ EOF
   tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
   LC_ALL=C grep -a ustar "$tf/tty.out" >/dev/null || tf_status="$tf_status, no archive was written"
   tf_check "archive to a terminal" "${tf_status:-did not end}" 0
-  tf_on_terminal "PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=gzip -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
-  tf_check "compressed archive to a terminal" "$(cat "$tf/tty-status" 2>/dev/null || echo did not end)" 2
+  # (without pv, tar itself compresses)
+  if command -v pv >/dev/null 2>&1; then
+    tf_on_terminal "PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=gzip -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
+    tf_check "compressed archive to a terminal" "$(cat "$tf/tty-status" 2>/dev/null || echo did not end)" 2
+  fi
 else
   echo "ℹ️  Skipped runs with stty tostop tests (needs perl and script)"
 fi

@@ -3807,11 +3807,12 @@ show_new() {
         printf '%s' "$text" >&2
     done
 }
-# Set job_in_front to whether this run is in front of its terminal, has none, or cannot tell
+# Set job_in_front to whether this run is in front of its terminal, has none, or has no ps to tell
 look_in_front() {
     local state=""
     job_in_front=true
     { : < /dev/tty; } 2>/dev/null || return
+    command -v ps >/dev/null 2>&1 || return
     read_apart state ps -o stat= -p "$$"
     case "$state" in
         *+*) ;;
