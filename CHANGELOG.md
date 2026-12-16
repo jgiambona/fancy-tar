@@ -32,6 +32,9 @@
 - **A run that ends without an archive**, such as a split run whose `split` wrote nothing, exits 2 instead of 0. ([#122](https://github.com/jgiambona/fancy-tar/issues/122))
 - **Split tar runs without compression or without encryption** stop with exit 2 and nothing written when the `cat` that passes the archive on fails. The run reported success, and the archive could be cut short. ([#124](https://github.com/jgiambona/fancy-tar/issues/124))
 - **A failed split tar run** names the last command in the pipeline that failed. When `split` failed, it could name the compressor, which had only stopped because of that. ([#124](https://github.com/jgiambona/fancy-tar/issues/124))
+- **An input directory `realpath` fails on** is now resolved the way it is where `realpath` is not installed. It went into the archive whole, so `--exclude` left nothing out of it. When its full path cannot be found at all (you may not open it or a directory above it, or the path is too long for the system), the run stops with exit 2 and nothing written; `--zip` stored a directory that could not be opened as an empty one, and reported success. ([#111](https://github.com/jgiambona/fancy-tar/issues/111))
+- **An input such as `link/..`**, where `link` is a symlink to a directory, gives the parent of the link's target where `realpath` is not installed too. The directory the link is in was archived there. ([#109](https://github.com/jgiambona/fancy-tar/issues/109))
+- **Input directories given by absolute path** are archived when the path of the working directory cannot be found (it was removed or, on macOS, is below a directory that you may not read). They were looked for inside the working directory, so the run failed, or archived files of the same path there. ([#111](https://github.com/jgiambona/fancy-tar/issues/111))
 
 ## [1.9.0] - 2026-12-14
 

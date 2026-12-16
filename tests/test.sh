@@ -1302,6 +1302,13 @@ echo n > "$ul/lines/$(printf 'two\nlines')"
 printf '#!/bin/sh\n%q "$@"\necho "find: gone: No such file or directory" >&2\nexit 1\n' \
   "$(type -P find)" > "$ul/bin/find"
 chmod +x "$ul/bin/find"
+# A realpath that fails (#111), and link/.., which is real and not this directory (#109)
+mkdir -p "$ul/rp" "$ul/real/deep"
+printf '#!/bin/sh\necho "realpath: broken" >&2\nexit 1\n' > "$ul/rp/realpath"
+chmod +x "$ul/rp/realpath"
+echo r > "$ul/real/r.txt"
+echo d > "$ul/real/deep/d.txt"
+ln -s real/deep "$ul/link"
 # Run the script on the arguments after $1 (the name of the case), $2 (the status wanted) and
 # $3 (text wanted in the output, if any), and check what is left at the output name
 ul_check() {
@@ -1313,6 +1320,7 @@ ul_check() {
   out=$(cd "$ul" && PATH="$ul_path" "$script_path" "$@" $ul_opts --force -o "out/a.$ul_ext" 2>&1 </dev/null) || status=$?
   [ "$status" -eq "$want" ] || bad+=" status $status;"
   [[ "$out" == *"$text"* ]] || bad+=" no \"$text\";"
+  [[ "$out" != *"realpath: broken"* && "$out" != *"cd: "* ]] || bad+=" an error of realpath or cd;"
   [ "$(ls -A "$ul/out")" = "a.$ul_ext" ] || bad+=" left $(ls -A "$ul/out" | tr '\n' ' ');"
   if [ "$want" -eq 2 ]; then
     [ "$(cat "$ul/out/a.$ul_ext")" = old ] || bad+=" the old archive is gone;"
@@ -1328,6 +1336,26 @@ ul_check() {
     FAILED=1
   fi
 }
+# Check that the archive ul_check left holds the files $2 (sorted, each followed by |)
+ul_holds() {
+  local name="$1" want="$2" got
+  case "$ul_ext" in
+    tar.gz) got=$(tar -tzf "$ul/out/a.$ul_ext" 2>/dev/null) || true ;;
+    zip)
+      command -v unzip >/dev/null 2>&1 || { echo "ℹ️  Skipped the names in the zip ($name: needs unzip)"; return 0; }
+      got=$(unzip -Z1 "$ul/out/a.$ul_ext" 2>/dev/null) || true ;;
+    7z) got=$(7z l -slt "$ul/out/a.$ul_ext" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p') || true ;;
+  esac
+  got=$(printf '%s\n' "$got" | LC_ALL=C sort | tr '\n' '|')
+  if [ "$got" != "$want" ]; then
+    echo "❌ Directory resolved without realpath test failed ($ul_ext, $name: archived '$got', not '$want')"
+    FAILED=1
+  fi
+}
+ul_no_realpath=$(path_without realpath)
+# Without realpath, an input that may not be searched has no path to list it by
+ul_locked="Error: The directory 'in/locked' could not be listed completely."
+command -v realpath >/dev/null 2>&1 || ul_locked="Error: The full path of the directory 'in/locked' could not be found."
 for ul_ext in tar.gz zip 7z; do
   ul_opts=""
   if [ "$ul_ext" != tar.gz ]; then
@@ -1343,6 +1371,19 @@ for ul_ext in tar.gz zip 7z; do
   ul_check "find fails, second input" 2 "Error: The directory 'top' could not be listed completely." in/a.txt top
   # A refused name ends the listing: that is the reason given, not the find that then fails
   ul_check "refused name" 2 "Error: A name with a line break" lines
+  # Where realpath fails or is not installed, a directory is still walked, not handed over whole
+  for ul_realpath in fails missing; do
+    ul_path="$ul/rp:$PATH"
+    [ "$ul_realpath" = missing ] && ul_path=$ul_no_realpath
+    ul_check "realpath $ul_realpath, --exclude" 0 "" in --exclude a.txt
+    ul_holds "realpath $ul_realpath, --exclude" "in/locked/.b.txt|in/more/c.txt|"
+    ul_check "realpath $ul_realpath, --no-recurse" 0 "" real --no-recurse --exclude d.txt
+    ul_holds "realpath $ul_realpath, --no-recurse" "real/r.txt|"
+    ul_check "realpath $ul_realpath, link/.." 0 "" link/..
+    ul_holds "realpath $ul_realpath, link/.." "real/deep/d.txt|real/r.txt|"
+    ul_check "realpath $ul_realpath, link/.. --no-recurse" 0 "" link/.. --no-recurse
+    ul_holds "realpath $ul_realpath, link/.. --no-recurse" "real/r.txt|"
+  done
   ul_path="$PATH"
   if [ "$(id -u)" -eq 0 ]; then
     echo "ℹ️  Skipped unreadable directory test ($ul_ext: root reads every directory)"
@@ -1360,10 +1401,18 @@ for ul_ext in tar.gz zip 7z; do
     ul_check "subdirectory, $ul_mode, --no-recurse" 0 "Total files: 1" in --no-recurse
     # The way around it that the documentation gives
     ul_check "the other parts, $ul_mode" 0 "Total files: 2" in/a.txt in/more
-    ul_check "input, $ul_mode, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+    ul_check "input, $ul_mode, --no-recurse" 2 "$ul_locked" top in/locked --no-recurse
     # (macOS's find then says nothing about the input itself either)
     COMMAND_MODE=legacy \
-      ul_check "input, $ul_mode, --no-recurse, legacy" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+      ul_check "input, $ul_mode, --no-recurse, legacy" 2 "$ul_locked" top in/locked --no-recurse
+    # One that cd cannot open either stops the run: zip stored it empty (#111)
+    for ul_realpath in fails missing; do
+      ul_path="$ul/rp:$PATH"
+      [ "$ul_realpath" = missing ] && ul_path=$ul_no_realpath
+      ul_check "input, $ul_mode, realpath $ul_realpath" 2 "Error: The full path of the directory 'in/locked' could not be found." in/a.txt in/locked
+      ul_check "input, $ul_mode, realpath $ul_realpath, --no-recurse" 2 "Error: The full path of the directory 'in/locked' could not be found." in/a.txt in/locked --no-recurse
+    done
+    ul_path="$PATH"
   done
   chmod 755 "$ul/in/locked"
   # Nothing is left out when there is nothing in it
@@ -1371,6 +1420,61 @@ for ul_ext in tar.gz zip 7z; do
   ul_check "empty subdirectory, 444" 0 "Total files: 1" bare
   chmod 755 "$ul/bare/empty"
 done
+# From a working directory with too long a path, a directory's own path cannot be found: it is
+# not archived whole, with --exclude ignored (#111)
+mkdir "$ul/deep"
+ul_long=$(printf 'd%.0s' {1..200})
+ul_status=0
+ul_out=$(
+  cd -P "$ul/deep"
+  for ((ul_i = 0; ul_i < 25; ul_i++)); do
+    mkdir "$ul_long" && cd -P "$ul_long" || exit 9
+  done 2>/dev/null
+  mkdir in && echo a > in/a.txt && echo b > in/b.log || exit 9
+  "$script_path" in --exclude='*.log' -n -o "$ul/deep.tar" 2>&1 </dev/null
+) || ul_status=$?
+if [ "$ul_status" -ne 2 ] || [ -e "$ul/deep.tar" ] \
+  || [[ "$ul_out" != *"Error: The full path of the directory 'in' could not be found."* ]]; then
+  echo "❌ Too long path test failed (status $ul_status)"
+  printf '%s\n' "$ul_out" | tail -5
+  FAILED=1
+fi
+# From one that was removed, an absolute input is archived: its name lost the leading /, and so
+# was looked for in the working directory
+mkdir "$ul/gone"
+ul_real=$(cd -P "$ul/real" && pwd)
+ul_status=0
+(cd "$ul/gone" && rmdir "$ul/gone" && "$script_path" "$ul_real" --no-recurse -n -o "$ul/gone.tar" </dev/null >/dev/null 2>&1) || ul_status=$?
+ul_got=$(tar -xOf "$ul/gone.tar" 2>/dev/null) || true
+if [ "$ul_status" -ne 0 ] || [ "$ul_got" != r ]; then
+  echo "❌ Removed working directory test failed (status $ul_status, got '$ul_got')"
+  FAILED=1
+fi
+# Below a directory that may not be read, bash 3.2 can give sub/.. the path "s": not another
+# directory's files then. (Where the path is found all the same, as on Linux, it is archived.)
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$ul/anc/work/sub" "$ul/anc/work/s"
+  echo t > "$ul/anc/work/top.txt"
+  echo w > "$ul/anc/work/s/wrong.txt"
+  # (and tub/.. the path "t", which is this directory, but not one that find walks)
+  mkdir "$ul/anc/work/tub"
+  ln -s . "$ul/anc/work/t"
+  for ul_arg in sub/.. tub/..; do
+    rm -f "$ul/anc.tar"
+    ul_status=0
+    ul_out=$(cd "$ul/anc/work" && chmod 000 "$ul/anc" && "$script_path" "$ul_arg" "$ul_real/r.txt" -n -o "$ul/anc.tar" 2>&1 </dev/null) || ul_status=$?
+    chmod 755 "$ul/anc"
+    ul_got=$(tar -tf "$ul/anc.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' '|') || true
+    if [ "$ul_status" -eq 2 ] && [ ! -e "$ul/anc.tar" ] \
+      && [[ "$ul_out" == *"Error: The full path of the directory '$ul_arg' could not be found."* ]]; then
+      continue
+    fi
+    if [ "$ul_status" -ne 0 ] || [[ "|$ul_got" != *"|s/wrong.txt|top.txt|"* ]]; then
+      echo "❌ Working directory below an unreadable one test failed ($ul_arg: status $ul_status, archived '$ul_got')"
+      FAILED=1
+    fi
+  done
+fi
 rm -rf "$ul"
 
 # 11d2. Test archives are made, and nothing goes to the terminal, without pv, where tar
