@@ -3416,7 +3416,7 @@ EOF
 # In a UTF-8 locale, where Linux's unzip takes DEL for the bytes C1 BF: a DEL name alone gets
 # its exact name and hash, also beside one unzip may show the same way (d??); a name holding
 # C1 BF, as a GBK one can, keeps its hash where unzip shows it as it is; and beside a DEL name
-# that differs only there, no row gets a hash that is not one of the two files' (#88).
+# that differs only there, neither gets a hash, as unzip reads both files for either (#88).
 cn_one=7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed
 cn_two=3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3
 for cn_case in alone beside gbk twins; do
@@ -3445,7 +3445,7 @@ for cn_case in alone beside gbk twins; do
     [ "$(LC_ALL=$cn_utf8 unzip -Z1 "$cn/o.zip" 2>/dev/null)" != "$cn_first" ] \
       || [ "$cn_rows" = "$cn_first|$cn_one" ] || cn_ok=false
   else
-    [ "$(printf '%s\n' "$cn_rows" | LC_ALL=C grep -cE "\|($cn_one|$cn_two|N/A .*)\$")" -eq 2 ] || cn_ok=false
+    [ "$(printf '%s\n' "$cn_rows" | LC_ALL=C grep -c '|N/A (name not exactly readable)$')" -eq 2 ] || cn_ok=false
   fi
   if [ "$cn_status" -ne 0 ] || [ "$cn_ok" = false ]; then
     echo "❌ DEL and C1 BF name test failed ($cn_case: status $cn_status, rows $(printf %q "$cn_rows"))"
