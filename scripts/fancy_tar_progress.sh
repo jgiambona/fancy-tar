@@ -3309,9 +3309,6 @@ fi
 stage=""
 keep_stage=false
 publishing=false
-# A small file this run puts in the staging directory: without it (and the archive to encrypt),
-# the directory was replaced by another one during the run, which is then left alone
-stage_mark=""
 # The archive that gpg or openssl is to encrypt, until it has been encrypted and removed
 to_encrypt=""
 # Where run_untied records the PID of a 7z that left its job's process group
@@ -3332,11 +3329,6 @@ if [ "$output_is_stream" != true ]; then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    stage_mark="$stage/.run.${stage##*.}"
-    if ! { echo "fancy-tar is running" > "$stage_mark"; } 2>/dev/null; then
-        echo "Error: Cannot write to the working directory '$stage'."
-        exit 2
-    fi
     output="$stage/$(basename -- "$output")"
     if [ -z "$split_size" ] && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
         to_encrypt="$output"
@@ -3367,26 +3359,6 @@ remove_working_file() {
     [ -L "$1" ] || { : > "$1"; } 2>/dev/null
     echo "Error: Could not remove the working file '$1'."
     return 1
-}
-
-# Check that the staging directory of a run that does not split holds nothing but the archive
-# and the files written beside it. (Compared as files: some file systems list a name with its
-# accents in another form than it was given.)
-only_expected_staged() {
-    local f name ok=true
-    shopt -s nullglob
-    for f in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
-        [ "$f" -ef "$stage_mark" ] || [ "$f" -ef "$output" ] || [ "$f" -ef "$output.sha256" ] \
-            || { [ -n "$manifest_format" ] && [ "$f" -ef "$manifest_file" ]; } && continue
-        # (macOS keeps a file's extended attributes in ._NAME on exFAT and some network volumes,
-        # and Finder writes a .DS_Store in a directory it shows)
-        name="${f##*/}"
-        [[ "$name" == .DS_Store || ( "$name" == ._* && -e "$stage/${name#._}" ) ]] && continue
-        echo "Error: Unexpected file '$f'."
-        ok=false
-    done
-    shopt -u nullglob
-    [ "$ok" = true ]
 }
 
 # True when $1 is one of the remaining arguments
@@ -3574,14 +3546,10 @@ publish_through_link() {
 publish_staged() {
     local f dest
     # Someone able to rename entries in the target directory could have swapped it
-    if [ ! -d "$stage" ] || [ -L "$stage" ] || [ ! -O "$stage" ] || [ ! -e "$stage_mark" ]; then
+    if [ ! -d "$stage" ] || [ -L "$stage" ] || [ ! -O "$stage" ]; then
         echo "Error: The working directory '$stage' was replaced during the run."
         return 1
     fi
-    # (cleared first, as an interrupt after the removal would take the directory for another)
-    local mark="$stage_mark"
-    stage_mark=""
-    remove_working_file "$mark" || return 1
     if [ -z "$split_size" ] && [ ! -s "$output" ]; then
         echo "Error: The archive '$output' is missing or empty."
         return 1
@@ -3989,12 +3957,9 @@ cleanup_on_exit() {
             keep_stage=false
         fi
     fi
-    # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
-    [ -z "$to_encrypt" ] || [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
-    if [ -n "$stage_mark" ] && [ -e "$stage" ] && [ ! -e "$stage_mark" ] && [ ! -e "$to_encrypt" ]; then
-        [ "$keep_stage" = true ] \
-            || echo "⚠️  The working directory '$stage' was replaced during the run; it is left as it is."
-    elif [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
+    if [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
+        # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
+        [ -z "$to_encrypt" ] || [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
         [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
         [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
         echo "⚠️  Could not remove the staging directory '$stage'."
@@ -4397,9 +4362,6 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Move the archive and its files from the staging directory to their final names. The
     # staged files are kept until then, even if the run is interrupted meanwhile.
     if [ -n "$stage" ]; then
-        if [ -z "$split_size" ] && { [ -n "$encrypt_method" ] || have_password; } && ! only_expected_staged; then
-            fail_before_publish "The working directory holds a file it should not"
-        fi
         keep_stage=true
         publishing=true
         if ! publish_staged; then

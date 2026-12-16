@@ -2135,16 +2135,12 @@ case "$tool:\$FAIL:\$*" in
   rm:*:-rf*) ;;
   mv:mv-copies:*/.fancy-tar.*) [ "\$1" != -f ] || shift; exec cp "\$@" ;;
   mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
-  openssl:mark:enc\ *) for arg; do case "\$arg" in */.fancy-tar.*) rm -f "\${arg%/*}"/.run.* ;; esac; done; exit 1 ;;
   gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:*split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
   7z:volume:a\ *)
     # Leave no volume
     $(printf '%q' "$(type -P "$tool")") "\$@" || exit
     for arg; do case "\$arg" in */.fancy-tar.*.7z) rm -f "\$arg".0* ;; esac; done
     exit 0 ;;
-  openssl:*stray*:enc\ *)
-    # Also leave a file beside the archive
-    for arg; do case "\$arg" in */.fancy-tar.*) echo x > "\${arg%/*}/\${FAIL#stray }" ;; esac; done ;;
 esac
 exec $(printf '%q' "$(type -P "$tool")") "\$@"
 EOF
@@ -2182,8 +2178,6 @@ openssl|mv|1|a.tar.gz|Could not finish the encryption|--encrypt=openssl --passwo
 openssl|mv|0|a.tar.gz|Could not finish the encryption|--encrypt=openssl --password=pw
 openssl|rm|1|a.tar.gz|Could not remove the working file|--encrypt=openssl --password=pw
 openssl|encrypt|0|a.tar.gz|encrypted archive is missing or empty|--encrypt=openssl --password=pw
-openssl|mark|1|a.tar.gz|Failed to encrypt|--encrypt=openssl --password=pw
-openssl|stray left.over|0|a.tar.gz|Unexpected file|--encrypt=openssl --password=pw
 gpg|rm|1|a.tar.gz|Could not remove the working file|--encrypt=gpg --password=pw --hash
 gpg|rm|0|a.tar.gz|Could not remove the working file|--encrypt=gpg --password=pw
 gpg|rm|1|a.tar.gz.gpg|Could not remove the working file|--encrypt=gpg --password=pw
@@ -2230,20 +2224,6 @@ if [ "$fs" -ne 2 ] || [ "$(cat "$fs_dir/cwd/.tmp" 2>/dev/null)" != keep ]; then
   echo "❌ Failed removal of everything changed a file of the caller's (status $fs)"
   FAILED=1
 fi
-# The ._NAME that macOS writes beside NAME on some volumes does not stop it, nor a .DS_Store
-for stray in ._a.tar.gz .DS_Store; do
-  command -v openssl >/dev/null 2>&1 || continue
-  rm -rf "$fs_dir/o" && mkdir -p "$fs_dir/o"
-  fs=0
-  fo=$(FAIL="stray $stray" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password=pw \
-    -o "$fs_dir/o/a.tar.gz" 2>&1 </dev/null) || fs=$?
-  if [ "$fs" -ne 0 ] || [ ! -s "$fs_dir/o/a.tar.gz" ]; then
-    echo "❌ $stray beside the archive test failed (status $fs)"
-    echo "$fo" | tail -3
-    FAILED=1
-  fi
-done
-
 # --recipient (also unsplit, with names that hold spaces, quotes and $( )), and a split tar
 # for --recipient: every part is encrypted to the key, and the joined parts
 # decrypt with it. A key that is not trusted is refused before anything is written (gpg in
@@ -2742,43 +2722,6 @@ for plant in race.tar.gz race.tar.gz.sha256; do
     FAILED=1
   fi
 done
-# A working directory replaced by another during the run (here while compressing, which takes
-# gzip only with pv, while encrypting, or while splitting) is left alone
-mkdir -p "$race_dir/swap"
-for tool in gzip openssl split; do
-  type -P "$tool" >/dev/null || continue
-  cat > "$race_dir/swap/$tool" <<EOF
-#!/bin/bash
-if [ "\$SWAP_IN" = $tool ]; then
-  dir=\$(ls -d "\$SWAP"/.fancy-tar.*)
-  mv "\$dir" "\$SWAP/away" && mkdir "\$dir" && echo keep > "\$dir/other.txt"
-  case "$tool:\$SWAP_DO" in openssl:nothing) cat >/dev/null; exit 0 ;; openssl:fail) exit 1 ;; esac
-fi
-exec $(printf '%q' "$(type -P "$tool")") "\$@"
-EOF
-  chmod +x "$race_dir/swap/$tool"
-done
-while IFS='|' read -r tool needs swap_do opts; do
-  if ! command -v "$needs" >/dev/null 2>&1; then
-    echo "ℹ️  Skipped replaced working directory test for $tool (not installed: $needs)"
-    continue
-  fi
-  rm -rf "$TMP/race" && mkdir -p "$TMP/race"
-  race_status=0
-  race_out=$(PATH="$race_dir/swap:$PATH" SWAP_IN="$tool" SWAP_DO="$swap_do" SWAP="$PWD/$TMP/race" $SCRIPT "$TMP/sample.txt" --use=gzip $opts \
-    -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
-  if [ "$race_status" -ne 2 ] || ! echo "$race_out" | grep -qF "/race/.fancy-tar." || [ ! -d "$TMP/race/away" ] || [ -e "$TMP/race/other.txt" ] \
-    || [ "$(cat "$TMP/race"/.fancy-tar.*/other.txt 2>/dev/null)" != keep ]; then
-    echo "❌ Replaced working directory test failed ($tool $swap_do: status $race_status)"
-    echo "$race_out" | tail -3
-    FAILED=1
-  fi
-done <<'EOF'
-gzip|pv||
-openssl|openssl|nothing|--encrypt=openssl --password=pw
-openssl|openssl|fail|--encrypt=openssl --password=pw
-split|split||--split-size=1M
-EOF
 rm -rf "$TMP/race"
 
 # A run that fails leaves nothing at the final names, and no staging directory
