@@ -164,7 +164,7 @@ verify_archive() {
   echo "🔍 Verifying archive..."
   case "$kind" in
     zip) unzip -t "$archive" ;;
-    7z) 7z t "$archive" ;;
+    7z) $seven_zip_env 7z t "$archive" ;;
     gzip) gzip -t "$archive" ;;
     bzip2) bzip2 -t "$archive" ;;
     xz) xz -t "$archive" ;;
@@ -377,7 +377,7 @@ seven_zip_names() {
     seven_zip_files=( )
     printf '%s\0' "$@" > "$list.all" || return 1
     local utf8_list=false
-    if [ "$tool" = 7z ] && ! 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
+    if [ "$tool" = 7z ] && ! $seven_zip_env 7z </dev/null 2>/dev/null | grep -q 'Utf16=off'; then
         case "$(locale charmap 2>/dev/null)" in
             UTF-8|utf8) utf8_list=true ;;
         esac
@@ -567,13 +567,13 @@ create_split_archive() {
     elif [[ "$output" == *.7z ]] && have_password; then
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
-        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if feed_password 2 | split_untied 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
-        show_command "Creating split 7z archive" 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        show_command "Creating split 7z archive" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
+        if $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif ! tar_names "$tar_list" "${input_files[@]}"; then
@@ -716,11 +716,11 @@ create_split_archive() {
     if [[ "$output" == *.7z ]] && [ "$verify" = true ]; then
         first_part="${output}.001"
         if [ -f "$first_part" ]; then
-            echo "🔍 Verifying 7z split archive using: $(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
+            echo "🔍 Verifying 7z split archive using: ${seven_zip_env:+$seven_zip_env }$(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
             if have_password; then
-                split_untied 7z t -spd "$first_part" < <(feed_password)
+                split_untied $seven_zip_env 7z t -spd "$first_part" < <(feed_password)
             else
-                7z t -spd "$first_part" </dev/null
+                $seven_zip_env 7z t -spd "$first_part" </dev/null
             fi
             if [ $? -eq 0 ]; then
                 echo "✅ 7z split archive verified successfully."
@@ -989,9 +989,9 @@ write_manifest() {
             # to keep 7z off the terminal, 7z runs in the foreground, where signals reach it.
             local fifo="$tempdir/listing.fifo"
             if [ ${#no_terminal[@]} -eq 0 ]; then
-                listing=$(7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
+                listing=$($seven_zip_env 7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
             elif mkfifo "$fifo"; then
-                "${no_terminal[@]}" 7z l -slt -spd "$read" < <(feed_password) > "$fifo" 2>/dev/null &
+                "${no_terminal[@]}" $seven_zip_env 7z l -slt -spd "$read" < <(feed_password) > "$fifo" 2>/dev/null &
                 detached_pid=$!
                 IFS= read -r -d '' listing < "$fifo"
                 wait "$detached_pid" || listed=false
@@ -1003,7 +1003,7 @@ write_manifest() {
                 listed=false
             fi
         else
-            listing=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
+            listing=$($seven_zip_env 7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
         fi
         if [ "$listed" = true ]; then
             local size packed modified attr folder
@@ -1039,7 +1039,7 @@ write_manifest() {
         # The names come from -Z1, whole; the long listing (-Zl, -T for sortable times) gives
         # the rest of each entry on a line of its own, in the same order, between two header
         # lines and a totals line. Each line must end with its name.
-        if listing=$(unzip -Z1 "$read" 2>/dev/null) && long=$(unzip -Zl -T "$read" 2>/dev/null); then
+        if listing=$($seven_zip_env unzip -Z1 "$read" 2>/dev/null) && long=$($seven_zip_env unzip -Zl -T "$read" 2>/dev/null); then
             while IFS= read -r name; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
@@ -1077,7 +1077,7 @@ write_manifest() {
                 local named="" line_note="name not exactly readable without 7z"
                 if command -v 7z >/dev/null 2>&1; then
                     line_note="name not exactly readable"
-                    named=$(7z l -slt -spd "$read" </dev/null 2>/dev/null) || named=""
+                    named=$($seven_zip_env 7z l -slt -spd "$read" </dev/null 2>/dev/null) || named=""
                 fi
                 m_path=( )
                 while IFS= read -r line; do
@@ -1230,19 +1230,19 @@ write_manifest() {
                     *) quoted+="$c" ;;
                 esac
             done
-            unzip -p "$read" "$quoted"
+            $seven_zip_env unzip -p "$read" "$quoted"
         elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
             # After --, as 7z reads -name as a switch (p7zip 17.05 and 7-Zip both take -- for
             # a name starting with -). A list file would trim a space at its end ("-a " read
             # as "-a"). An @name ending in a space: p7zip reads nothing after --, and the
             # member is then marked unreadable rather than hashed as "@name".
-            7z e -so -spd "$read" -- "$name" </dev/null
+            $seven_zip_env 7z e -so -spd "$read" -- "$name" </dev/null
         elif [[ "$name" == @* ]]; then
             # A list file, as 7z reads @name as one (p7zip takes no @name after --)
             printf '%s\n' "$name" > "$tempdir/member.lst" || return 1
-            7z e -so -spd -scsUTF-8 "$read" "@$tempdir/member.lst" </dev/null
+            $seven_zip_env 7z e -so -spd -scsUTF-8 "$read" "@$tempdir/member.lst" </dev/null
         else
-            7z e -so -spd "$read" "$name" </dev/null
+            $seven_zip_env 7z e -so -spd "$read" "$name" </dev/null
         fi
     }
 
@@ -2703,6 +2703,76 @@ if ! have_password && [ ! -t 0 ] && needs_password_prompt; then
     prompt_password
 fi
 
+# p7zip 16.02, in a locale whose character set is ASCII (C, POSIX), says Utf16=off, stores a
+# name that is not ASCII garbled, whether given or found in a directory (café as cafÃ©), and
+# reads a password that is not ASCII its own way, which other 7-Zips cannot open (#69). When
+# 7z writes the archive (--7z, a split .7z, or an unsplit zip with a password) and a name it
+# will store, or the password, is not ASCII, each 7z command runs under a UTF-8 locale in
+# which 7z says Utf16=on, if one is installed, and so does unzip reading the archive back (in
+# an ASCII locale it shows a name 7z marked as UTF-8 as caf#U00e9): seven_zip_env is
+# "env LC_ALL=<locale>", or empty, and is expanded unquoted before the command. Not when such
+# a name or password is not UTF-8, which 7z then refuses; that, or no UTF-8 locale, gets a
+# warning instead, and 7z runs as before.
+seven_zip_env=""
+# It reads the password: shell tracing (--debug) is off while it runs, as in prompt_password.
+choose_seven_zip_locale() {
+    { local trace_was_on=false; [[ $- == *x* ]] && trace_was_on=true; set +x; } 2>/dev/null
+    choose_seven_zip_locale_untraced
+    { [ "$trace_was_on" = true ] && set -x; } 2>/dev/null
+    return 0
+}
+choose_seven_zip_locale_untraced() {
+    seven_zip_env=""
+    { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
+        || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } || return 0
+    command -v 7z >/dev/null 2>&1 || return 0
+    case "$(locale charmap 2>/dev/null)" in
+        ANSI_X3.4-1968|US-ASCII|ASCII) ;;
+        *) return 0 ;;
+    esac
+    7z </dev/null 2>/dev/null | grep -q 'Utf16=off' || return 0
+    # (not "password": feed_password would read this function's empty copy)
+    local high names secret file locale depth="" walk=( )
+    high=$(printf '[\200-\377]')
+    # The names 7z will store, those inside a directory too (unless --no-recurse), each as
+    # ./name or /name, which find cannot read as an option. xargs splits a long list (ARG_MAX).
+    for file in "${FILTERED_FILES[@]}"; do
+        case "$file" in
+            /*) walk+=("$file") ;;
+            *) walk+=("./$file") ;;
+        esac
+    done
+    [ "$no_recurse" = true ] && depth="-maxdepth 1"
+    names=$(printf '%s\0' "${walk[@]}" | LC_ALL=C xargs -0 sh -c 'find "$@" '"$depth"' -print 2>/dev/null' find)
+    secret=$(feed_password)
+    # (grep reads all of it: grep -q would stop at the first match, and were pipefail
+    # inherited through SHELLOPTS, the printf it cut off would fail the test)
+    printf '%s' "$names" | LC_ALL=C grep "$high" >/dev/null || names=""
+    printf '%s' "$secret" | LC_ALL=C grep "$high" >/dev/null || secret=""
+    [ -n "$names$secret" ] || return 0
+    if command -v iconv >/dev/null 2>&1 \
+        && printf '%s\n%s' "$names" "$secret" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+        for locale in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 \
+            $(locale -a 2>/dev/null | grep -iE '\.utf-?8(@|$)'); do
+            if env LC_ALL="$locale" 7z </dev/null 2>/dev/null | grep -q 'Utf16=on'; then
+                seven_zip_env="env LC_ALL=$locale"
+                return 0
+            fi
+        done
+    fi
+    if [ -n "$names" ]; then
+        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
+    fi
+    if [ -n "$secret" ]; then
+        echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) reads a password that is not ASCII its own way, so other 7-Zip versions may not open the archive with it. Running fancy-tar under a UTF-8 locale, with a UTF-8 password, avoids it."
+    fi
+}
+# A password still to be typed is asked for just before the archive is made, and the locale
+# is chosen then
+if have_password || ! needs_password_prompt; then
+    choose_seven_zip_locale
+fi
+
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
 # in a new session with no controlling terminal. Ctrl-C then no longer reaches it, so
@@ -2771,7 +2841,7 @@ refuse_if_empty_password() {
         local error_file
         error_file=$(mktemp "$(dirname -- "$1")/.check.XXXXXX") || return 1
         status=0
-        wait_untied 7z l -slt -spd -p "$1" </dev/null >"$error_file" 2>&1 || status=$?
+        wait_untied $seven_zip_env 7z l -slt -spd -p "$1" </dev/null >"$error_file" 2>&1 || status=$?
         errors=$(cat "$error_file")
         if [ "$status" -eq 0 ]; then
             rm -f "$error_file"
@@ -2785,7 +2855,7 @@ refuse_if_empty_password() {
             return 1
         fi
         status=0
-        wait_untied 7z l -slt -spd "$1" < <(feed_password) >"$error_file" 2>&1 || status=$?
+        wait_untied $seven_zip_env 7z l -slt -spd "$1" < <(feed_password) >"$error_file" 2>&1 || status=$?
         errors=$(cat "$error_file")
         rm -f "$error_file"
         if [ "$status" -ne 0 ]; then
@@ -2798,7 +2868,7 @@ refuse_if_empty_password() {
     # A zip's names are never encrypted (ZipCrypto): fail if its files open with an empty
     # password. A zip whose files are all empty has nothing encrypted to test, so it is not
     # checked.
-    if ! listing=$(7z l -slt -spd "$1" </dev/null 2>/dev/null); then
+    if ! listing=$($seven_zip_env 7z l -slt -spd "$1" </dev/null 2>/dev/null); then
         echo "Error: 7z could not list '$(shown "$1")', so it cannot be checked."
         return 1
     fi
@@ -2806,7 +2876,7 @@ refuse_if_empty_password() {
         *$'\n'"Size = "[1-9]*) ;;
         *) return 0 ;;
     esac
-    if wait_untied 7z t -spd -p "$1" </dev/null >/dev/null 2>&1; then
+    if wait_untied $seven_zip_env 7z t -spd -p "$1" </dev/null >/dev/null 2>&1; then
         echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
         return 1
     fi
@@ -3375,6 +3445,7 @@ if [ -n "$split_size" ]; then
     # the password is asked for first
     if ! have_password && needs_password_prompt; then
         prompt_password
+        choose_seven_zip_locale
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
@@ -3402,6 +3473,7 @@ if [ -n "$split_size" ]; then
 elif [ "$use_7z" = true ]; then
     if [ "$encrypt_method" = "7z" ] && ! have_password; then
         prompt_password
+        choose_seven_zip_locale
     fi
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"
@@ -3415,14 +3487,14 @@ elif [ "$use_7z" = true ]; then
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
         # -mhe=on encrypts the headers too, so the names cannot be listed without it
-        cmd_7z=("${no_terminal[@]}" 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_7z=("${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         { feed_password 2 | "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
             8> "$sevenz_log" || log_failed "$sevenz_log"
         password_via_7z=true
     else
-        cmd_7z=(7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_7z=($seven_zip_env 7z a -sae -t7z -spf2 -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
         debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
         { "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
@@ -3448,7 +3520,7 @@ elif [ "$use_zip" = true ]; then
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
         # a name starting with @ or - from being read as a list file or a switch.
-        cmd_zip=("${no_terminal[@]}" 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
+        cmd_zip=("${no_terminal[@]}" $seven_zip_env 7z a -sae -tzip -mem=ZipCrypto -spf2 -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
         debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
         { feed_password 2 | "${cmd_zip[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
@@ -3527,8 +3599,8 @@ verify_with_kind() {
             echo "⚠️  Verification skipped: a zip with a password is tested with 7z, which is not installed."
             return 0
         fi
-        show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
-        wait_untied 7z t "$output" < <(feed_password) || fail_before_publish "Archive verification failed"
+        show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z t "$output"
+        wait_untied $seven_zip_env 7z t "$output" < <(feed_password) || fail_before_publish "Archive verification failed"
     elif [ -z "$kind" ]; then
         echo "⚠️  Verification skipped: no test for archives compressed with $compression_tool."
     else
@@ -3666,8 +3738,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         if have_password; then
             # 7z asks for the password when it opens the archive (its headers are encrypted), and
             # reads it from stdin
-            show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" 7z t "$output"
-            wait_untied 7z t "$output" < <(feed_password) \
+            show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z t "$output"
+            wait_untied $seven_zip_env 7z t "$output" < <(feed_password) \
                 || fail_before_publish "Archive verification failed"
         else
             verify_with_kind

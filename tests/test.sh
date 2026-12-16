@@ -411,6 +411,117 @@ EOF
 else
   echo "ℹ️  Skipped extensionless --zip test (zip not installed)"
 fi
+# p7zip 16.02 in an ASCII locale (Utf16=off) stores a name that is not ASCII garbled and
+# reads such a password its own way (#69): when 7z writes the archive and a name or the
+# password is not ASCII, each 7z command, and unzip reading a zip back, runs under a UTF-8
+# locale where 7z says Utf16=on. With none, or with a name that is not UTF-8 (which 7z would
+# refuse there), 7z runs as before and a warning says so. Shims log the LC_ALL of each 7z and
+# unzip command (and its first argument) before running the real tool; the 7z shim plays
+# p7zip 16.02's banner: Utf16=off unless LC_ALL names a UTF-8 locale, or always with
+# U16_NEVER=1.
+if command -v 7z >/dev/null 2>&1; then
+  u16="$PWD/$TMP/utf16"
+  rm -rf "$u16" && mkdir -p "$u16/bin" "$u16/in/d" "$u16/ascii"
+  printf a > "$u16/in/d/café.txt"
+  printf a > "$u16/ascii/plain.txt"
+  cat > "$u16/bin/7z" <<EOF
+#!/bin/bash
+printf '7z|%s|%s\n' "\${LC_ALL-unset}" "\${1-}" >> "$u16/log"
+if [ \$# -eq 0 ]; then
+  utf16=off
+  case "\${LC_ALL-}" in *.UTF-8|*.utf8) [ "\${U16_NEVER-}" = 1 ] || utf16=on ;; esac
+  echo "p7zip Version 16.02 (locale=C,Utf16=\$utf16,HugeFiles=on,64 bits)"
+  exit 0
+fi
+exec $(printf %q "$(command -v 7z)") "\$@"
+EOF
+  if command -v unzip >/dev/null 2>&1; then
+    printf '#!/bin/bash\nprintf '"'"'unzip|%%s|%%s\\n'"'"' "${LC_ALL-unset}" "${1-}" >> %q\nexec %q "$@"\n' \
+      "$u16/log" "$(command -v unzip)" > "$u16/bin/unzip"
+    chmod +x "$u16/bin/unzip"
+  fi
+  chmod +x "$u16/bin/7z"
+  # é as stored: precomposed, or decomposed as macOS may give it
+  u16_cafe="caf($(printf '\303\251')|e$(printf '\314\201'))\\.txt"
+  # (A name that is not UTF-8 cannot be made on some file systems, such as APFS)
+  u16_latin1=$(printf 'caf\351.txt')
+  u16_cases="7z 7z-verify-password zip-password split split-no-7z-option password-only never"
+  { printf b > "$u16/in/$u16_latin1"; } 2>/dev/null && u16_cases+=" latin1"
+  for u16_case in $u16_cases; do
+    rm -f "$u16/log" "$u16"/o.*
+    u16_never=0 u16_src=(d) u16_dir="$u16/in" u16_out="$u16/o.7z" u16_opts=(--7z) u16_utf8=true
+    case "$u16_case" in
+      7z) u16_opts+=(--manifest csvhash) ;;
+      7z-verify-password) u16_opts+=(--verify --password pw) ;;
+      zip-password)
+        command -v unzip >/dev/null 2>&1 && command -v zip >/dev/null 2>&1 || continue
+        u16_opts=(--zip --password pw --manifest csv)
+        u16_out="$u16/o.zip"
+        ;;
+      split) u16_opts+=(--split-size=1K) ;;
+      split-no-7z-option) u16_opts=(--split-size=1K) ;;
+      password-only) u16_dir="$u16/ascii" u16_src=(plain.txt) u16_opts+=(--password "$(printf 'caf\303\251')") ;;
+      never) u16_never=1 u16_utf8=false ;;
+      latin1) u16_src=(d "$u16_latin1") u16_utf8=false ;;
+    esac
+    u16_status=0
+    u16_text=$(cd "$u16_dir" && env LC_ALL=C U16_NEVER="$u16_never" PATH="$u16/bin:$PATH" \
+      "$script_path" "${u16_src[@]}" "${u16_opts[@]}" -o "$u16_out" </dev/null 2>&1) || u16_status=$?
+    u16_bad=""
+    grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null || u16_bad+=" (no 7z a)"
+    if [ "$u16_utf8" = true ]; then
+      # Every 7z and unzip command with arguments ran under a UTF-8 locale
+      u16_bad+=$(awk -F'|' '$3 != "" && $2 !~ /(UTF-8|utf8)$/' "$u16/log" 2>/dev/null)
+      echo "$u16_text" | grep -q 'not ASCII garbled' && u16_bad+=" (warned)"
+      if [ "$u16_case" = 7z ]; then
+        LC_ALL=C grep -Eqx "d/$u16_cafe,.*,ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb" "$u16/o.7z.csv" 2>/dev/null \
+          || u16_bad+=" (no manifest row)"
+      fi
+      [ "$u16_case" = 7z-verify-password ] && ! grep -q '^7z|[^|]*|t$' "$u16/log" && u16_bad+=" (no 7z t)"
+      [ "$u16_case" = zip-password ] && ! grep -q '^unzip|' "$u16/log" && u16_bad+=" (no unzip)"
+    else
+      # Every 7z command ran in the C locale, as before, and a warning says names are garbled
+      u16_bad+=$(awk -F'|' '$3 != "" && $2 != "C"' "$u16/log" 2>/dev/null)
+      echo "$u16_text" | grep -q 'not ASCII garbled' || u16_bad+=" (no warning)"
+    fi
+    if [ "$u16_status" -ne 0 ] || [ -n "$u16_bad" ]; then
+      echo "❌ p7zip Utf16=off test failed ($u16_case: status $u16_status, $(printf %q "$u16_bad"))"
+      echo "$u16_text" | tail -3
+      FAILED=1
+    fi
+  done
+  # A password typed at the prompt is read after the run starts: the locale is chosen then,
+  # and --debug's trace must not show the password it reads. script gives the run a terminal
+  # and repeats the answer until the run ends.
+  if command -v script >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
+    rm -f "$u16/log" "$u16"/o.* "$u16/typed.out" "$u16/typed.status"
+    u16_secret="u16-$$-caf$(printf '\303\251')"
+    run="cd $(printf %q "$u16/ascii") && env LC_ALL=C U16_NEVER=0 PATH=$(printf %q "$u16/bin:$PATH") $(printf '%q ' "$script_path" plain.txt --7z --encrypt --debug -o "$u16/o.7z") > $(printf %q "$u16/typed.out") 2>&1; echo \$? > $(printf %q "$u16/typed.status")"
+    if script --version 2>/dev/null | grep -q util-linux; then
+      pty=(script -qec "$run" /dev/null)
+    else
+      pty=(script -q /dev/null bash -c "$run")
+    fi
+    U16_SECRET="$u16_secret" perl -e '$| = 1; $SIG{PIPE} = sub { exit }; for (1..120) { select(undef, undef, undef, 0.5); print "$ENV{U16_SECRET}\n" }' \
+      | perl -e 'alarm 60; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    u16_bad=""
+    [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
+    grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null || u16_bad+=" (no 7z a)"
+    u16_bad+=$(awk -F'|' '$3 != "" && $2 !~ /(UTF-8|utf8)$/' "$u16/log" 2>/dev/null)
+    LC_ALL=C grep -aqF "u16-$$-caf" "$u16/typed.out" 2>/dev/null && u16_bad+=" (password in the output)"
+    # The trace was on, and is on again after the check (start_time is set just after it)
+    LC_ALL=C grep -aq '^+* *start_time=' "$u16/typed.out" 2>/dev/null || u16_bad+=" (no trace after the check)"
+    if [ -n "$u16_bad" ]; then
+      echo "❌ p7zip Utf16=off test failed (typed password: $(printf %q "$u16_bad"))"
+      FAILED=1
+    fi
+  else
+    echo "ℹ️  Skipped p7zip Utf16=off typed password test (needs perl and script)"
+  fi
+  rm -rf "$u16"
+else
+  echo "ℹ️  Skipped p7zip Utf16=off test (7z not installed)"
+fi
 
 # 11b. Test --7z with an extensionless name writes, checks and reports the .7z file 7z creates:
 #      an existing one is renamed around, not added to
