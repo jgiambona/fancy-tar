@@ -509,6 +509,8 @@ EOF
     grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null || u16_bad+=" (no 7z a)"
     u16_bad+=$(awk -F'|' '$3 != "" && $2 !~ /(UTF-8|utf8)$/' "$u16/log" 2>/dev/null)
     LC_ALL=C grep -aqF "u16-$$-caf" "$u16/typed.out" 2>/dev/null && u16_bad+=" (password in the output)"
+    # The trace was on, and is on again after the check (start_time is set just after it)
+    LC_ALL=C grep -aq '^+* *start_time=' "$u16/typed.out" 2>/dev/null || u16_bad+=" (no trace after the check)"
     if [ -n "$u16_bad" ]; then
       echo "❌ p7zip Utf16=off test failed (typed password: $(printf %q "$u16_bad"))"
       FAILED=1
