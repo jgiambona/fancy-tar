@@ -2336,11 +2336,12 @@ filter_files() {
                 else
                     # macOS's find says nothing, and exits 0, when it can read a subdirectory
                     # but not search it (mode 444), and passes over what is in it. This makes
-                    # it fail. (One that cannot be read it reports itself.)
+                    # it fail when there is anything. (One that cannot be read shows nothing
+                    # here: find reports it itself.)
                     find_args+=(-type f -print0 -o -type d -exec sh -c '
                         status=0
                         for dir; do
-                            [ ! -r "$dir" ] || [ -e "$dir/." ] || [ ! -d "$dir" ] && continue
+                            [ -x "$dir" ] || [ -z "$(ls -Aq "$dir" 2>/dev/null)" ] && continue
                             printf "%s: Permission denied\n" "$dir" >&2
                             status=1
                         done

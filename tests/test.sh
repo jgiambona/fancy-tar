@@ -1274,11 +1274,12 @@ fi
 # A directory that cannot be listed completely stops the run with exit 2 and nothing written
 # (#96): its files were left out, with exit 0. The old archive stays, with --force too.
 ul="$PWD/$TMP/unlisted"
-mkdir -p "$ul/in/locked" "$ul/in/more" "$ul/top" "$ul/lines" "$ul/out" "$ul/bin"
+mkdir -p "$ul/in/locked" "$ul/in/more" "$ul/top" "$ul/bare/empty" "$ul/lines" "$ul/out" "$ul/bin"
 echo a > "$ul/in/a.txt"
 echo b > "$ul/in/locked/b.txt"
 echo c > "$ul/in/more/c.txt"
 echo t > "$ul/top/t.txt"
+echo e > "$ul/bare/e.txt"
 echo n > "$ul/lines/$(printf 'two\nlines')"
 # A find that fails after listing everything, which root gets too
 printf '#!/bin/sh\n%q "$@"\necho "find: gone: No such file or directory" >&2\nexit 1\n' \
@@ -1345,6 +1346,10 @@ for ul_ext in tar.gz zip 7z; do
     ul_check "input, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
   done
   chmod 755 "$ul/in/locked"
+  # Nothing is left out when there is nothing in it
+  chmod 444 "$ul/bare/empty"
+  ul_check "empty subdirectory, 444" 0 "Total files: 1" bare
+  chmod 755 "$ul/bare/empty"
 done
 rm -rf "$ul"
 
@@ -4066,7 +4071,7 @@ case "$tf_tool \$*" in
     [ "\$FAIL" = $tf_tool ] && exit 2
     [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\0/b\0'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
     # The run's own list of files comes last in the listing
-    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | tr '\0' '\n' | grep \$v '/all_files\.txt\$' | tr '\n' '\0'; done; exit 0; }
+    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | tr '\0' '\n' | grep \$v '/all_files\.txt\$' | tr '\n' '\0'; done; exit 1; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
