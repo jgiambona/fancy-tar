@@ -2343,6 +2343,10 @@ filter_files() {
                     # Convert absolute path to relative path
                     printf '%s\n' "${file#"$current_dir"/}" || exit 1
                 done
+                # The loop's status first: find also fails when the loop ends before it does
+                listing_status=("${PIPESTATUS[@]}")
+                [ "${listing_status[1]}" -eq 0 ] || exit "${listing_status[1]}"
+                [ "${listing_status[0]}" -eq 0 ] || exit 4
             else
                 # It could not be resolved: tar gets it whole
                 printf '%s\n' "$source"
@@ -2351,6 +2355,11 @@ filter_files() {
         case $? in
             0) ;;
             3) return 1 ;; # a name was refused, and the message says so
+            4)
+                # find has named what it could not read: its files would be missing unseen (#96)
+                printf "Error: The directory '%s' could not be listed completely.\n" "$source" >&2
+                return 1
+                ;;
             *) list_failed || return 1 ;;
         esac
     done 8>> "$all_files_list" || list_failed || return 1

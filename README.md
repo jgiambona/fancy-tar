@@ -241,7 +241,7 @@ ftar [options] <files/directories>
 
 While it runs, fancy-tar builds the archive and every file it writes beside it (`.sha256`, manifest, split parts and their lists, `.gpg`) in a hidden `.fancy-tar.XXXXXX` directory next to the output, then moves them into place together: if any of them cannot be put in place, none is, and with `--force` the old files are kept. An existing file at any of those names counts as a conflict (rename, prompt or `--force`, as for the archive), and nothing is ever written through a symlink at one of them.
 
-fancy-tar exits 0 on success and 2 on any failure; after a failure nothing is written to the output names, and with `--force` the old files are kept. A file that is deleted after fancy-tar lists it and before it is archived is a failure in every format. (A device or FIFO output is written as the archive is made, so it may have received part of it.) When zip or 7z fails on an unsplit archive, its exit status and the last 20 lines of its warnings and errors are printed; `--debug` keeps its whole log instead. (A failed split run prints all of its output.) An interrupted run (Ctrl-C, `SIGTERM`, `SIGHUP`) exits 128 plus the signal number. It exits 1 when the archive was written but tar reported a problem with the files: a file changed, shrank or went away while tar read it (GNU tar's own exit 1). That archive, with its `.sha256` and manifest, is kept, but the files concerned may be incomplete in it (a file that shrank is padded with zeros) or missing.
+fancy-tar exits 0 on success and 2 on any failure; after a failure nothing is written to the output names, and with `--force` the old files are kept. A file that is deleted after fancy-tar lists it and before it is archived is a failure in every format, and so is a directory that cannot be listed completely. (A device or FIFO output is written as the archive is made, so it may have received part of it.) When zip or 7z fails on an unsplit archive, its exit status and the last 20 lines of its warnings and errors are printed; `--debug` keeps its whole log instead. (A failed split run prints all of its output.) An interrupted run (Ctrl-C, `SIGTERM`, `SIGHUP`) exits 128 plus the signal number. It exits 1 when the archive was written but tar reported a problem with the files: a file changed, shrank or went away while tar read it (GNU tar's own exit 1). That archive, with its `.sha256` and manifest, is kept, but the files concerned may be incomplete in it (a file that shrank is padded with zeros) or missing.
 
 **Tip:** If you do not specify <kbd>--zip</kbd> or <kbd>--7z</kbd>, the default output is a tar archive (with gzip compression if available).
 
@@ -466,6 +466,13 @@ fancy-tar project/ --debug --exclude="*.log" -o debug_filtered.tar.gz
 ```
 
 **File names with a line break:** fancy-tar does not archive a file with a line break in its name or path, whether it is in a directory, matched by a `--files-from` pattern or given as an argument. It stops with exit 2 and shows the name. `--exclude` and `--include` do not skip such a file: rename or move it first.
+
+**Directories that cannot be read:** when a directory cannot be listed completely (it has a subdirectory you may not read, or one that goes away meanwhile), fancy-tar stops with exit 2 and writes nothing, rather than leave files out. The message from `find` names what it could not read. `--exclude` does not help, as it matches the names of files, not of directories. With `--no-recurse`, subdirectories are not listed, so they do not matter. To archive the rest, list the files without that directory:
+
+```sh
+find project -name private -prune -o -type f -print > files.txt &&
+  fancy-tar --files-from files.txt -o project.tar.gz
+```
 
 **Format for --files-from:**
 - Each line should contain a file path or glob pattern (e.g., `src/*.c`)
