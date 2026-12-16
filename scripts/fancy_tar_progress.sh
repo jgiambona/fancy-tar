@@ -555,7 +555,7 @@ create_split_archive() {
     local split_success=false pipe_status=0
     # The names go to zip, 7z and tar in a list file (see seven_zip_names and tar_names). A
     # split zip is always made by zip -s, and a split 7z by 7z.
-    local names_list="$file_list_dir/names.lst" tar_list="$file_list_dir/tar.lst"
+    local names_list="$run_dir/names.lst" tar_list="$run_dir/tar.lst"
     if [[ "$output" == *.zip || "$output" == *.7z ]] \
         && ! seven_zip_names "${output##*.}" "$names_list" "${input_files[@]}"; then
         echo "Error: Could not write the list of files to archive."
@@ -870,9 +870,9 @@ write_manifest() {
     local manifest_file="$3"
     local split_parts_file="${archive}.parts.txt"
     local tempdir built wrote=true unreadable=0
-    # Work next to the archive (in the private staging directory, in a run), or in TMPDIR
+    # Work next to the archive (in the private staging directory, in a run), or in run_dir
     tempdir=$(mktemp -d "$(dirname -- "$archive")/.manifest.XXXXXX" 2>/dev/null) \
-        || tempdir=$(mktemp -d) || return 1
+        || tempdir=$(mktemp -d "$run_dir/manifest.XXXXXX") || return 1
     # The manifest is built in tempdir and copied to $manifest_file in one write. A failed
     # write to either (a full disk, say) fails the function.
     built="$tempdir/manifest"
@@ -2116,11 +2116,9 @@ is_binary() {
 filter_files() {
     local input_files=("$@")
     local filtered_files=()
-    local temp_dir
-    temp_dir=$(mktemp -d)
     
     # Create a temporary file to store all candidate files
-    local all_files_list="$temp_dir/all_files.txt"
+    local all_files_list="$run_dir/all_files.txt"
     : > "$all_files_list"
     
     # Get current directory for path conversion
@@ -2185,7 +2183,6 @@ filter_files() {
     if [ -n "$files_from" ]; then
         if [ ! -f "$files_from" ]; then
             echo "Error: File list '$files_from' does not exist"
-            rm -rf "$temp_dir"
             return 1
         fi
         
@@ -2217,7 +2214,6 @@ filter_files() {
                     if [[ "$file" == *$'\n'* ]]; then
                         IFS=$files_from_ifs
                         echo "Error: --files-from matched a name with a newline in it, which cannot be archived: $line"
-                        rm -rf "$temp_dir"
                         return 1
                     fi
                     if [ -f "$file" ]; then
@@ -2244,7 +2240,7 @@ filter_files() {
     
     # Apply --exclude patterns
     if [ ${#exclude_patterns[@]} -gt 0 ]; then
-        local exclude_list="$temp_dir/exclude_list.txt"
+        local exclude_list="$run_dir/exclude_list.txt"
         : > "$exclude_list"
         
         for pattern in "${exclude_patterns[@]}"; do
@@ -2252,7 +2248,7 @@ filter_files() {
         done
         
         # Filter out excluded files
-        local temp_list="$temp_dir/temp_list.txt"
+        local temp_list="$run_dir/temp_list.txt"
         : > "$temp_list"
         
         while IFS= read -r file; do
@@ -2274,7 +2270,7 @@ filter_files() {
     
     # Apply --include patterns (if specified, only include matching files)
     if [ ${#include_patterns[@]} -gt 0 ]; then
-        local include_list="$temp_dir/include_list.txt"
+        local include_list="$run_dir/include_list.txt"
         : > "$include_list"
         
         for pattern in "${include_patterns[@]}"; do
@@ -2282,7 +2278,7 @@ filter_files() {
         done
         
         # Filter to only included files
-        local temp_list="$temp_dir/temp_list.txt"
+        local temp_list="$run_dir/temp_list.txt"
         : > "$temp_list"
         
         while IFS= read -r file; do
@@ -2308,9 +2304,6 @@ filter_files() {
             filtered_files+=("$file")
         fi
     done < "$all_files_list"
-    
-    # Clean up
-    rm -rf "$temp_dir"
     
     # Return filtered files via global variable
     FILTERED_FILES=("${filtered_files[@]}")
@@ -2349,7 +2342,7 @@ create_archive() {
     # in turn from a file, not looked up in an array: bash 3.2 walks an array from its start
     # for each lookup.
     if [ "$verbose" = true ]; then
-        local sizes_file="$file_list_dir/verbose-sizes" size_lines size size_text in_turn=false
+        local sizes_file="$run_dir/verbose-sizes" size_lines size size_text in_turn=false
         { file_sizes "${filtered_files[@]}" > "$sizes_file"; } 2>/dev/null
         [ -r "$sizes_file" ] || sizes_file=/dev/null
         # A file stat cannot read has no line, so the sizes would not match the names: then
@@ -2377,7 +2370,7 @@ create_archive() {
     fi
     
     # The names go to tar in a list file (see tar_names)
-    local tar_list="$file_list_dir/tar.lst"
+    local tar_list="$run_dir/tar.lst"
     if ! tar_names "$tar_list" "${filtered_files[@]}"; then
         echo "Error: Could not write the list of files to archive."
         return 1
@@ -2459,6 +2452,18 @@ for file in "${input_files[@]}"; do
         exit 2
     fi
 done
+
+# A private directory for the temporary files of this run (file lists, logs), removed however
+# the run ends. The traps are extended once there is a staging directory, and cleanup_on_exit
+# takes over below. (bash 3.2 can skip the EXIT trap on Ctrl-C without the INT trap. TERM and
+# HUP run it at once without one, where a trap would wait for find to finish.)
+run_dir=""
+trap '[ -z "$run_dir" ] || rm -rf "$run_dir"' EXIT
+trap 'exit 130' INT
+if ! run_dir=$(mktemp -d); then
+    echo "Error: Could not create a temporary directory."
+    exit 2
+fi
 
 # Apply file filtering for all archive types
 filter_files "${input_files[@]}"
@@ -2982,7 +2987,6 @@ keep_stage=false
 publishing=false
 # Set below; cleared here so that the exit trap never acts on a name or PID file from the
 # environment
-file_list_dir=""
 split_untied_dir=""
 split_untied_file=""
 if [ "$output_is_stream" != true ]; then
@@ -2992,7 +2996,7 @@ if [ "$output_is_stream" != true ]; then
         exit 2
     fi
     # Replaced by cleanup_on_exit below; removes it if the run stops before then
-    trap '[ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
+    trap 'rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
     # Leave through exit on a signal, so that the EXIT trap always runs
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -3261,16 +3265,12 @@ fi
 echo "Archiving files"
 echo "🗜️  Compressing archive..."
 
-# Create a temporary file for progress monitoring
-if [ -n "$DEBUG" ]; then
-    progress_file="$debug_dir/progress.log"
-    sevenz_log="$debug_dir/7z.log"
-    zip_log="$debug_dir/zip.log"
-else
-    progress_file=$(mktemp)
-    sevenz_log=$(mktemp)
-    zip_log=$(mktemp)
-fi
+# The logs of the progress display, 7z and zip, which --debug keeps
+log_dir="$run_dir"
+[ -n "$DEBUG" ] && log_dir="$debug_dir"
+progress_file="$log_dir/progress.log"
+sevenz_log="$log_dir/7z.log"
+zip_log="$log_dir/zip.log"
 
 # Start progress monitoring in background
 show_enhanced_progress "$total_size" > "$progress_file" &
@@ -3295,7 +3295,6 @@ cleanup_progress() {
         fi
         rm -f "$split_untied_file.claim"
     fi
-    rm -f "$progress_file"
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
@@ -3304,9 +3303,7 @@ cleanup_on_exit() {
     if [ -n "$split_untied_dir" ]; then
         rm -rf "$split_untied_dir"
     fi
-    if [ -n "$file_list_dir" ]; then
-        rm -rf "$file_list_dir"
-    fi
+    rm -rf "$run_dir"
     if [ "$publishing" = true ]; then
         unpublish
         # Interrupted: the staged files go too, unless a replaced file could not be put back
@@ -3319,11 +3316,6 @@ cleanup_on_exit() {
     fi
 }
 trap cleanup_on_exit EXIT
-# The list files that give tar, zip and 7z the names to archive (see tar_names)
-if ! file_list_dir=$(mktemp -d); then
-    echo "Error: Could not create a temporary directory for the list of files to archive."
-    exit 1
-fi
 
 # Spinner function for zip/7z with timer
 spinner_with_timer() {
@@ -3384,7 +3376,7 @@ if [ -n "$split_size" ]; then
             exit 2
         fi
     fi
-    split_output_file=$(mktemp)
+    split_output_file="$run_dir/split.out"
     split_untied_dir=$(mktemp -d)
     split_untied_file="$split_untied_dir/pid"
     create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" > "$split_output_file" &
@@ -3393,7 +3385,6 @@ if [ -n "$split_size" ]; then
     archive_status=$?
     archive_pid=""
     cat "$split_output_file"
-    rm -f "$split_output_file"
 elif [ "$use_7z" = true ]; then
     if [ "$encrypt_method" = "7z" ] && ! have_password; then
         prompt_password
@@ -3402,7 +3393,7 @@ elif [ "$use_7z" = true ]; then
     debug_log "Launching 7z with parent PID: $$"
     # -spf2 stores an absolute path as tar does, without the leading /, rather than as a bare
     # name that another file's could collide with (a relative ../ path is still stored bare)
-    names_list="$file_list_dir/names.lst"
+    names_list="$run_dir/names.lst"
     if ! seven_zip_names 7z "$names_list" "${FILTERED_FILES[@]}"; then
         echo "Error: Could not write the list of files to archive."
         exit 1
@@ -3432,7 +3423,7 @@ elif [ "$use_zip" = true ]; then
     # A password zip is made by 7z when it is installed (see below)
     zip_tool=zip
     have_password && command -v 7z >/dev/null 2>&1 && zip_tool=7z
-    names_list="$file_list_dir/names.lst"
+    names_list="$run_dir/names.lst"
     if ! seven_zip_names "$zip_tool" "$names_list" "${FILTERED_FILES[@]}"; then
         echo "Error: Could not write the list of files to archive."
         exit 1
