@@ -741,8 +741,9 @@ create_split_archive() {
             0|3) split_success=true ;;
         esac
         # (Even an empty tar archive has a first part)
-        if $split_success && ! { [ -s "${output}.aa" ] && mv "${output}.aa" "$output" && [ -s "$output" ]; }; then
-            echo "Error: The first part of the archive is missing or empty."
+        if $split_success && ! { [ -s "${output}.aa" ] && mv "${output}.aa" "$output" \
+            && [ -s "$output" ] && [ ! -e "${output}.aa" ]; }; then
+            echo "Error: The first part of the archive is missing, empty or could not be renamed."
             split_success=false
         fi
     fi
@@ -783,6 +784,10 @@ create_split_archive() {
         done < <(tar_split_parts "$output")
     fi
     shopt -u nullglob
+    if [ ${#parts[@]} -eq 0 ]; then
+        echo "Error: The split archive has no parts."
+        return 4
+    fi
     for f in "${parts[@]}"; do
         size=$(file_size "$f")
         if [ ! -s "$f" ]; then
@@ -3353,7 +3358,6 @@ remove_working_file() {
     rm -f "$1" && [ ! -e "$1" ] && return 0
     [ -L "$1" ] || { : > "$1"; } 2>/dev/null
     echo "Error: Could not remove the working file '$1'."
-    [ ! -s "$1" ] || echo "       It still has its contents: remove it yourself."
     return 1
 }
 
@@ -3974,6 +3978,7 @@ cleanup_on_exit() {
     fi
     if [ -n "$stage" ] && [ "$keep_stage" != true ] && ! rm -rf "$stage"; then
         [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
+        [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
         echo "⚠️  Could not remove the staging directory '$stage'."
     fi
 }
@@ -4162,7 +4167,11 @@ fail_before_publish() {
 
 # Put encrypted file $1 in the place of the archive it was made from, under the name $2
 finish_encryption() {
-    [ -s "$1" ] || fail_before_publish "The encrypted archive is missing or empty"
+    if [ ! -s "$1" ]; then
+        # (With both gone, the working directory is not this run's any more: leave it alone)
+        [ -e "$to_encrypt" ] || keep_stage=true
+        fail_before_publish "The encrypted archive is missing or empty"
+    fi
     remove_working_file "$to_encrypt" || fail_before_publish "Could not finish the encryption"
     to_encrypt=""
     if [ "$1" != "$2" ]; then

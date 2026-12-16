@@ -2126,7 +2126,7 @@ rm -rf "$TMP/se" "$TMP/se-bin" "$TMP/se-rand.bin"
 # rm still removes directories, except the manifest's and with rm-all.
 fs_dir="$PWD/$TMP/failed-step"
 mkdir -p "$fs_dir/bin" "$fs_dir/o"
-for tool in mv rm gpg openssl split; do
+for tool in mv rm gpg openssl split 7z; do
   type -P "$tool" >/dev/null || continue
   cat > "$fs_dir/bin/$tool" <<EOF
 #!/bin/bash
@@ -2135,6 +2135,11 @@ case "$tool:\$FAIL:\$*" in
   rm:*:-rf*) ;;
   mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
   gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
+  7z:volume:a\ *)
+    # Leave no volume
+    $(printf '%q' "$(type -P "$tool")") "\$@" || exit
+    for arg; do case "\$arg" in */.fancy-tar.*.7z) rm -f "\$arg".0* ;; esac; done
+    exit 0 ;;
   openssl:*stray*:enc\ *)
     # Also leave a file beside the archive
     for arg; do case "\$arg" in */.fancy-tar.*) echo x > "\${arg%/*}/\${FAIL#stray }" ;; esac; done ;;
@@ -2183,10 +2188,11 @@ gpg|mv|1|a.tar.gz.gpg|Could not rename the archive|--encrypt=gpg --password=pw
 gpg|encrypt|0|a.tar.gz|encrypted archive is missing or empty|--encrypt=gpg --password=pw
 7z|rm|1|a.7z|Could not remove the working file|--7z --password=pw
 7z|rm|1|a.7z|Could not remove the working file|--7z --password=pw --split-size=1M
-openssl|mv|1|a.tar.gz|first part of the archive is missing|--encrypt=openssl --password=pw --split-size=1M
-openssl|mv|0|a.tar.gz|first part of the archive is missing|--encrypt=openssl --password=pw --split-size=1M
-openssl|encrypt|0|a.tar.gz|first part of the archive is missing|--encrypt=openssl --password=pw --split-size=1M
-split|split|0|a.tar.gz|first part of the archive is missing|--split-size=1M
+openssl|mv|1|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+openssl|mv|0|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+openssl|encrypt|0|a.tar.gz|first part of the archive|--encrypt=openssl --password=pw --split-size=1M
+7z|volume|0|a.7z|has no parts|--7z --split-size=1M
+split|split|0|a.tar.gz|first part of the archive|--split-size=1M
 tar|rm-manifest|1|a.tar.gz|Could not write the manifest|--manifest text
 tar|rm-manifest|1|a.tar.gz|Could not write the manifest|--manifest text --split-size=1M
 EOF
@@ -2721,25 +2727,41 @@ for plant in race.tar.gz race.tar.gz.sha256; do
     FAILED=1
   fi
 done
-# A working directory replaced by another during the run (here while compressing) is left alone
+# A working directory replaced by another during the run (here while compressing, which takes
+# gzip only with pv, or while encrypting) is left alone
 mkdir -p "$race_dir/swap"
-cat > "$race_dir/swap/gzip" <<EOF
+for tool in gzip openssl; do
+  type -P "$tool" >/dev/null || continue
+  cat > "$race_dir/swap/$tool" <<EOF
 #!/bin/bash
-dir=\$(ls -d "\$SWAP"/.fancy-tar.*)
-mv "\$dir" "\$SWAP/away" && mkdir "\$dir" && echo keep > "\$dir/other.txt"
-exec $(printf '%q' "$(command -v gzip)") "\$@"
-EOF
-chmod +x "$race_dir/swap/gzip"
-rm -rf "$TMP/race" && mkdir -p "$TMP/race"
-race_status=0
-race_out=$(PATH="$race_dir/swap:$PATH" SWAP="$PWD/$TMP/race" $SCRIPT "$TMP/sample.txt" --use=gzip \
-  -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
-if [ "$race_status" -ne 2 ] || [ ! -d "$TMP/race/away" ] || [ -e "$TMP/race/other.txt" ] \
-  || [ "$(cat "$TMP/race"/.fancy-tar.*/other.txt 2>/dev/null)" != keep ]; then
-  echo "❌ Replaced working directory test failed (status $race_status)"
-  echo "$race_out" | tail -3
-  FAILED=1
+if [ "\$SWAP_IN" = $tool ]; then
+  dir=\$(ls -d "\$SWAP"/.fancy-tar.*)
+  mv "\$dir" "\$SWAP/away" && mkdir "\$dir" && echo keep > "\$dir/other.txt"
+  [ $tool = openssl ] && cat >/dev/null && exit 0
 fi
+exec $(printf '%q' "$(type -P "$tool")") "\$@"
+EOF
+  chmod +x "$race_dir/swap/$tool"
+done
+while IFS='|' read -r tool needs opts; do
+  if ! command -v "$needs" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped replaced working directory test for $tool (not installed: $needs)"
+    continue
+  fi
+  rm -rf "$TMP/race" && mkdir -p "$TMP/race"
+  race_status=0
+  race_out=$(PATH="$race_dir/swap:$PATH" SWAP_IN="$tool" SWAP="$PWD/$TMP/race" $SCRIPT "$TMP/sample.txt" --use=gzip $opts \
+    -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
+  if [ "$race_status" -ne 2 ] || [ ! -d "$TMP/race/away" ] || [ -e "$TMP/race/other.txt" ] \
+    || [ "$(cat "$TMP/race"/.fancy-tar.*/other.txt 2>/dev/null)" != keep ]; then
+    echo "❌ Replaced working directory test failed ($tool: status $race_status)"
+    echo "$race_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+gzip|pv|
+openssl|openssl|--encrypt=openssl --password=pw
+EOF
 rm -rf "$TMP/race"
 
 # A run that fails leaves nothing at the final names, and no staging directory
