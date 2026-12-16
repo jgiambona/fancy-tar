@@ -2135,6 +2135,10 @@ case "$tool:\$FAIL:\$*" in
   rm:*:-rf*) ;;
   mv:mv-copies:*/.fancy-tar.*) [ "\$1" != -f ] || shift; exec cp "\$@" ;;
   mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
+  openssl:*symlink*:enc\ *)
+    for arg; do case "\$arg" in */.fancy-tar.*.gz) dir="\${arg%/*}" ;; esac; done
+    mv "\$dir" "\$dir.moved" && ln -s $(printf '%q' "$fs_dir/other") "\$dir"
+    exit 1 ;;
   gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:*split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
   7z:volume:a\ *)
     # Leave no volume
@@ -2224,6 +2228,20 @@ if [ "$fs" -ne 2 ] || [ "$(cat "$fs_dir/cwd/.tmp" 2>/dev/null)" != keep ]; then
   echo "❌ Failed removal of everything changed a file of the caller's (status $fs)"
   FAILED=1
 fi
+# A staging directory that is a symlink is left alone
+if command -v openssl >/dev/null 2>&1; then
+  mkdir -p "$fs_dir/other" "$fs_dir/o3"
+  echo keep > "$fs_dir/other/a.tar.gz"
+  fs=0
+  FAIL="rm-all symlink" PATH="$fs_dir/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password=pw \
+    -o "$fs_dir/o3/a.tar.gz" >/dev/null 2>&1 </dev/null || fs=$?
+  if [ "$fs" -ne 2 ] || [ ! -d "$(echo "$fs_dir/o3"/.fancy-tar.*.moved)" ] \
+    || [ "$(cat "$fs_dir/other/a.tar.gz" 2>/dev/null)" != keep ]; then
+    echo "❌ Staging directory that is a symlink test failed (status $fs)"
+    FAILED=1
+  fi
+fi
+
 # --recipient (also unsplit, with names that hold spaces, quotes and $( )), and a split tar
 # for --recipient: every part is encrypted to the key, and the joined parts
 # decrypt with it. A key that is not trusted is refused before anything is written (gpg in

@@ -3353,10 +3353,15 @@ sha256_line() {
     printf '%s  %s\n' "$sum" "$(shown "$1")"
 }
 
+# True when the staging directory is a directory of this user's, not a symlink
+own_stage() {
+    [ -d "$stage" ] && [ ! -L "$stage" ] && [ -O "$stage" ]
+}
+
 # Remove file $1 from the staging directory. One that cannot be removed is emptied, and fails.
 remove_working_file() {
-    rm -f "$1" && [ ! -e "$1" ] && return 0
-    [ -L "$1" ] || { : > "$1"; } 2>/dev/null
+    own_stage && rm -f "$1" && [ ! -e "$1" ] && return 0
+    [ -L "$1" ] || { own_stage && : > "$1"; } 2>/dev/null
     echo "Error: Could not remove the working file '$1'."
     return 1
 }
@@ -3546,7 +3551,7 @@ publish_through_link() {
 publish_staged() {
     local f dest
     # Someone able to rename entries in the target directory could have swapped it
-    if [ ! -d "$stage" ] || [ -L "$stage" ] || [ ! -O "$stage" ]; then
+    if ! own_stage; then
         echo "Error: The working directory '$stage' was replaced during the run."
         return 1
     fi
@@ -3958,10 +3963,12 @@ cleanup_on_exit() {
         fi
     fi
     if [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
-        # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
-        [ -z "$to_encrypt" ] || [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
-        [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
-        [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
+        if [ -n "$to_encrypt" ] && own_stage; then
+            # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
+            [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
+            [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
+            [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
+        fi
         echo "⚠️  Could not remove the staging directory '$stage'."
     fi
 }
