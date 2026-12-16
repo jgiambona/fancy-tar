@@ -3497,6 +3497,8 @@ stop_group() {
     local signal again=0 start i
     for signal in TERM KILL; do
         kill -s "$signal" -- -"$1" 2>/dev/null || return 0
+        # (a group that Ctrl-Z paused acts on SIGTERM only once it is continued)
+        [ "$signal" = TERM ] && kill -s CONT -- -"$1" 2>/dev/null
         # (SIGKILL again and again, for a process that had just started)
         [ "$signal" = KILL ] && again=KILL
         start=$SECONDS
@@ -3534,9 +3536,10 @@ stop_split_job() {
 # continue them with the run. (Not in the trap itself, where bash 3.2 holds back the signal
 # that stops this shell.)
 pause_split() {
-    local untied
+    local untied=""
     kill -s STOP -- -"$archive_pid" 2>/dev/null
-    untied=$(cat "$split_untied_file" 2>/dev/null)
+    # (read, not cat: a second Ctrl-Z would stop cat, and this shell would wait for it)
+    { read -r untied < "$split_untied_file"; } 2>/dev/null
     [ -z "$untied" ] || kill -s STOP -- -"$untied" 2>/dev/null
     trap - TSTP
     kill -s TSTP "$$"
@@ -3656,6 +3659,8 @@ if [ -n "$split_size" ]; then
     # The caller may have closed stderr, which 7>&2 below needs
     : 7>&2 || exec 2>/dev/null
     archive_pid=""
+    split_paused=false
+    trap 'split_paused=true' TSTP
     split_running=true
     set -m
     {
@@ -3672,8 +3677,6 @@ if [ -n "$split_size" ]; then
         archive_pid=$!
     } 8> "$split_output_file" 7>&2 2>/dev/null || log_failed "$split_output_file"
     set +m
-    split_paused=false
-    trap 'split_paused=true' TSTP
     # Look at the job every 0.1 s rather than wait for it: bash can miss a signal that comes
     # as wait starts, and would then act on it only once the job ends. sleep has a process
     # group of its own, as one stopped by Ctrl-Z would hold up this shell. (Not traced.)

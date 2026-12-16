@@ -3624,7 +3624,8 @@ if section temp-files; then
 # interrupted (#78), except the logs --debug keeps. A shim sends each mktemp call that names
 # no place to $tf/left (macOS's ignores TMPDIR). Other shims stall or fail one tool, in the
 # call that does the work, not in one that asks for its version.
-tf="$PWD/$TMP/temp-files"
+# (the physical path, as fancy-tar gives its own directories)
+tf="$(pwd -P)/$TMP/temp-files"
 mkdir -p "$tf/in" "$tf/shim" "$tf/left" "$tf/o"
 head -c 300000 /dev/urandom > "$tf/in/random.bin"
 tf_mktemp=$(type -P mktemp)
@@ -3962,7 +3963,13 @@ for tf_case in parts add; do
       kill -CONT -"$tf_pid" 2>/dev/null || true
       tf_wait_state !T "$tf_stalled" || tf_bad+=" $tf_tool was not continued ($tf_i);"
       tf_wait_state !T "$tf_pid" || tf_bad+=" fancy-tar did not go on ($tf_i);"
+      # (and they stay so)
+      sleep 0.5
+      case "$(tf_state "$tf_pid"):$(tf_state "$tf_stalled")" in T*|*:T*) tf_bad+=" paused again ($tf_i);" ;; esac
     done
+    # Ended while it is paused, as by kill %1: the tool still gets to act on SIGTERM
+    kill -TSTP -"$tf_pid" 2>/dev/null || true
+    tf_wait_state T "$tf_pid" || tf_bad+=" fancy-tar was not paused (3);"
   else
     tf_bad=" $tf_tool did not start;"
   fi
@@ -3974,8 +3981,13 @@ for tf_case in parts add; do
     kill -KILL -"$tf_pid" 2>/dev/null || true
   fi
   kill -TERM "$tf_pid" 2>/dev/null || true
+  kill -CONT "$tf_pid" 2>/dev/null || true
   tf_status=0
   wait "$tf_pid" 2>/dev/null || tf_status=$?
+  if [ "$tf_case" = add ] && [ -z "$tf_bad" ] && [ ! -e "$tf/stopped" ]; then
+    echo "❌ Temporary files test failed (ended while paused: 7z got no time to stop)"
+    FAILED=1
+  fi
   tf_check "paused split run, $tf_case" "$tf_status" 143
 done
 # A split run works when its caller has closed stderr
