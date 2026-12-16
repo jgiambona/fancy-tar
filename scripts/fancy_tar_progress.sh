@@ -3309,6 +3309,9 @@ fi
 stage=""
 keep_stage=false
 publishing=false
+# An empty file this run puts in the staging directory: without it, the directory was replaced by
+# another one during the run, which is then left alone
+stage_mark=""
 # The archive that gpg or openssl is to encrypt, until it has been encrypted and removed
 to_encrypt=""
 # Where run_untied records the PID of a 7z that left its job's process group
@@ -3329,6 +3332,11 @@ if [ "$output_is_stream" != true ]; then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    stage_mark="$stage/.run.${stage##*.}"
+    if ! { : > "$stage_mark"; } 2>/dev/null; then
+        echo "Error: Cannot write to the working directory '$stage'."
+        exit 2
+    fi
     output="$stage/$(basename -- "$output")"
     if [ -z "$split_size" ] && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
         to_encrypt="$output"
@@ -3368,7 +3376,7 @@ only_expected_staged() {
     local f name ok=true
     shopt -s nullglob
     for f in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
-        [ "$f" -ef "$output" ] || [ "$f" -ef "$output.sha256" ] \
+        [ "$f" -ef "$stage_mark" ] || [ "$f" -ef "$output" ] || [ "$f" -ef "$output.sha256" ] \
             || { [ -n "$manifest_format" ] && [ "$f" -ef "$manifest_file" ]; } && continue
         # (macOS keeps a file's extended attributes in ._NAME on exFAT and some network volumes)
         name="${f##*/}"
@@ -3565,10 +3573,14 @@ publish_through_link() {
 publish_staged() {
     local f dest
     # Someone able to rename entries in the target directory could have swapped it
-    if [ ! -d "$stage" ] || [ -L "$stage" ] || [ ! -O "$stage" ]; then
+    if [ ! -d "$stage" ] || [ -L "$stage" ] || [ ! -O "$stage" ] || [ ! -e "$stage_mark" ]; then
         echo "Error: The working directory '$stage' was replaced during the run."
         return 1
     fi
+    # (cleared first, as an interrupt after the removal would take the directory for another)
+    local mark="$stage_mark"
+    stage_mark=""
+    remove_working_file "$mark" || return 1
     if [ -z "$split_size" ] && [ ! -s "$output" ]; then
         echo "Error: The archive '$output' is missing or empty."
         return 1
@@ -3976,7 +3988,10 @@ cleanup_on_exit() {
             keep_stage=false
         fi
     fi
-    if [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
+    if [ -n "$stage_mark" ] && [ -e "$stage" ] && [ ! -e "$stage_mark" ]; then
+        [ "$keep_stage" = true ] \
+            || echo "⚠️  The working directory '$stage' was replaced during the run; it is left as it is."
+    elif [ -n "$stage" ] && [ "$keep_stage" != true ] && { ! rm -rf "$stage" || [ -e "$stage" ]; }; then
         [ ! -e "$to_encrypt" ] || remove_working_file "$to_encrypt"
         [ ! -s "$to_encrypt" ] || echo "       It still has its contents: remove it yourself."
         echo "⚠️  Could not remove the staging directory '$stage'."
@@ -4167,15 +4182,7 @@ fail_before_publish() {
 
 # Put encrypted file $1 in the place of the archive it was made from, under the name $2
 finish_encryption() {
-    if [ ! -s "$1" ]; then
-        # With both gone, the working directory may not be this run's any more: leave it alone
-        if [ ! -e "$to_encrypt" ]; then
-            keep_stage=true
-            echo "Error: The archive is gone from the working directory '$stage' (was it replaced"
-            echo "       or moved during the run?), so that directory is not removed: check what it holds."
-        fi
-        fail_before_publish "The encrypted archive is missing or empty"
-    fi
+    [ -s "$1" ] || fail_before_publish "The encrypted archive is missing or empty"
     remove_working_file "$to_encrypt" || fail_before_publish "Could not finish the encryption"
     to_encrypt=""
     if [ "$1" != "$2" ]; then
@@ -4387,9 +4394,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Move the archive and its files from the staging directory to their final names. The
     # staged files are kept until then, even if the run is interrupted meanwhile.
     if [ -n "$stage" ]; then
-        # (With no archive there, the directory may not be this run's: publish_staged keeps it)
-        if [ -z "$split_size" ] && [ -s "$output" ] && { [ -n "$encrypt_method" ] || have_password; } \
-            && ! only_expected_staged; then
+        if [ -z "$split_size" ] && { [ -n "$encrypt_method" ] || have_password; } && ! only_expected_staged; then
             fail_before_publish "The working directory holds a file it should not"
         fi
         keep_stage=true

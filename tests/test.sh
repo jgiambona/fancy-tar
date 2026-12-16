@@ -2730,39 +2730,41 @@ for plant in race.tar.gz race.tar.gz.sha256; do
   fi
 done
 # A working directory replaced by another during the run (here while compressing, which takes
-# gzip only with pv, or while encrypting) is left alone
+# gzip only with pv, while encrypting, or while splitting) is left alone
 mkdir -p "$race_dir/swap"
-for tool in gzip openssl; do
+for tool in gzip openssl split; do
   type -P "$tool" >/dev/null || continue
   cat > "$race_dir/swap/$tool" <<EOF
 #!/bin/bash
 if [ "\$SWAP_IN" = $tool ]; then
   dir=\$(ls -d "\$SWAP"/.fancy-tar.*)
   mv "\$dir" "\$SWAP/away" && mkdir "\$dir" && echo keep > "\$dir/other.txt"
-  [ $tool = openssl ] && cat >/dev/null && exit 0
+  case "$tool:\$SWAP_DO" in openssl:nothing) cat >/dev/null; exit 0 ;; openssl:fail) exit 1 ;; esac
 fi
 exec $(printf '%q' "$(type -P "$tool")") "\$@"
 EOF
   chmod +x "$race_dir/swap/$tool"
 done
-while IFS='|' read -r tool needs opts; do
+while IFS='|' read -r tool needs swap_do opts; do
   if ! command -v "$needs" >/dev/null 2>&1; then
     echo "ℹ️  Skipped replaced working directory test for $tool (not installed: $needs)"
     continue
   fi
   rm -rf "$TMP/race" && mkdir -p "$TMP/race"
   race_status=0
-  race_out=$(PATH="$race_dir/swap:$PATH" SWAP_IN="$tool" SWAP="$PWD/$TMP/race" $SCRIPT "$TMP/sample.txt" --use=gzip $opts \
+  race_out=$(PATH="$race_dir/swap:$PATH" SWAP_IN="$tool" SWAP_DO="$swap_do" SWAP="$PWD/$TMP/race" $SCRIPT "$TMP/sample.txt" --use=gzip $opts \
     -o "$TMP/race/race.tar.gz" 2>&1 </dev/null) || race_status=$?
   if [ "$race_status" -ne 2 ] || ! echo "$race_out" | grep -qF "/race/.fancy-tar." || [ ! -d "$TMP/race/away" ] || [ -e "$TMP/race/other.txt" ] \
     || [ "$(cat "$TMP/race"/.fancy-tar.*/other.txt 2>/dev/null)" != keep ]; then
-    echo "❌ Replaced working directory test failed ($tool: status $race_status)"
+    echo "❌ Replaced working directory test failed ($tool $swap_do: status $race_status)"
     echo "$race_out" | tail -3
     FAILED=1
   fi
 done <<'EOF'
-gzip|pv|
-openssl|openssl|--encrypt=openssl --password=pw
+gzip|pv||
+openssl|openssl|nothing|--encrypt=openssl --password=pw
+openssl|openssl|fail|--encrypt=openssl --password=pw
+split|split||--split-size=1M
 EOF
 rm -rf "$TMP/race"
 
