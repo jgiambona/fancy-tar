@@ -26,6 +26,8 @@
 - **Files 7z does not find** beside a name holding `*` or `?` fail the run with exit 2. 7z left them out without a word and the run reported success: a file deleted before 7z read it or, with p7zip, one given through a symlink to a directory. On macOS, names with decomposed accents there are now archived. ([#108](https://github.com/jgiambona/fancy-tar/issues/108))
 - **Names 7z gets on its command line** (such as one ending in a space) keep their directory in the archive when its name starts with `@` or `-`. ([#108](https://github.com/jgiambona/fancy-tar/issues/108))
 - **A directory that cannot be listed completely** stops the run with exit 2 and nothing written, in every format. The files of a subdirectory that could not be read were left out, and the run reported success. `--exclude` does not skip such a directory; to archive the rest, give the other files and directories as inputs. ([#96](https://github.com/jgiambona/fancy-tar/issues/96))
+- **Interrupted runs that do not split** stop tar, zip, 7z, gpg or openssl, and wait for them, before they remove their temporary directories, as split runs do. zip and 7z went on in the background for an archive nobody got. An interrupted run usually takes 0.1 to 0.2 s longer to exit, and a run ended while it encrypts no longer finishes encrypting first. Ctrl-Z also pauses a 7z with a password. ([#112](https://github.com/jgiambona/fancy-tar/issues/112))
+- **Ctrl-C after Ctrl-Z and `fg`** no longer does nothing at times in a split run on macOS (bash 3.2). ([#112](https://github.com/jgiambona/fancy-tar/issues/112))
 
 ## [1.9.0] - 2026-12-14
 

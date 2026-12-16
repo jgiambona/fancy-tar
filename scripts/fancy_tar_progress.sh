@@ -5,6 +5,9 @@ VERSION="1.9.0"
 # delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
 unset ZIPOPT ZIP
 
+# SHELLOPTS in the environment can turn noclobber on: > could then not write a file again
+set +C
+
 # Pre-scan for --debug flag to enable debug output as early as possible
 for arg in "$@"; do
     if [[ "$arg" == "--debug" ]]; then
@@ -495,22 +498,30 @@ tar_names() {
     printf '%s\0' "$@" > "$list"
 }
 
-# As wait_untied, for the background create_split_archive, whose detached_pid the main shell
-# cannot see. It runs in the foreground: Ctrl-C does not reach the job, which stop_split_job
-# ends. The command records its PID in $split_untied_file while it is still in the
-# job's process group, and only then starts its own session, where the PID is also its
-# process group. So once stop_split_job has emptied the job's group, a command that left it
-# is always recorded.
-split_untied() {
+# Run a command that has no controlling terminal (see no_terminal), in a job (see start_job).
+# The command records its PID in $untied_file while it is still in the job's process group, and
+# only then starts its own session, where the PID is also its process group. So once stop_job
+# has emptied the job's group, a command that left it is always recorded. Exits 125 when the
+# PID cannot be recorded, and the command does not run.
+run_untied() {
     if [ ${#no_terminal[@]} -eq 0 ]; then
         "$@"
         return
     fi
-    /bin/sh -c 'echo "$$" > "$1" || exit 2; shift; exec "$@"' \
-        sh "$split_untied_file" "${no_terminal[@]}" "$@"
+    /bin/sh -c 'echo "$$" > "$1" || exit 125; shift; exec "$@"' \
+        sh "$untied_file" "${no_terminal[@]}" "$@"
     local status=$?
-    rm -f "$split_untied_file"
+    # (its stdin may still hold a password)
+    rm -f "$untied_file" </dev/null
     return $status
+}
+
+# In a job: run 7z with the arguments after $1, with the password on its stdin $1 times (0: an
+# empty stdin) and its errors in its output
+seven_zip_fed() {
+    local times="$1"
+    shift
+    feed_password "$times" | run_untied $seven_zip_env 7z "$@" 2>&1
 }
 
 # Fill the array named $1 with the command that encrypts a split tar archive on a pipe, as
@@ -622,8 +633,10 @@ seven_zip_is_complete() {
     fi
 }
 
-# Function to create split archive
+# Function to create split archive (as a job, see start_job)
 create_split_archive() {
+    # (macOS's tar leaves a temporary file there when it is stopped)
+    export TMPDIR="$run_dir"
     local output="$1"
     local split_size="$2"
     shift 2
@@ -690,7 +703,7 @@ create_split_archive() {
         # As for an unsplit 7z: -p with no value reads the password, then its confirmation,
         # from stdin, and a 7z with no terminal reads stdin (see no_terminal)
         show_command "Creating split 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"
-        if feed_password 2 | split_untied $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
+        if feed_password 2 | run_untied $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" -v"$split_size" "$output" "${seven_zip_files[@]}" "@$names_list"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]]; then
@@ -844,7 +857,7 @@ create_split_archive() {
         if [ -f "$first_part" ]; then
             echo "🔍 Verifying 7z split archive using: ${seven_zip_env:+$seven_zip_env }$(split_open_command "$output" | sed 's/^7z x -spd /7z t -spd /')"
             if have_password; then
-                split_untied $seven_zip_env 7z t -spd "$first_part" < <(feed_password)
+                run_untied $seven_zip_env 7z t -spd "$first_part" < <(feed_password)
             else
                 $seven_zip_env 7z t -spd "$first_part" </dev/null
             fi
@@ -1109,14 +1122,15 @@ write_manifest() {
         if have_password; then
             # Read into memory, not a file (a file-size limit would cut a file short while 7z
             # still exits 0), and in this shell, not a command substitution (whose wait holds
-            # back a signal's trap until 7z finishes): 7z writes to a FIFO, which read takes
-            # whole, and cleanup_progress stops it (detached_pid) on a signal. read takes a
-            # pipe a byte at a time, about 7s for a listing of 100,000 files. Without a helper
-            # to keep 7z off the terminal, 7z runs in the foreground, where signals reach it.
+            # back a signal's trap until 7z finishes): 7z is a job that writes to a FIFO, which
+            # read takes whole. read takes a pipe a byte at a time, about 7s for a listing of
+            # 100,000 files.
             local fifo="$tempdir/listing.fifo"
-            if [ ${#no_terminal[@]} -eq 0 ]; then
-                listing=$($seven_zip_env 7z l -slt -spd "$read" < <(feed_password) 2>/dev/null) || listed=false
-            elif mkfifo "$fifo"; then
+            list_with_password() {
+                exec 6<&- 7>&-
+                feed_password | run_untied $seven_zip_env 7z l -slt -spd "$read" 2>/dev/null
+            }
+            if mkfifo "$fifo"; then
                 # Opening one end of a FIFO waits for the other, and bash 3.2 does not retry an
                 # open that a child's exit (SIGCHLD) interrupts: the other end then waits for
                 # good. Opened read-write first (7), neither end (6 to read, 8 to write) has to
@@ -1124,12 +1138,12 @@ write_manifest() {
                 # this shell were killed), and this shell closes its own, so that read sees the
                 # end of the listing.
                 {
-                    { "${no_terminal[@]}" $seven_zip_env 7z l -slt -spd "$read" < <(feed_password) >&8 2>/dev/null 6<&- 7>&- 8>&- & detached_pid=$!; } 8> "$fifo" \
-                        || listed=false
+                    start_job "$fifo" list_with_password
                     exec 7>&-
+                    # (Ctrl-Z stops this shell at once, and then 7z has nobody to write to)
+                    end_pausing
                     IFS= read -r -d '' listing <&6
-                    [ -z "$detached_pid" ] || wait "$detached_pid" || listed=false
-                    detached_pid=""
+                    wait_job || listed=false
                 } 7<> "$fifo" 6< "$fifo" || listed=false
                 while [[ "$listing" == *$'\n' ]]; do
                     listing=${listing%$'\n'}
@@ -2517,6 +2531,39 @@ filter_files() {
     fi
 }
 
+# pv, with its progress in the file wait_job shows it from when stderr is a terminal
+show_pv() {
+    if [ -n "$job_errors" ]; then
+        pv "${pv_args[@]}" 2> "$job_progress"
+    else
+        pv "${pv_args[@]}"
+    fi
+}
+
+# The job that create_archive starts, which uses its variables
+run_tar() {
+    # (macOS's tar leaves a temporary file there when it is stopped)
+    export TMPDIR="$run_dir"
+    # A device may be a terminal: as a job is in the background of it, stty tostop would stop
+    # the command that writes there, unless that ignores SIGTTOU. (pv handles that itself, so
+    # cat writes for it.)
+    local writer=( )
+    [ "$output_is_stream" != true ] || writer=(/bin/sh -c 'trap "" TTOU; exec "$@"' sh)
+    if [ "$have_pv" != true ]; then
+        "${writer[@]}" tar -f "$output" "${tar_args[@]}"
+        pipeline_status tar $?
+    elif [ -n "$compression_tool" ]; then
+        tar "${pipe_args[@]}" | show_pv | "${writer[@]}" "$compression_tool" > "$output"
+        pipeline_status "tar pv $compression_tool" "${PIPESTATUS[@]}"
+    elif [ ${#writer[@]} -gt 0 ]; then
+        tar "${pipe_args[@]}" | show_pv | "${writer[@]}" cat > "$output"
+        pipeline_status "tar pv cat" "${PIPESTATUS[@]}"
+    else
+        tar "${pipe_args[@]}" | show_pv > "$output"
+        pipeline_status "tar pv" "${PIPESTATUS[@]}"
+    fi
+}
+
 # Function to create archive
 create_archive() {
     local output="$1"
@@ -2586,23 +2633,27 @@ create_archive() {
         # its built-in default device. A file named like an option (-v.txt) is archived, as
         # tar reads none from the list.
         local pipe_args=(-c -f - "${tar_create_opts[@]}" --null -T "$tar_list")
+        local pv_args=(-s "$total_size") columns
+        # In a job pv does not write to the terminal itself (see start_job), so it is told to
+        # show its progress anyway, and how wide the terminal is
+        if [ -t 2 ]; then
+            pv_args+=(-f)
+            columns=$(stty size <&2 2>/dev/null)
+            columns=${columns##* }
+            [[ "$columns" =~ ^[1-9][0-9]*$ ]] && pv_args+=(-w "$columns")
+        fi
         if [ -n "$compression_tool" ]; then
-            show_command "Creating tar archive with compression and progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" "|" "$compression_tool" ">" "$output"
+            show_command "Creating tar archive with compression and progress" "tar" "${pipe_args[@]}" "|" pv "${pv_args[@]}" "|" "$compression_tool" ">" "$output"
             if [ -n "$DEBUG" ]; then
-                echo "Debug: executing: tar ${pipe_args[*]} | pv -s $total_size | $compression_tool > $output" >&2
+                echo "Debug: executing: tar ${pipe_args[*]} | pv ${pv_args[*]} | $compression_tool > $output" >&2
             fi
-            ( tar "${pipe_args[@]}" | pv -s "$total_size" | "$compression_tool" > "$output"
-              pipeline_status "tar pv $compression_tool" "${PIPESTATUS[@]}" ) &
         else
             # No compression
-            show_command "Creating tar archive with progress" "tar" "${pipe_args[@]}" "|" pv -s "$total_size" ">" "$output"
+            show_command "Creating tar archive with progress" "tar" "${pipe_args[@]}" "|" pv "${pv_args[@]}" ">" "$output"
             if [ -n "$DEBUG" ]; then
-                echo "Debug: executing: tar ${pipe_args[*]} | pv -s $total_size > $output" >&2
+                echo "Debug: executing: tar ${pipe_args[*]} | pv ${pv_args[*]} > $output" >&2
             fi
-            ( tar "${pipe_args[@]}" | pv -s "$total_size" > "$output"
-              pipeline_status "tar pv" "${PIPESTATUS[@]}" ) &
         fi
-        archive_pid=$!
     else
         # Fall back to regular tar with appropriate compression
         local tar_args=("-c")
@@ -2619,18 +2670,16 @@ create_archive() {
                     ;;
             esac
         fi
-        tar_args+=("-f" "$output" "${tar_create_opts[@]}" --null -T "$tar_list")
+        tar_args+=("${tar_create_opts[@]}" --null -T "$tar_list")
         
-        show_command "Creating tar archive" "tar" "${tar_args[@]}"
+        show_command "Creating tar archive" "tar" -f "$output" "${tar_args[@]}"
         if [ -n "$DEBUG" ]; then
-            echo "Debug: executing: tar ${tar_args[*]}" >&2
+            echo "Debug: executing: tar -f $output ${tar_args[*]}" >&2
         fi
-        ( tar "${tar_args[@]}"; pipeline_status tar $? ) &
-        archive_pid=$!
     fi
     
-    # Wait for the archive process to complete
-    wait $archive_pid
+    start_job "" run_tar
+    wait_job
     archive_status=$?
     
     # 3: tar warned, as pipeline_status describes
@@ -2973,8 +3022,8 @@ fi
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
-# in a new session with no controlling terminal. Ctrl-C then no longer reaches it, so
-# cleanup_progress stops its process group (detached_pid, set while it runs).
+# in a new session with no controlling terminal. Ctrl-C then no longer reaches it, so it runs
+# in a job, through run_untied, and stop_job stops it.
 if command -v setsid >/dev/null 2>&1; then
     no_terminal=(setsid)
 elif command -v perl >/dev/null 2>&1; then
@@ -2990,29 +3039,8 @@ if [ ${#no_terminal[@]} -eq 0 ] && { have_password || [ "$encrypt_method" = "7z"
     echo "Error: Passing a password to 7z needs setsid or perl, and neither was found."
     exit 2
 fi
-detached_pid=""
 password_via_7z=false
 zip_tool=""
-
-# Run a command that has no controlling terminal (see no_terminal) and wait for it, so that
-# Ctrl-C still stops the run: the shell exits on SIGINT during wait, and cleanup_progress
-# stops the command's process group. Call it in the main shell, not in a pipeline (a
-# subshell's detached_pid is not seen on exit); it takes stdin from the caller.
-wait_untied() {
-    # Without a helper the command keeps the terminal, so it runs in the foreground, where
-    # Ctrl-C reaches it
-    if [ ${#no_terminal[@]} -eq 0 ]; then
-        "$@"
-        return
-    fi
-    # An async command's stdin would otherwise be /dev/null
-    "${no_terminal[@]}" "$@" <&0 &
-    detached_pid=$!
-    wait $!
-    local status=$?
-    detached_pid=""
-    return $status
-}
 
 # 7z writes an archive with an empty password, and exits 0, when the pipe gives it none.
 # Fail if the archive opens with an empty password. An archive whose files are all empty
@@ -3035,12 +3063,13 @@ refuse_if_empty_password() {
         # archive"), then a listing with the password, shows they are protected; another
         # failure (a usage error, status 7) proves nothing. 7z prints its reason on stdout or
         # stderr, so the ERROR lines of both are kept.
-        # Both listings run through wait_untied in this shell, so that Ctrl-C stops them, into
-        # a file beside the archive (in the private staging directory, removed on any exit)
+        # Both listings are jobs, which a signal stops, and go into a file beside the archive
+        # (in the private staging directory, removed on any exit)
         local error_file
         error_file=$(mktemp "$(dirname -- "$1")/.check.XXXXXX") || return 1
-        status=0
-        wait_untied $seven_zip_env 7z l -slt -spd -p "$1" </dev/null >"$error_file" 2>&1 || status=$?
+        start_job "$error_file" seven_zip_fed 0 l -slt -spd -p "$1"
+        wait_job
+        status=$?
         errors=$(cat "$error_file")
         if [ "$status" -eq 0 ]; then
             rm -f "$error_file"
@@ -3053,8 +3082,9 @@ refuse_if_empty_password() {
             printf '%s\n' "$errors" | grep -m 1 -i 'error' | sed 's/^ *//; s/^/       /'
             return 1
         fi
-        status=0
-        wait_untied $seven_zip_env 7z l -slt -spd "$1" < <(feed_password) >"$error_file" 2>&1 || status=$?
+        start_job "$error_file" seven_zip_fed 1 l -slt -spd "$1"
+        wait_job
+        status=$?
         errors=$(cat "$error_file")
         rm -f "$error_file"
         if [ "$status" -ne 0 ]; then
@@ -3075,8 +3105,16 @@ refuse_if_empty_password() {
         *$'\n'"Size = "[1-9]*) ;;
         *) return 0 ;;
     esac
-    if wait_untied $seven_zip_env 7z t -spd -p "$1" </dev/null >/dev/null 2>&1; then
+    # Only 7z's refusal to open its files (status 2, which other errors have too, and "Wrong
+    # password", before the name of a file) shows they are protected
+    start_job "$run_dir/check.out" seven_zip_fed 0 t -spd -p "$1"
+    wait_job
+    status=$?
+    if [ "$status" -eq 0 ]; then
         echo "Error: 7z did not receive the password, so '$(shown "$1")' is not protected by it."
+        return 1
+    elif [ "$status" -ne 2 ] || ! LC_ALL=C grep -q '^ERROR: [^:/]*Wrong password[?]* : ' "$run_dir/check.out"; then
+        echo "Error: 7z could not test '$(shown "$1")', so it cannot be checked."
         return 1
     fi
 }
@@ -3264,9 +3302,12 @@ fi
 stage=""
 keep_stage=false
 publishing=false
+# Where run_untied records the PID of a 7z that left its job's process group
+untied_file="$run_dir/pid"
 # Set below; cleared here so that the exit trap never acts on values from the environment
-split_untied_file=""
-split_running=false
+archive_pid=""
+job_running=false
+starting=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
@@ -3543,11 +3584,11 @@ fi
 echo "Archiving files"
 echo "🗜️  Compressing archive..."
 
-# Each command started in the background below writes to a file in run_dir through file
-# descriptor 8, which this shell opens ({ command >&8 8>&- & pid=$!; } 8> file): one started as
-# a signal ends the run must not open the file by name, as run_dir is gone by then. Opening it
-# for the group alone leaves a file descriptor 8 of the caller's as it was. When it cannot be
-# opened the command is not started, so stop the run.
+# A command started in the background gets its output file as descriptor 8, which this shell
+# opens ({ command >&8 8>&- & pid=$!; } 8> file): one started as a signal ends the run must not
+# open the file by name, as run_dir may be gone by then. Opening it for the group alone leaves a
+# file descriptor 8 of the caller's as it was. When it cannot be opened the command is not
+# started: for the progress display and the jobs, that stops the run.
 log_failed() {
     echo "Error: Could not write to '$1'."
     exit 2
@@ -3613,10 +3654,6 @@ cleanup_progress() {
     if [ -n "$progress_pid" ]; then
         kill $progress_pid 2>/dev/null
     fi
-    # A 7z run without a terminal misses Ctrl-C: stop its process group
-    if [ -n "$detached_pid" ]; then
-        kill -TERM -"$detached_pid" 2>/dev/null
-    fi
 }
 # Whether every process of group $1 is dead, though not reaped yet (where the first process of
 # a container reaps none, they stay). False when ps cannot tell.
@@ -3647,48 +3684,246 @@ stop_group() {
         done
     done
 }
-# Stop the background create_split_archive and every command it started, which write to
-# run_dir and the staging directory, before those are removed. Its process group goes first:
-# after that nothing can start, and split_untied_file names the 7z that left the group, if any.
-stop_split_job() {
+# The commands that make, encrypt, list and test an archive run as a job, one at a time, so that
+# a signal can stop them (stop_job) before the directories they use are removed:
+#     start_job FILE COMMAND...; wait_job || ...
+# COMMAND, a function or a program, runs in the background with an empty stdin, and its stdout
+# goes to FILE, or stays this run's own when that is "".
+#
+# Job control (set -m) gives the job its own process group, in the background of the terminal.
+# There a write to the terminal can stop it for good (stty tostop), and pv shows nothing. So
+# what it writes to a stderr that is a terminal goes to a file, and pv's progress to another,
+# which wait_job shows.
+# (SIGKILL to this shell leaves the job running.)
+start_job() {
+    local out="$1"
+    shift
+    job_errors=""
+    job_progress=""
+    if [ -t 2 ]; then
+        job_errors="$run_dir/job.err"
+        job_progress="$run_dir/job.progress"
+        { : > "$job_errors"; } 2>/dev/null && { : > "$job_progress"; } 2>/dev/null || log_failed "$job_errors"
+    fi
+    # The caller may have closed stderr, which 0>&2 below needs
+    : 0>&2 || exec 2>/dev/null
+    # $! until the job has started (see stop_job)
+    job_before=$!
+    archive_pid=""
+    job_paused=false
+    trap 'job_paused=true' TSTP
+    job_running=true
+    # The job's stderr is /dev/null until run_job has opened the right one, as bash 3.2 at times
+    # reports a harmless "child setpgid" error. Its stdin holds the right one until then: another
+    # descriptor could be the one that -o /dev/fd/N names.
+    starting="before:$!"
+    set -m
+    if [ -n "$out" ]; then
+        { run_job "$@" >&8 8>&- & archive_pid=$!; } 8> "$out" 0>&2 2>/dev/null || log_failed "$out"
+    else
+        { run_job "$@" & archive_pid=$!; } 0>&2 2>/dev/null
+    fi
+    set +m
+    starting=""
+}
+run_job() {
+    if [ -n "$job_errors" ]; then
+        exec 2> "$job_errors" || exit 125
+    else
+        exec 2>&0
+    fi
+    exec </dev/null
+    "$@"
+}
+# Stop the job and every command it started. Its process group goes first: after that nothing
+# can start, and untied_file names the 7z that left the group, if any.
+stop_job() {
     # $! until archive_pid is set, for a signal right after the launch
     local job=${archive_pid:-$!} untied
     set +m
-    [ "$split_running" = true ] || return 0
-    # (the progress display's PID when the job did not start)
-    if [ "$job" != "$progress_pid" ]; then
+    [ "$job_running" = true ] || return 0
+    # (an earlier process's PID when the job did not start)
+    if [ "$job" != "$job_before" ]; then
         stop_group "$job"
-        untied=$(cat "$split_untied_file" 2>/dev/null)
+        untied=$(cat "$untied_file" 2>/dev/null)
         if [ -n "$untied" ]; then
             stop_group "$untied"
+            rm -f "$untied_file"
         fi
     fi
     # (only now: a signal meanwhile makes the exit trap call this again)
-    split_running=false
+    job_running=false
 }
-# Ctrl-Z does not reach the split job's process group, nor the 7z that left it: pause and
-# continue them with the run. (Not in the trap itself, where bash 3.2 holds back the signal
-# that stops this shell.)
-pause_split() {
+# Ctrl-Z does not reach the job's process group, nor the 7z that left it: pause and continue
+# them with the run. (Not in the trap itself, where bash 3.2 holds back the signal that stops
+# this shell.)
+pause_job() {
     local untied=""
     kill -s STOP -- -"$archive_pid" 2>/dev/null
     # (read, not cat: a second Ctrl-Z would stop cat, and this shell would wait for it)
-    { read -r untied < "$split_untied_file"; } 2>/dev/null
+    { read -r untied < "$untied_file"; } 2>/dev/null
     [ -z "$untied" ] || kill -s STOP -- -"$untied" 2>/dev/null
     trap - TSTP
     kill -s TSTP "$$"
-    # Continued
-    split_paused=false
-    trap 'split_paused=true' TSTP
+    # Continued, in front of the terminal (fg) or not (bg)
+    job_in_front=""
+    job_paused=false
+    trap 'job_paused=true' TSTP
     [ -z "$untied" ] || kill -s CONT -- -"$untied" 2>/dev/null
     kill -s CONT -- -"$archive_pid" 2>/dev/null
+}
+# From here on Ctrl-Z stops this shell at once, also one that wait_job has not acted on
+end_pausing() {
+    trap - TSTP
+    if [ "$job_paused" = true ]; then
+        job_paused=false
+        kill -s TSTP "$$"
+    fi
+}
+# Run a short command with its output in file $1, in a process group of its own, as one that
+# Ctrl-Z stops would hold up this shell
+run_apart() {
+    local out="$1"
+    shift
+    starting="before:$!"
+    set -m
+    local started=true
+    { "$@" >&8 8>&- & } 8> "$out" 2>/dev/null || started=false
+    set +m
+    starting=""
+    # (when $out cannot be opened, $! is another command)
+    [ "$started" = false ] || wait $!
+    # (a trap that ends this wait early can leave bash 3.2 with its own handler for Ctrl-C,
+    # which then does nothing)
+    trap 'exit 130' INT
+}
+# Set the variable named $1 to the first line that a short command prints (see run_apart)
+read_apart() {
+    local var="$1"
+    shift
+    run_apart "$run_dir/$var" "$@"
+    { read -r "$var" < "$run_dir/$var"; } 2>/dev/null
+}
+# Show what is new on descriptor $1, the job's errors or progress. (With SIGTTOU ignored, so that
+# stty tostop cannot stop the run here when it is in the background after all.)
+show_new() {
+    local text
+    trap '' TTOU
+    while { IFS= LC_ALL=C read -r -d '' -n 4096 text <&"$1"; } 2>/dev/null || [ -n "$text" ]; do
+        printf '%s' "$text" >&2
+    done
+    trap - TTOU
+}
+# Set job_in_front to whether this run is in front of its terminal, has none, or cannot tell
+look_in_front() {
+    local state="" fields
+    job_in_front=true
+    { : < /dev/tty; } 2>/dev/null || return
+    if { IFS= read -r state < "/proc/$$/stat"; } 2>/dev/null; then
+        # (Linux; after the command's name: state ppid pgrp session tty tpgid)
+        read -r -a fields <<< "${state##*) }"
+        [ "${fields[2]}" = "${fields[5]}" ] || job_in_front=false
+        return
+    fi
+    read_apart state ps -o stat= -p "$$"
+    case "$state" in
+        ""|*+*) ;;
+        *) job_in_front=false ;;
+    esac
+}
+# Set job_time to the time since $1 (from date +%s.%N), as 0m 00.0s. (A date without %N gives
+# "N" or nothing after the dot: whole seconds then.)
+job_clock() {
+    local now="" tenths
+    read_apart now date +%s.%N
+    [[ "$now" =~ ^[0-9]+\.[0-9]+$ ]] || now="${now%%.*}.0"
+    set -- "$1" "${1%%.*}"
+    [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]] || set -- "$2.0" "$2"
+    [[ "$now" =~ ^[0-9]+\.[0-9]+$ && "$1" =~ ^[0-9]+\.[0-9]+$ ]] || return
+    local now_part=${now#*.} start_part=${1#*.}
+    tenths=$(( (${now%.*} - $2) * 10 + ${now_part:0:1} - ${start_part:0:1} ))
+    [ "$tenths" -ge 0 ] || tenths=0
+    printf -v job_time '%dm %02d.%ds' $((tenths / 600)) $((tenths / 10 % 60)) $((tenths % 10))
+}
+# Wait for the job and return its status (125 when it could not be run). With $1, show that and
+# the time meanwhile.
+wait_job() {
+    local label="$1" begun="" status=125 i nap=0.02 looked=0 spin_chars='|/-\'
+    # (Not traced)
+    { set +x; } 2>/dev/null
+    [ -z "$DEBUG" ] || label=""
+    job_in_front=""
+    job_time="0m 00.0s"
+    [ -z "$label" ] || read_apart begun date +%s.%N
+    {
+        # Look at the job every 0.1 s (more often at first) rather than wait for it: bash can
+        # miss a signal that comes as wait starts, and would then act on it only once the job
+        # ends
+        for ((i = 0; ; i++)); do
+            kill -0 "$archive_pid" 2>/dev/null || break
+            [ "$job_paused" = true ] && pause_job
+            if [ -n "$job_errors" ]; then
+                # While the run is in the background of the terminal, what the job writes is held
+                # back. Nothing says when fg or bg changes that, so look each second, and also
+                # after the run was stopped. (No trap for SIGCONT: timeout sends it right after
+                # SIGTERM, and bash could then lose the SIGTERM.)
+                if [ -z "$job_in_front" ] || [ "$SECONDS" -ne "$looked" ]; then
+                    looked=$SECONDS
+                    look_in_front
+                fi
+                if [ "$job_in_front" = true ]; then
+                    show_new 6
+                    show_new 5
+                fi
+            fi
+            if [ -n "$label" ] && [ $((i % 2)) -eq 0 ]; then
+                job_clock "$begun"
+                printf '\r%s %s ⏳ %s' "$label" "${spin_chars:i / 2 % 4:1}" "$job_time"
+            fi
+            [ "$i" -lt 5 ] || nap=0.1
+            run_apart /dev/null sleep "$nap"
+        done
+        end_pausing
+        wait "$archive_pid"
+        status=$?
+        # Also stop what the job left running, as when its shell alone was killed
+        stop_job
+        archive_pid=""
+        if [ -n "$job_errors" ]; then
+            # (pv shows no progress in the background, where stty tostop would stop this shell;
+            # why it failed is shown)
+            look_in_front
+            if [ "$job_in_front" = true ]; then
+                show_new 5
+            elif [ "$status" -ne 0 ]; then
+                tr '\r' '\n' < "$job_progress" | grep '^pv:' >&2
+            fi
+            show_new 6
+            if ! { printf '%8192s' "" >> "$job_errors"; } 2>/dev/null; then
+                echo "⚠️  Could not write to '$run_dir' (is it full?), so messages may be missing here."
+            fi
+        fi
+    } 6< "${job_errors:-/dev/null}" 5< "${job_progress:-/dev/null}"
+    if [ -n "$label" ]; then
+        job_clock "$begun"
+        printf '\r%s   ⏳ %s\n' "$label" "$job_time"
+    fi
+    [ -z "$DEBUG" ] || set -x
+    return $status
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
 cleanup_on_exit() {
+    # bash ends the run when it cannot start a process. Its status for that differs by version and
+    # can be that of Ctrl-C, but $! has not changed. (2: the job's output could not be opened.)
+    if [ "$?" -ne 2 ] && [ "$starting" = "before:$!" ]; then
+        echo "Error: Could not start a process: too many are running."
+    fi
     # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
     trap '' INT TERM HUP TSTP
-    stop_split_job
+    # (a signal may have come in show_new, and what runs below would get its setting)
+    trap - TTOU
+    stop_job
     cleanup_progress
     rm -rf "$run_dir"
     if [ "$publishing" = true ]; then
@@ -3704,37 +3939,18 @@ cleanup_on_exit() {
 }
 trap cleanup_on_exit EXIT
 
-# Spinner function for zip/7z with timer
-spinner_with_timer() {
-    # Disable spinner if DEBUG is set
-    if [ -n "$DEBUG" ]; then
-        wait "$1"
-        return
-    fi
-    local pid=$1
-    local label="$2"
-    local start_time=$(date +%s.%N)
-    local spin_chars='|/-\\'
-    local i=0
-    debug_log "spinner_with_timer waiting on PID: $pid"
-    while kill -0 "$pid" 2>/dev/null; do
-        local now=$(date +%s.%N)
-        local elapsed=$(echo "$now - $start_time" | bc -l)
-        local mins=$(echo "$elapsed/60" | bc)
-        local secs=$(echo "$elapsed-($mins*60)" | bc -l)
-        local secs_fmt=$(printf "%.1f" "$secs")
-        local spin_char=${spin_chars:i%4:1}
-        printf "\r%s %s ⏳ %dm %04.1fs" "$label" "$spin_char" "$mins" "$secs_fmt"
-        i=$((i + 1))
-        sleep 0.2
+# In a job: run a command that reads the password from its stdin
+encrypt_with_password() {
+    feed_password | "$@"
+}
+
+# Whether gpg encrypts for every --recipient without asking; it prints gpg's reason if not
+gpg_never_asks() {
+    local check=(gpg --batch --encrypt --output /dev/null) r
+    for r in "${recipients[@]}"; do
+        check+=(--recipient "$r")
     done
-    # Print final time
-    local now=$(date +%s.%N)
-    local elapsed=$(echo "$now - $start_time" | bc -l)
-    local mins=$(echo "$elapsed/60" | bc)
-    local secs=$(echo "$elapsed-($mins*60)" | bc -l)
-    local secs_fmt=$(printf "%.1f" "$secs")
-    printf "\r%s   ⏳ %dm %04.1fs\n" "$label" "$mins" "$secs_fmt"
+    printf 'x' | "${check[@]}" 2>&1
 }
 
 # Enable shell tracing if debug is set
@@ -3752,12 +3968,9 @@ if [ -n "$split_size" ]; then
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
     if [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -gt 0 ]; then
-        gpg_check=(gpg --batch --encrypt --output /dev/null)
-        for r in "${recipients[@]}"; do
-            gpg_check+=(--recipient "$r")
-        done
-        if ! gpg_reason=$(printf 'x' | "${gpg_check[@]}" 2>&1); then
-            echo "$gpg_reason"
+        start_job "$run_dir/gpg.out" gpg_never_asks
+        if ! wait_job; then
+            cat "$run_dir/gpg.out"
             echo "Error: gpg cannot encrypt for every --recipient without asking. A split archive is"
             echo "       encrypted with no prompt, so each key must be valid (signed or trusted:"
             echo "       gpg --edit-key <key>, then trust)."
@@ -3772,64 +3985,9 @@ if [ -n "$split_size" ]; then
         *.7z|*.zip) ulimit -Sn hard 2>/dev/null || debug_log "Could not raise the limit on open files" ;;
     esac
     split_output_file="$run_dir/split.out"
-    split_untied_file="$run_dir/pid"
-    # Under stty tostop, writing to the terminal from the background of it (see below) stops
-    # the job for good: its errors then go to a file, shown when it ends
-    split_errors_file=""
-    if [ -t 2 ]; then
-        case "$(stty -a <&2 2>/dev/null)" in
-            *[!-]tostop*)
-                split_errors_file="$run_dir/split.err"
-                : > "$split_errors_file" || log_failed "$split_errors_file"
-                ;;
-        esac
-    fi
-    # Job control (set -m) gives the job its own process group, for stop_split_job, in the
-    # background of the terminal. Its stdin is /dev/null, which set -m does not see to. Its
-    # stderr is /dev/null until the job has opened the right one, as bash 3.2 at times reports
-    # a harmless "child setpgid" error. TMPDIR is for macOS's tar, which leaves a temporary
-    # file there when it is stopped. (SIGKILL to this shell leaves the job running.)
-    #
-    # The caller may have closed stderr, which 7>&2 below needs
-    : 7>&2 || exec 2>/dev/null
-    archive_pid=""
-    split_paused=false
-    trap 'split_paused=true' TSTP
-    split_running=true
-    set -m
-    {
-        {
-            if [ -n "$split_errors_file" ]; then
-                exec 2> "$split_errors_file"
-            else
-                exec 2>&7
-            fi
-            exec 7>&-
-            export TMPDIR="$run_dir"
-            create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}"
-        } </dev/null >&8 8>&- &
-        archive_pid=$!
-    } 8> "$split_output_file" 7>&2 2>/dev/null || log_failed "$split_output_file"
-    set +m
-    # Look at the job every 0.1 s rather than wait for it: bash can miss a signal that comes
-    # as wait starts, and would then act on it only once the job ends. sleep has a process
-    # group of its own, as one stopped by Ctrl-Z would hold up this shell. (Not traced.)
-    { set +x; } 2>/dev/null
-    while kill -0 "$archive_pid" 2>/dev/null; do
-        [ "$split_paused" = true ] && pause_split
-        set -m
-        { sleep 0.1 & } 2>/dev/null
-        set +m
-        wait $!
-    done
-    [ -n "$DEBUG" ] && set -x
-    wait $archive_pid
+    start_job "$split_output_file" create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}"
+    wait_job
     archive_status=$?
-    trap - TSTP
-    # Also stop what the job left running, as when its shell alone was killed
-    stop_split_job
-    archive_pid=""
-    [ -z "$split_errors_file" ] || cat "$split_errors_file" >&2
     cat "$split_output_file"
 elif [ "$use_7z" = true ]; then
     if [ "$encrypt_method" = "7z" ] && ! have_password; then
@@ -3848,22 +4006,20 @@ elif [ "$use_7z" = true ]; then
     if have_password; then
         # -p with no value makes 7z read the password, then its confirmation, from stdin;
         # -mhe=on encrypts the headers too, so the names cannot be listed without it
-        cmd_7z=("${no_terminal[@]}" $seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
-        show_command "Creating 7z archive (password on stdin)" "${cmd_7z[@]}"
-        debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
-        { feed_password 2 | "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
-            8> "$sevenz_log" || log_failed "$sevenz_log"
+        args_7z=(a -sae -t7z -spf2 -spd -scsUTF-8 -p -mhe=on -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
+        show_command "Creating 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z "${args_7z[@]}"
+        start_job "$sevenz_log" seven_zip_fed 2 "${args_7z[@]}"
         password_via_7z=true
     else
         cmd_7z=($seven_zip_env 7z a -sae -t7z -spf2 -spd -scsUTF-8 -mx="$compression_level" "$output" "${seven_zip_files[@]}" "@$names_list")
         show_command "Creating 7z archive" "${cmd_7z[@]}"
-        debug_log "7z command: ${cmd_7z[*]} > $sevenz_log 2>&1 &"
-        { "${cmd_7z[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
-            8> "$sevenz_log" || log_failed "$sevenz_log"
+        make_7z() { "${cmd_7z[@]}" 2>&1; }
+        start_job "$sevenz_log" make_7z
     fi
-    [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
     debug_log "7z started with archive_pid: $archive_pid"
-    spinner_with_timer "$archive_pid" "Compressing with 7z..."
+    wait_job "Compressing with 7z..."
+    archive_status=$?
+    [ "$archive_status" -eq 0 ] || archiver_errors 7z "$archive_status" "$sevenz_log"
     end_time=$(date +%s.%N)
 elif [ "$use_zip" = true ]; then
     start_time=$(date +%s.%N)
@@ -3882,49 +4038,36 @@ elif [ "$use_zip" = true ]; then
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
         # a name starting with @ or - from being read as a list file or a switch.
-        cmd_zip=("${no_terminal[@]}" $seven_zip_env 7z a -sae -tzip -mem=ZipCrypto -spf2 -spd -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
-        show_command "Creating ZIP archive with 7z (password on stdin)" "${cmd_zip[@]}"
-        debug_log "zip command: ${cmd_zip[*]} > $zip_log 2>&1 &"
-        { feed_password 2 | "${cmd_zip[@]}" >&8 2>&1 8>&- & archive_pid=$!; } \
-            8> "$zip_log" || log_failed "$zip_log"
+        args_7z=(a -sae -tzip -mem=ZipCrypto -spf2 -spd -scsUTF-8 -p "$output" "${seven_zip_files[@]}" "@$names_list")
+        show_command "Creating ZIP archive with 7z (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z "${args_7z[@]}"
+        start_job "$zip_log" seven_zip_fed 2 "${args_7z[@]}"
         password_via_7z=true
     elif have_password; then
         echo "⚠️  7z is not installed, so zip gets the password on its command line, where other"
         echo "   local users can see it while zip runs. Install 7z, or use --7z or --encrypt, to avoid this."
         show_command "Creating ZIP archive" zip -MM -e -P "********" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
-        # Untraced, so --debug does not print the password
-        { ( { set +x; } 2>/dev/null; exec zip -MM -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" >&8 2>&1 8>&- & archive_pid=$!; } \
-            8> "$zip_log" || log_failed "$zip_log"
+        make_zip() {
+            # Untraced, so --debug does not print the password
+            { set +x; } 2>/dev/null
+            zip -MM -e -P "$password" -@ "$output" "${seven_zip_files[@]}" < "$names_list" 2>&1
+        }
+        start_job "$zip_log" make_zip
     else
         cmd_zip=(zip -MM -@ "$output" "${seven_zip_files[@]}")
         show_command "Creating ZIP archive" "${cmd_zip[@]}" "<" "$names_list"
-        debug_log "zip command: ${cmd_zip[*]} < $names_list > $zip_log 2>&1 &"
-        { "${cmd_zip[@]}" < "$names_list" >&8 2>&1 8>&- & archive_pid=$!; } \
-            8> "$zip_log" || log_failed "$zip_log"
+        make_zip() { "${cmd_zip[@]}" < "$names_list" 2>&1; }
+        start_job "$zip_log" make_zip
     fi
-    [ "$password_via_7z" = true ] && [ ${#no_terminal[@]} -gt 0 ] && detached_pid=$archive_pid
     debug_log "zip started with archive_pid: $archive_pid"
-    spinner_with_timer "$archive_pid" "Compressing with zip..."
+    wait_job "Compressing with zip..."
+    archive_status=$?
+    [ "$archive_status" -eq 0 ] || archiver_errors "$zip_tool" "$archive_status" "$zip_log"
     end_time=$(date +%s.%N)
 else
     create_archive "$output" "$compression_tool" "$no_recurse" "${FILTERED_FILES[@]}"
     archive_status=$?
 fi
 
-# Only wait if archive_pid is set (i.e., for backgrounded cases)
-if [ -n "$archive_pid" ]; then
-    wait $archive_pid
-    archive_status=$?
-    if [ "$archive_status" -ne 0 ]; then
-        # (tar's own errors are already on the screen)
-        if [ "$use_7z" = true ]; then
-            archiver_errors 7z "$archive_status" "$sevenz_log"
-        elif [ "$use_zip" = true ]; then
-            archiver_errors "$zip_tool" "$archive_status" "$zip_log"
-        fi
-    fi
-fi
-detached_pid=""
 # (zip_tool is empty for a split zip, which create_split_archive has checked)
 if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ] && ! zip_is_complete "$output"; then
     archive_status=1
@@ -3977,6 +4120,15 @@ fail_before_publish() {
     exit 2
 }
 
+# Test the staged archive with 7z, which gets the password on its stdin
+test_with_password() {
+    local status=0
+    start_job "$run_dir/test.out" seven_zip_fed 1 t "$output"
+    wait_job || status=$?
+    cat "$run_dir/test.out"
+    [ "$status" -eq 0 ] || fail_before_publish "Archive verification failed"
+}
+
 # Verify the staged archive with the test for what was built. A zip with a password is tested
 # by 7z, which takes the password on stdin (unzip only takes it on its command line).
 verify_with_kind() {
@@ -3988,7 +4140,7 @@ verify_with_kind() {
             return 0
         fi
         show_command "Verifying zip archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z t "$output"
-        wait_untied $seven_zip_env 7z t "$output" < <(feed_password) || fail_before_publish "Archive verification failed"
+        test_with_password
     elif [ -z "$kind" ]; then
         echo "⚠️  Verification skipped: no test for archives compressed with $compression_tool."
     else
@@ -4102,7 +4254,16 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 done
                 gpg_args+=(--output "$gpg_output" "$original_output")
                 show_command "Encrypting with GPG public key(s)" gpg "${gpg_args[@]}"
-                if ! gpg "${gpg_args[@]}"; then
+                # gpg asks on the terminal whether to use a key that is not trusted, which a job
+                # cannot: then it runs in the foreground, and a signal waits for it to end
+                start_job /dev/null gpg_never_asks
+                if wait_job; then
+                    start_job "" gpg --batch "${gpg_args[@]}"
+                    wait_job
+                else
+                    gpg "${gpg_args[@]}"
+                fi
+                if [ $? -ne 0 ]; then
                     echo "Error: Failed to encrypt with GPG public key(s)"
                     exit 2
                 fi
@@ -4123,7 +4284,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
                 fi
                 gpg_sym_args+=(--output "$gpg_output" "$original_output")
                 show_command "Encrypting with GPG symmetric (passphrase on stdin)" gpg "${gpg_sym_args[@]}"
-                if ! feed_password | gpg "${gpg_sym_args[@]}"; then
+                start_job "" encrypt_with_password gpg "${gpg_sym_args[@]}"
+                if ! wait_job; then
                     echo "Error: Failed to encrypt with GPG"
                     exit 2
                 fi
@@ -4138,7 +4300,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             fi
             openssl_args=(enc -aes-256-cbc -salt -pbkdf2 -in "$output" -out "${output}.enc" -pass stdin)
             show_command "Encrypting with OpenSSL (password on stdin)" openssl "${openssl_args[@]}"
-            if ! feed_password | openssl "${openssl_args[@]}"; then
+            start_job "" encrypt_with_password openssl "${openssl_args[@]}"
+            if ! wait_job; then
                 echo "Error: Failed to encrypt with OpenSSL"
                 exit 2
             fi
@@ -4154,8 +4317,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
             # 7z asks for the password when it opens the archive (its headers are encrypted), and
             # reads it from stdin
             show_command "Verifying 7z archive (password on stdin)" "${no_terminal[@]}" $seven_zip_env 7z t "$output"
-            wait_untied $seven_zip_env 7z t "$output" < <(feed_password) \
-                || fail_before_publish "Archive verification failed"
+            test_with_password
         else
             verify_with_kind
         fi
