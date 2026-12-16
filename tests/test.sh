@@ -2136,7 +2136,7 @@ case "$tool:\$FAIL:\$*" in
   mv:mv-copies:*/.fancy-tar.*) [ "\$1" != -f ] || shift; exec cp "\$@" ;;
   mv:mv:*/.fancy-tar.*|rm:rm:*/.fancy-tar.*) exit "\${FAIL_STATUS:-1}" ;;
   openssl:mark:enc\ *) for arg; do case "\$arg" in */.fancy-tar.*) rm -f "\${arg%/*}"/.run.* ;; esac; done; exit 1 ;;
-  gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
+  gpg:*encrypt*:*--output*|openssl:*encrypt*:enc\ *|split:*split:*) cat >/dev/null; exit "\${FAIL_STATUS:-1}" ;;
   7z:volume:a\ *)
     # Leave no volume
     $(printf '%q' "$(type -P "$tool")") "\$@" || exit
@@ -2220,6 +2220,16 @@ openssl|rm-all|a.tar.gz|a.tar.gz
 openssl|rm-all encrypt|a.tar.gz|a.tar.gz
 gpg|rm-all encrypt|a.tar.gz.gpg|a.tar.gz.tmp
 EOF
+# ...and leaves alone a file of the caller's named as its own working files are
+mkdir -p "$fs_dir/cwd" "$fs_dir/o2"
+echo keep > "$fs_dir/cwd/.tmp"
+fs=0
+(cd "$fs_dir/cwd" && FAIL="rm-all split" FAIL_STATUS=1 PATH="$fs_dir/bin:$PATH" "$script_path" .tmp --split-size=1M \
+  -o "$fs_dir/o2/a.tar.gz" >/dev/null 2>&1 </dev/null) || fs=$?
+if [ "$fs" -ne 2 ] || [ "$(cat "$fs_dir/cwd/.tmp" 2>/dev/null)" != keep ]; then
+  echo "❌ Failed removal of everything changed a file of the caller's (status $fs)"
+  FAILED=1
+fi
 # The ._NAME that macOS writes beside NAME on some volumes does not stop it, nor a .DS_Store
 for stray in ._a.tar.gz .DS_Store; do
   command -v openssl >/dev/null 2>&1 || continue

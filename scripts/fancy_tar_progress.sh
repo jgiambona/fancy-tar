@@ -3990,7 +3990,7 @@ cleanup_on_exit() {
         fi
     fi
     # (an archive named .gpg is renamed to .tmp to encrypt it, and a signal may come in between)
-    [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
+    [ -z "$to_encrypt" ] || [ -e "$to_encrypt" ] || to_encrypt="${to_encrypt%.gpg}.tmp"
     if [ -n "$stage_mark" ] && [ -e "$stage" ] && [ ! -e "$stage_mark" ] && [ ! -e "$to_encrypt" ]; then
         [ "$keep_stage" = true ] \
             || echo "⚠️  The working directory '$stage' was replaced during the run; it is left as it is."
