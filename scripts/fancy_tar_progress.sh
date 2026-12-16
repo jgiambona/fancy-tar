@@ -528,7 +528,7 @@ zip_is_complete() {
         done
     fi
     expected=$(set -o pipefail; printf '%s\n' "${files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
-    stored=$(zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1)
+    stored=$(set -o pipefail; zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1) || stored=""
     if [ -z "$expected" ] || [ -z "$stored" ]; then
         echo "Error: Could not count the files in the zip archive."
         return 1
@@ -3740,19 +3740,19 @@ verify_with_kind() {
     fi
 }
 
-# Name the files to archive that cannot be found any more, as zip -MM names only the first (7z
-# and tar name each one)
-report_missing_files() {
-    local f max=20 missing=( )
+# Name the files to archive that cannot be found any more, or read, as zip -MM stops at the
+# first (7z and tar name each one)
+report_unusable_files() {
+    local f max=20 unusable=( )
     for f in "${FILTERED_FILES[@]}"; do
-        [ -e "$f" ] || missing+=("$f")
+        [ -r "$f" ] || unusable+=("$f")
     done
-    [ ${#missing[@]} -gt 0 ] || return 0
-    echo "Error: Some files to archive cannot be found (deleted since this run listed them?):"
-    for f in "${missing[@]:0:$max}"; do
+    [ ${#unusable[@]} -gt 0 ] || return 0
+    echo "Error: Some files to archive cannot be found (deleted since this run listed them?) or read:"
+    for f in "${unusable[@]:0:$max}"; do
         printf '   %s\n' "$(paste_quote "$f")"
     done
-    [ ${#missing[@]} -le "$max" ] || echo "   and $((${#missing[@]} - max)) more"
+    [ ${#unusable[@]} -le "$max" ] || echo "   and $((${#unusable[@]} - max)) more"
 }
 
 # Move manifest generation to after archive creation but before encryption
@@ -3993,7 +3993,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     exit 0
 else
     if [ "$zip_tool" = zip ] || [[ -n "$split_size" && "$output" == *.zip ]]; then
-        report_missing_files
+        report_unusable_files
     fi
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."

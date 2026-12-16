@@ -1129,19 +1129,22 @@ fi
 # Files deleted between the listing and zip (#81): the run fails and names each one. zip leaves
 # them out with a warning and exits 0 unless told not to. The shim deletes them, then runs the
 # real zip (without 7z, which would make the password zip). A name with a carriage return goes
-# to zip on its command line, not in the list.
+# to zip on its command line, not in the list. Unreadable files are all named too, where zip
+# stops at the first (not as root, who reads them anyway).
 if command -v zip >/dev/null 2>&1; then
   mkdir -p "$TMP/gone-bin"
   printf '#!/bin/bash\nrm -rf "$GONE_DIR"/gone*\nexec %q "$@"\n' "$(command -v zip)" > "$TMP/gone-bin/zip"
   chmod +x "$TMP/gone-bin/zip"
   for opts in "--zip" "--zip --split-size=64K" "--zip --password=gone-pw"; do
-    for gone in names cr many; do
+    for gone in names cr many locked; do
+      [ "$gone" != locked ] || [ "$(id -u)" -ne 0 ] || continue
       rm -rf "$TMP/gone-in"; mkdir -p "$TMP/gone-in" "$TMP/gone-out"
       echo kept > "$TMP/gone-in/kept.txt"
       case "$gone" in
         names) echo x > "$TMP/gone-in/gone 1.txt"; echo x > "$TMP/gone-in/gone[2].txt" ;;
         cr) echo x > "$TMP/gone-in/gone"$'\r' ;;
         many) for i in $(seq 1 25); do echo x > "$TMP/gone-in/gone$i"; done ;;
+        locked) echo x > "$TMP/gone-in/locked1"; echo x > "$TMP/gone-in/locked2"; chmod 000 "$TMP/gone-in"/locked? ;;
       esac
       case_status=0
       case_out=$(env PATH="$PWD/$TMP/gone-bin:$(path_without 7z)" GONE_DIR="$PWD/$TMP/gone-in" $SCRIPT "$TMP/gone-in" $opts -o "$TMP/gone-out/g.zip" 2>&1 </dev/null) || case_status=$?
@@ -1156,6 +1159,7 @@ if command -v zip >/dev/null 2>&1; then
         names) [[ "$message" == *"gone 1.txt'"* && "$message" == *"gone[2].txt'"* ]] || ok=false ;;
         cr) [[ "$message" == *'gone\r'* ]] || ok=false ;;
         many) [ "$(echo "$message" | grep -c "gone[0-9]")" -eq 20 ] && [[ "$message" == *"and 5 more"* ]] || ok=false ;;
+        locked) [[ "$message" == *"locked1'"* && "$message" == *"locked2'"* ]] || ok=false ;;
       esac
       if [ "$ok" = false ]; then
         echo "❌ Deleted file test failed ($opts, $gone: status $case_status)"
@@ -1178,7 +1182,7 @@ if command -v zip >/dev/null 2>&1; then
     "$(command -v zip)" "$(command -v zip)" > "$TMP/left-bin/zip"
   chmod +x "$TMP/left-bin/zip"
   mkdir -p "$TMP/left-bin-sf"
-  printf '#!/bin/bash\n[ "$1" != -sf ] || exit 1\nexec %q "$@"\n' "$(command -v zip)" > "$TMP/left-bin-sf/zip"
+  printf '#!/bin/bash\n[ "$1" != -sf ] || { %q "$@"; exit 1; }\nexec %q "$@"\n' "$(command -v zip)" "$(command -v zip)" > "$TMP/left-bin-sf/zip"
   chmod +x "$TMP/left-bin-sf/zip"
   echo kept > "$TMP/left-in/kept.txt"
   echo skip > "$TMP/left-in/skip.txt"
@@ -1208,7 +1212,7 @@ if command -v zip >/dev/null 2>&1; then
     # The file is there again when the run looks (the shim only takes it off the list)
     echo x > "$TMP/left-in/gone.txt"
     case_status=0
-    case_out=$(env PATH="$PWD/$TMP/left-bin:$(path_without 7z)" GONE_DIR=/nonexistent $SCRIPT "$TMP/left-in" $opts -o "$TMP/left-out/l.zip" 2>&1 </dev/null) || case_status=$?
+    case_out=$(env PATH="$PWD/$TMP/left-bin:$(path_without 7z)" GONE_DIR="$PWD/$TMP/left-none" $SCRIPT "$TMP/left-in" $opts -o "$TMP/left-out/l.zip" 2>&1 </dev/null) || case_status=$?
     rm -f "$TMP/left-in/gone.txt"
     if [ "$case_status" -ne 2 ] || [ -n "$(ls -A "$TMP/left-out")" ] || [[ "$case_out" != *"zip left 1 of 4 files out"* ]]; then
       echo "❌ File left out by zip but back test failed ($opts: status $case_status)"
@@ -1219,7 +1223,7 @@ if command -v zip >/dev/null 2>&1; then
       rm -rf "$TMP/left-out"; mkdir -p "$TMP/left-out"
       case_status=0
       case_out=$(cd "$TMP/left-in" && env PATH="$left_path" ZIP= ZIPOPT= "$var=-m -x *skip.txt" "$left_script" --files-from ../left.lst $opts -o "../left-out/x.zip" 2>&1 </dev/null) || case_status=$?
-      stored=$(zip -sf "$TMP/left-out/x.zip" 2>/dev/null | sed -n 's/^Total \([0-9]*\) entr.*/\1/p')
+      stored=$(ZIPOPT= ZIP= zip -sf "$TMP/left-out/x.zip" 2>/dev/null | sed -n 's/^Total \([0-9]*\) entr.*/\1/p')
       if [ "$case_status" -ne 0 ] || [ "$stored" != 3 ] || [ ! -e "$TMP/left-in/kept.txt" ] || [[ "$case_out" == *"left"*"out of the archive"* ]]; then
         echo "❌ zip's own default options test failed ($opts, $var: status $case_status, $stored files)"
         echo "$case_out" | tail -8
