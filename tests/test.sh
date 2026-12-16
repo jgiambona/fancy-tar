@@ -3728,6 +3728,78 @@ ODD
   fi
 fi
 rm -rf "$ic"
+
+# Patterns match a name that is not valid in the locale by byte, and ? and [...] a whole character
+# of one that is valid, with --exclude, --include and --files-from (#110). Each file holds a letter
+# of its own, and a run is checked by the letters in its archive. (The names that are not UTF-8
+# are left out where the file system refuses them, as on macOS.)
+bp="$TMP/bp"
+rm -rf "$bp" && mkdir -p "$bp/in"
+bp_e=$(printf '\303\251')          # e with an acute accent
+bp_cut=$(printf '\342\\\201\201')  # four bytes that bash on Linux can take for two characters
+printf p > "$bp/in/p.txt"
+printf e > "$bp/in/caf$bp_e"
+bp_odd=false
+if (: > "$bp/in/y$bp_cut") 2>/dev/null; then
+  bp_odd=true
+  printf y > "$bp/in/y$bp_cut"
+  printf x > "$bp/in/$(printf 'x\177')$bp_cut.log"
+  mkdir -p "$bp/d$bp_cut"
+  printf d > "$bp/d$bp_cut/caf$bp_e"
+fi
+bp_utf8=""
+for bp_locale in C.UTF-8 en_US.UTF-8; do
+  [ "$(LC_ALL=$bp_locale locale charmap 2>/dev/null)" != UTF-8 ] || { bp_utf8=$bp_locale; break; }
+done
+# bp_check <locale> <letters wanted, with y, x and d where those names can be> <arguments...>
+bp_check() {
+  local locale="$1" want="$2" status=0 got
+  shift 2
+  [ "$bp_odd" = true ] || want=$(printf '%s' "$want" | tr -d xyd)
+  rm -f "$bp/o.tar"
+  (cd "$bp" && LC_ALL=$locale "$script_path" "$@" -n -o o.tar </dev/null >/dev/null 2>&1) || status=$?
+  got=$(tar -xOf "$bp/o.tar" 2>/dev/null | fold -w 1 | LC_ALL=C sort | tr -d '\n' || true)
+  if [ "$status" -ne 0 ] || [ "$got" != "$want" ]; then
+    printf '❌ Pattern by byte or character test failed (%s, %q: status %s, archived "%s", not "%s")\n' \
+      "$locale" "$*" "$status" "$got" "$want"
+    FAILED=1
+  fi
+}
+for bp_locale in C $bp_utf8; do
+  # ? and [...] on an accent: one character in UTF-8, two bytes in C
+  if [ "$bp_locale" = C ]; then bp_one=epxy bp_two=pxy; else bp_one=pxy bp_two=epxy; fi
+  bp_check $bp_locale $bp_one in "--exclude=caf?"
+  bp_check $bp_locale $bp_one in "--exclude=caf[${bp_e}z]"
+  bp_check $bp_locale $bp_two in "--exclude=caf??"
+  bp_check $bp_locale pxy in "--exclude=caf$bp_e"
+  if [ "$bp_locale" = C ]; then bp_one=p; else bp_one=ep; fi
+  bp_check $bp_locale $bp_one in "--include=caf?" "--include=p*"
+  printf '%s\n' 'in/caf?' in/p.txt > "$bp/list"
+  bp_check $bp_locale $bp_one --files-from list
+  [ "$bp_odd" = true ] || continue
+  bp_x=$(printf 'x\177\342*')
+  bp_check $bp_locale epy in "--exclude=$bp_x"
+  bp_check $bp_locale x in "--include=$bp_x"
+  bp_check $bp_locale epx in '--exclude=y????'
+  bp_check $bp_locale epxy in '--exclude=y??'
+  bp_check $bp_locale y in '--include=y????'
+  bp_check $bp_locale epx in "--exclude=$(printf 'y[\342]*')"
+  bp_check $bp_locale px in '--exclude=caf*' '--exclude=y????'
+  printf '%s\n' 'in/y????' > "$bp/list"
+  bp_check $bp_locale y --files-from list
+  # A path that is matched by byte and by character is archived once
+  printf '%s\n' 'in/*' "d*/caf$bp_e" > "$bp/list"
+  bp_check $bp_locale depxy --files-from list
+done
+# The name of a file is valid or not whatever its directory is
+if [ "$bp_odd" = true ] && [ -n "$bp_utf8" ]; then
+  bp_check $bp_utf8 d "d$bp_cut" "--include=caf?"
+  printf '%s\n' 'd*/caf?' > "$bp/list"
+  bp_check $bp_utf8 d --files-from list
+fi
+[ -n "$bp_utf8" ] || echo "ℹ️  Skipped the UTF-8 part of the pattern test (no UTF-8 locale)"
+[ "$bp_odd" = true ] || echo "ℹ️  Skipped the names that are not UTF-8 in the pattern test (this file system refuses them)"
+rm -rf "$bp"
 fi
 
 if section many-files; then
