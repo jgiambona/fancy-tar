@@ -2341,14 +2341,11 @@ filter_files() {
         (
             LC_ALL=C
             current_dir=${current_dir%$'\n'x}
-            # Resolve the directory, to walk it
-            if command -v realpath >/dev/null 2>&1; then
-                resolved_source=$(realpath "$source" && echo x)
-            else
-                # Fallback: resolve it as realpath would, physically (the prefix it is made
-                # relative to is pwd -P)
-                resolved_source=$(CDPATH='' cd -- "$source" && pwd -P && echo x)
-            fi
+            # Resolve the directory, to walk it: without realpath, or when that fails,
+            # with cd and pwd -P. Physically, as realpath does: the prefix is physical too, and cd
+            # without -P takes link/.. for the directory the link is in (#109).
+            resolved_source=$(realpath "$source" 2>/dev/null && echo x) \
+                || resolved_source=$({ CDPATH='' cd -P -- "$source" && pwd -P && echo x; } 2>/dev/null)
             resolved_source=${resolved_source%$'\n'x}
             
             if [ -d "$resolved_source" ]; then
@@ -2390,8 +2387,9 @@ filter_files() {
                 [ "${listing_status[1]}" -eq 0 ] || exit "${listing_status[1]}"
                 [ "${listing_status[0]}" -eq 0 ] || exit 4
             else
-                # It could not be resolved: tar gets it whole
-                printf '%s\n' "$source"
+                # Not the directory's own name instead: it would go into the archive whole,
+                # without --exclude, or empty in a zip when it cannot be opened (#111)
+                exit 5
             fi
         ) >&8 8>&-
         case $? in
@@ -2400,6 +2398,10 @@ filter_files() {
             4)
                 # find has named what it could not read: its files would be missing unseen (#96)
                 printf "Error: The directory '%s' could not be listed completely.\n" "$source" >&2
+                return 1
+                ;;
+            5)
+                printf "Error: The full path of the directory '%s' could not be found. It may be too long, or you may not have permission to open the directory.\n" "$source" >&2
                 return 1
                 ;;
             *) list_failed || return 1 ;;
