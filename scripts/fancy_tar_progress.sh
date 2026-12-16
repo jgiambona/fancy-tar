@@ -968,6 +968,7 @@ write_manifest() {
     # for a zip member whose name could not be read exactly. The listings are kept in
     # memory, not written out.
     local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_note=( )
+    local unzip_del=$'\177'
     local gnu_tar=false bsd_tar=false
     tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true
     tar --version 2>/dev/null | grep -q bsdtar && bsd_tar=true
@@ -1076,13 +1077,19 @@ write_manifest() {
             done < <(printf '%s\n' "$long" | tail -n $((n + 1)) | head -n "$n")
             [ "$i" -eq "$n" ] || listed=false
             # unzip shows a control character in a name as ^ and a letter (a tab as ^I, as it
-            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. 7z lists
-            # such a name as stored, but breaks the line at a newline in it: a name 7z gives
-            # is taken where unzip shows it the same way, in the same place. Where it does
-            # not, or without 7z, the name keeps the form unzip shows. It gets no hash if it
-            # may hold a control character (^ and a letter), or if unzip shows another member
-            # the same way, as a lookup by that form could read the other member.
-            if [ "$listed" = true ] && [[ "$listing" == *'^'* || "$listing" == *'?'* ]]; then
+            # shows a name holding "^I"), and DEL, or a byte it cannot print, as ?. (Debian's
+            # and Ubuntu's unzip shows DEL as it is, or in a UTF-8 locale as the bytes C1 BF,
+            # and finds it only by those: unzip_del.) 7z lists such a name as stored, but
+            # breaks the line at a newline in it: a name 7z gives is taken where unzip shows
+            # it the same way, in the same place. Where it does not, or without 7z, the name
+            # keeps the form unzip shows. It gets no hash if it may hold a control character
+            # (^ and a letter, or C1 BF), or if unzip shows another member the same way, as a
+            # lookup by that form could read the other member.
+            case "$listing" in
+                *$'\xc1\xbf'*) unzip_del=$'\xc1\xbf' ;;
+            esac
+            if [ "$listed" = true ] \
+                && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$unzip_del" != $'\177' ]]; then
                 local named="" line_note="name not exactly readable without 7z"
                 if command -v 7z >/dev/null 2>&1; then
                     line_note="name not exactly readable"
@@ -1097,8 +1104,9 @@ write_manifest() {
                         m_note+=("")
                     fi
                 done < <(LC_ALL=C awk '
-                    BEGIN { for (k = 1; k < 32; k++) ctl[sprintf("%c", k)] = "^" sprintf("%c", k + 64); ctl["\177"] = "?" }
-                    function shown(s,   out, k, c) {
+                    BEGIN { for (k = 1; k < 32; k++) ctl[sprintf("%c", k)] = "^" sprintf("%c", k + 64) }
+                    function shown(s, del,   out, k, c) {
+                        ctl["\177"] = del
                         out = ""
                         for (k = 1; k <= length(s); k++) {
                             c = substr(s, k, 1)
@@ -1117,9 +1125,13 @@ write_manifest() {
                         for (k = 1; k <= n; k++) {
                             if (n7 == n) {
                                 name = path[k] ((folder[k] && unz[k] ~ /\/$/) ? "/" : "")
-                                if (shown(name) == unz[k]) { print "=" name; continue }
+                                if (shown(name, "?") == unz[k] || shown(name, "\177") == unz[k] \
+                                    || (shown(name, "\301\277") == unz[k] && seen[unz[k]] == 1)) {
+                                    print "=" name
+                                    continue
+                                }
                             }
-                            print ((unz[k] ~ /\^[@-_]/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
+                            print ((unz[k] ~ /\^[@-_]|\301\277/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
                         }
                     }' <(printf '%s\n' "$named") <(printf '%s\n' "$listing"))
                 [ "${#m_path[@]}" -eq "$n" ] || listed=false
@@ -1236,6 +1248,7 @@ write_manifest() {
                     '*'|'?'|'[') quoted+="[$c]" ;;
                     # unzip has no --: a name starting with - (-x, -d) would be its option
                     -) [ "$k" -eq 0 ] && quoted+="[-]" || quoted+="-" ;;
+                    $'\177') quoted+="$unzip_del" ;;
                     *) quoted+="$c" ;;
                 esac
             done
@@ -3513,6 +3526,12 @@ if [ -n "$split_size" ]; then
             exit 2
         fi
     fi
+    # p7zip holds every part open while it writes or reads a set, so the soft limit on open
+    # files (256 in a macOS terminal, 1024 on most Linux) would cap the number of parts:
+    # raise it to the hard limit. Where that fails, or is too low, 7z stops with its error.
+    case "$output" in
+        *.7z|*.zip) ulimit -Sn "$(ulimit -Hn)" 2>/dev/null ;;
+    esac
     split_output_file="$run_dir/split.out"
     split_untied_file="$run_dir/pid"
     { create_split_archive "$output" "$split_size" "${FILTERED_FILES[@]}" >&8 8>&- & archive_pid=$!; } \

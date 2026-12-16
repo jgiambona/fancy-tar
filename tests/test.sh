@@ -859,7 +859,8 @@ EOF
 
 # 11c3. Test zip parts past .z99 and 7z parts past .999 are listed in order, hashed and
 #       counted, that --force with a one-part set replaces them all, and that a file such as
-#       name.20241210 beside them is not taken for a part
+#       name.20241210 beside them is not taken for a part. The soft limit on open files is
+#       macOS's default, 256, as p7zip holds every part open (#88).
 for opts in --zip --7z; do
   if ! command -v "${opts#--}" >/dev/null 2>&1; then
     echo "ℹ️  Skipped wide split $opts test (${opts#--} not installed)"
@@ -878,7 +879,7 @@ for opts in --zip --7z; do
   echo keep > "$TMP/wide/$dated"
   echo keep > "$TMP/wide/w.${opts#--}.20241210"
   wide_status=0
-  wide_out=$(cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=$split --hash -o "w.${opts#--}" 2>&1 </dev/null) || wide_status=$?
+  wide_out=$(ulimit -Sn 256; cd "$TMP/wide" && "$OLDPWD/$SCRIPT" in.bin $opts --split-size=$split --hash -o "w.${opts#--}" 2>&1 </dev/null) || wide_status=$?
   if [ "$opts" = --zip ]; then
     count=$(cd "$TMP/wide" && ls | grep -v 20241210 | grep -c '^w\.z[0-9][0-9][0-9]*$') || true
     expected=$( { echo w.zip; for ((i = 1; i <= count; i++)); do printf 'w.z%02d\n' "$i"; done; } )
@@ -3062,7 +3063,8 @@ if section many-files; then
 # the names in a list file, not as arguments, split or not, with --exclude applied. The
 # paths are long (three 200-character directories, well within macOS's 1024-byte PATH_MAX),
 # so a few thousand empty files are enough. "trail " goes to 7z as an argument (7z would trim
-# it in a list) and to zip in the list.
+# it in a list) and to zip in the list. p7zip 16.02 cannot read a split zip whose list of
+# files starts before its last part, as this one's does, so there zip joins it first.
 many="$TMP/many"
 rm -rf "$many" && mkdir -p "$many"
 many_dir=in
@@ -3093,7 +3095,14 @@ while IFS='|' read -r many_tool many_opts many_out; do
   (set -f; cd "$many" && "$script_path" in $many_opts -o "$many_out" </dev/null >run.log 2>&1) || many_status=$?
   # (|| true: under set -e a failed listing would end the suite rather than be reported below)
   case "$many_opts" in
-    *--zip*--split*) 7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
+    *--zip*--split*)
+      if 7z </dev/null 2>/dev/null | grep 'p7zip Version 16\.02' >/dev/null; then
+        zip -q -s 0 "$many/$many_out" --out "$many/joined.zip" </dev/null >/dev/null 2>&1 || true
+        unzip -Z1 "$many/joined.zip" 2>/dev/null
+      else
+        7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p'
+      fi
+      ;;
     *--zip*) unzip -Z1 "$many/$many_out" 2>/dev/null ;;
     *--7z*--split*) 7z l -slt "$many/$many_out.001" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
     *--7z*) 7z l -slt "$many/$many_out" </dev/null 2>/dev/null | sed -n '/^----------/,$ s/^Path = //p' ;;
@@ -3166,6 +3175,8 @@ if section names; then
 # locale is UTF-8 or named C or POSIX and 7z does not say Utf16=off. 7z runs in a UTF-8
 # locale when there is one, in C, and in Latin-1, where 7z would encode a UTF-8 café from a
 # list as caf\xe9, the other file (which macOS cannot make, so that check bites on Linux).
+# p7zip 16.02 in a UTF-8 locale cannot take a name that is not UTF-8, in a list or as an
+# argument: there the run must fail and write nothing, and then goes without that name (#88).
 # --include keeps the .txt files only. The run archives . from inside the directory, so
 # that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
@@ -3195,6 +3206,17 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
     { printf "%s-$le_i" "$le_name" > "$le/in/$le_name"; } 2>/dev/null || true
     le_i=$((le_i + 1))
   done
+  le_bad=""
+  if [ "$le_fmt" = 7z ] && [ -e "$le/in/"$'caf\xe9.txt' ] \
+    && ! (mkdir "$le/probe" && cd "$le/probe" && : > $'caf\xe9.txt' \
+      && LC_ALL=$le_locale 7z a -spf2 ../probe.7z $'caf\xe9.txt') </dev/null >/dev/null 2>&1; then
+    echo "ℹ️  List edge name test leaves out caf\\xe9.txt ($le_opts in $le_locale: this 7z refuses a name that is not UTF-8)"
+    if (cd "$le/in" && LC_ALL=$le_locale "$script_path" . $le_opts --include='*.txt' -o ../refused.7z \
+      </dev/null >/dev/null 2>&1) || ls "$le"/refused.7z* >/dev/null 2>&1; then
+      le_bad+=" (not refused: caf\\xe9.txt)"
+    fi
+    rm -f "$le/in/"$'caf\xe9.txt'
+  fi
   le_status=0
   (cd "$le/in" && LC_ALL=$le_locale "$script_path" . $le_opts --include='*.txt' --include=- --include=-C \
     -o "../o.$le_fmt" </dev/null >../run.log 2>&1) || le_status=$?
@@ -3205,7 +3227,6 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
     *--split*) (cd "$le/out" && LC_ALL=$le_locale 7z x -y ../o.$le_fmt.001) </dev/null >/dev/null 2>&1 || true ;;
     *) (cd "$le/out" && LC_ALL=$le_locale 7z x -y ../o.$le_fmt) </dev/null >/dev/null 2>&1 || true ;;
   esac
-  le_bad=""
   le_i=0
   for le_name in "${le_names[@]}" $'caf\xe9.txt' skip.log; do
     if [ -e "$le/in/$le_name" ] && [ "$le_name" != skip.log ]; then
@@ -3279,10 +3300,12 @@ rm -rf "$fx"
 # A name holding a tab, a carriage return or DEL, or a \, ^ or $, gets its row under the
 # name as stored, with its own hash (#67), and so does a hard link to one. bsdtar lists such
 # a name escaped (a tab as \t), and unzip shows a tab as ^I, as it shows a name holding "^I",
-# and DEL as ?, as it shows del?; libarchive reads a pattern's first ^ and last $ as
-# anchors. A zip's exact names come from 7z. Without them (no 7z, or a 7z that fails), a
-# name unzip shows with ^ and a letter, or shows as it shows another member, keeps that form
-# and gets no hash, never another member's. Each row is "Path|SHA256".
+# and DEL as ?, as it shows del? (Debian's and Ubuntu's unzip shows DEL as it is in an ASCII
+# locale, and as the bytes C1 BF in a UTF-8 one, #88: the -utf8 cases); libarchive reads a
+# pattern's first ^ and last $ as anchors. A zip's exact names come from 7z. Without them (no
+# 7z, or a 7z that fails), a name unzip shows with ^ and a letter, or shows as it shows
+# another member, keeps that form and gets no hash, never another member's. Each row is
+# "Path|SHA256".
 cn="$TMP/ctl-names"
 rm -rf "$cn" && mkdir -p "$cn/in" "$cn/fail-7z"
 printf '#!/bin/sh\nexit 1\n' > "$cn/fail-7z/7z"
@@ -3313,6 +3336,7 @@ del$cn_del|75e3090289e2955dfaecfe21eabbe80b7146ab62339454a3dcd1a0ca53111381
 del?|1dc1a057de09d1ce65500de53bc00ce231d9656c934cf73844f62646957152df
 x${cn_soh}5|65e10716f363b5a652c29abf06e4ec50b64951850bf239ce56e5ae4b278b2fbf
 $cn_end"
+cn_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)
 while IFS='|' read -r cn_case cn_opts cn_need; do
   cn_missing=""
   for cn_tool in $cn_need; do
@@ -3322,23 +3346,38 @@ while IFS='|' read -r cn_case cn_opts cn_need; do
     echo "ℹ️  Skipped control character name test ($cn_case:${cn_missing:- a name cannot be made here})"
     continue
   fi
+  cn_locale=${LC_ALL:-}
+  if [[ "$cn_case" == *-utf8 ]]; then
+    if [ -z "$cn_utf8" ]; then
+      echo "ℹ️  Skipped control character name test ($cn_case: no UTF-8 locale)"
+      continue
+    fi
+    cn_locale=$cn_utf8
+  fi
   cn_path=$PATH
-  [ "$cn_case" = zip-no-7z ] && cn_path=$(path_without 7z)
+  [[ "$cn_case" == zip-no-7z* ]] && cn_path=$(path_without 7z)
   [ "$cn_case" = zip-7z-fails ] && cn_path="$PWD/$cn/fail-7z:$PATH"
   cn_file="$PWD/$cn/$cn_case.tar"
   [ -n "$cn_opts" ] && cn_file="$PWD/$cn/$cn_case.zip"
   cn_status=0
-  cn_out=$(cd "$cn/in" && PATH="$cn_path" "$script_path" "${cn_names[@]}" $cn_opts --manifest csvhash -o "$cn_file" </dev/null 2>&1) \
+  cn_out=$(cd "$cn/in" && LC_ALL="$cn_locale" PATH="$cn_path" "$script_path" "${cn_names[@]}" $cn_opts --manifest csvhash -o "$cn_file" </dev/null 2>&1) \
     || cn_status=$?
-  cn_rows=$(awk -F, 'NR > 1 { print $1 "|" $NF }' "$cn_file.csv" 2>/dev/null | LC_ALL=C sort || true)
+  cn_rows=$(LC_ALL=C awk -F, 'NR > 1 { print $1 "|" $NF }' "$cn_file.csv" 2>/dev/null | LC_ALL=C sort || true)
   cn_want=$cn_exact
-  if [ "$cn_case" != tar ] && [ "$cn_case" != zip ]; then
+  if [[ "$cn_case" == zip-no-7z* ]] || [ "$cn_case" = zip-7z-fails ]; then
     cn_note="N/A (name not exactly readable)"
-    [ "$cn_case" = zip-no-7z ] && cn_note="N/A (name not exactly readable without 7z)"
+    [[ "$cn_case" == zip-no-7z* ]] && cn_note="N/A (name not exactly readable without 7z)"
     cn_want=$cn_end
-    for cn_shown in '^It' '^It' 'in^Iner' 'hl^Ik' 'cr^M' 'del?' 'del?' 'x^A5'; do
+    for cn_shown in '^It' '^It' 'in^Iner' 'hl^Ik' 'cr^M' 'x^A5'; do
       cn_want+=$'\n'"$cn_shown|$cn_note"
     done
+    # (the two del names have hashes where unzip shows them apart and DEL as it is)
+    cn_del_shown=$(LC_ALL="$cn_locale" unzip -Z1 "$cn_file" 2>/dev/null | LC_ALL=C grep '^del[^?]' || true)
+    case "$cn_del_shown" in
+      "") cn_want+=$'\n'"del?|$cn_note"$'\n'"del?|$cn_note" ;;
+      "del$cn_del") cn_want+=$'\n'"$(printf '%s\n' "$cn_exact" | LC_ALL=C grep '^del')" ;;
+      *) cn_want+=$'\n'"$cn_del_shown|$cn_note"$'\n'"$(printf '%s\n' "$cn_exact" | LC_ALL=C grep '^del?')" ;;
+    esac
     # (b\sl is read by 7z alone)
     cn_rows=$(printf '%s\n' "$cn_rows" | LC_ALL=C grep -v '^b\\sl|' || true)
     echo "$cn_out" | grep -q "may show their names changed" || cn_status="$cn_status, no warning"
@@ -3352,7 +3391,9 @@ while IFS='|' read -r cn_case cn_opts cn_need; do
 done <<'EOF'
 tar||
 zip|--zip|zip 7z
+zip-utf8|--zip|zip 7z
 zip-no-7z|--zip|zip
+zip-no-7z-utf8|--zip|zip
 zip-7z-fails|--zip|zip
 EOF
 rm -rf "$cn"
