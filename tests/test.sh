@@ -1276,7 +1276,7 @@ fi
 ul="$PWD/$TMP/unlisted"
 mkdir -p "$ul/in/locked" "$ul/in/more" "$ul/top" "$ul/bare/empty" "$ul/lines" "$ul/out" "$ul/bin"
 echo a > "$ul/in/a.txt"
-echo b > "$ul/in/locked/b.txt"
+echo b > "$ul/in/locked/.b.txt"
 echo c > "$ul/in/more/c.txt"
 echo t > "$ul/top/t.txt"
 echo e > "$ul/bare/e.txt"
@@ -1335,6 +1335,8 @@ for ul_ext in tar.gz zip 7z; do
   for ul_mode in 000 444; do
     chmod "$ul_mode" "$ul/in/locked"
     ul_check "subdirectory, $ul_mode" 2 "Error: The directory 'in' could not be listed completely." in
+    TERM=xterm-256color CLICOLOR=1 CLICOLOR_FORCE=1 \
+      ul_check "subdirectory, $ul_mode, color forced" 2 "Error: The directory 'in' could not be listed completely." in
     ul_check "subdirectory, $ul_mode, named" 2 "/in/locked" in
     ul_check "subdirectory, $ul_mode, --exclude" 2 "Error: The directory 'in' could not be listed completely." in --exclude locked
     # It is not listed with --no-recurse, so it does not matter there

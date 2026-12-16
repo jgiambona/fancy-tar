@@ -2337,8 +2337,10 @@ filter_files() {
                     # macOS's find says nothing, and exits 0, when it can read a subdirectory
                     # but not search it (mode 444), and passes over what is in it. This makes
                     # it fail when there is anything. (One that cannot be read shows nothing
-                    # here: find reports it itself.)
+                    # here: find reports it itself. With color forced on, macOS's ls prints
+                    # no names in one that cannot be searched.)
                     find_args+=(-type f -print0 -o -type d -exec sh -c '
+                        unset CLICOLOR CLICOLOR_FORCE
                         status=0
                         for dir; do
                             [ -x "$dir" ] || [ -z "$(ls -Aq "$dir" 2>/dev/null)" ] && continue
