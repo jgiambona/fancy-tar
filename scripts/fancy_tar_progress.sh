@@ -994,8 +994,9 @@ write_manifest() {
                 # Opening one end of a FIFO waits for the other, and bash 3.2 does not retry an
                 # open that a child's exit (SIGCHLD) interrupts: the other end then waits for
                 # good. Opened read-write first (7), neither end (6 to read, 8 to write) has to
-                # wait. 7z gets the write end alone, and this shell closes its own, so that read
-                # sees the end of the listing.
+                # wait. 7z gets the write end alone (with a read end too, it would not stop if
+                # this shell were killed), and this shell closes its own, so that read sees the
+                # end of the listing.
                 {
                     { "${no_terminal[@]}" $seven_zip_env 7z l -slt -spd "$read" < <(feed_password) >&8 2>/dev/null 6<&- 7>&- 8>&- & detached_pid=$!; } 8> "$fifo" \
                         || listed=false
