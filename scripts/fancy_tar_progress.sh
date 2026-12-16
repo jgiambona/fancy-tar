@@ -1,6 +1,10 @@
 #!/bin/bash
 VERSION="1.9.0"
 
+# zip takes default options from these. Some would change what goes into the archive (-x) or
+# delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
+unset ZIPOPT ZIP
+
 # Pre-scan for --debug flag to enable debug output as early as possible
 for arg in "$@"; do
     if [[ "$arg" == "--debug" ]]; then
@@ -503,6 +507,37 @@ decrypt_command() {
     esac
 }
 
+# Check that zip archive $1, as zip made it, has an entry for every file to archive. zip looks
+# at a file again after -MM has matched it, and leaves one that went away in between out
+# without a word. It also leaves out a FIFO or a device, which is a warning. A file given
+# twice is stored once, also when given as - and ./- (other names given with and without ./
+# zip refuses).
+zip_is_complete() {
+    local f expected stored files=( ) skipped=( )
+    for f in "${FILTERED_FILES[@]}"; do
+        if [ -e "$f" ] && [ ! -f "$f" ] && [ ! -d "$f" ]; then
+            skipped+=("$f")
+        else
+            files+=("$f")
+        fi
+    done
+    if [ ${#skipped[@]} -gt 0 ]; then
+        echo "⚠️  zip cannot store a FIFO or a device. Left out of the archive:"
+        for f in "${skipped[@]}"; do
+            printf '   %s\n' "$(paste_quote "$f")"
+        done
+    fi
+    expected=$(set -o pipefail; printf '%s\n' "${files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
+    stored=$(zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1)
+    if [ -z "$expected" ] || [ -z "$stored" ]; then
+        echo "Error: Could not count the files in the zip archive."
+        return 1
+    elif [ "$stored" -lt "$expected" ]; then
+        echo "Error: zip left $((expected - stored)) of $((expected)) files out of the archive."
+        return 1
+    fi
+}
+
 # Function to create split archive
 create_split_archive() {
     local output="$1"
@@ -554,14 +589,16 @@ create_split_archive() {
 
     local split_success=false pipe_status=0
     # The names go to zip, 7z and tar in a list file (see seven_zip_names and tar_names). A
-    # split zip is always made by zip -s, and a split 7z by 7z.
+    # split zip is always made by zip -s, and a split 7z by 7z. With -MM, zip fails when a
+    # file it is given is gone; without it, it leaves the file out and exits 0.
     local names_list="$run_dir/names.lst" tar_list="$run_dir/tar.lst"
     if [[ "$output" == *.zip || "$output" == *.7z ]] \
         && ! seven_zip_names "${output##*.}" "$names_list" "${input_files[@]}"; then
         echo "Error: Could not write the list of files to archive."
     elif [[ "$output" == *.zip ]]; then
-        show_command "Creating split ZIP archive" zip -s "$split_size" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
-        if zip -s "$split_size" -@ "$output" "${seven_zip_files[@]}" < "$names_list"; then
+        show_command "Creating split ZIP archive" zip -MM -s "$split_size" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
+        if zip -MM -s "$split_size" -@ "$output" "${seven_zip_files[@]}" < "$names_list" \
+            && zip_is_complete "$output"; then
             split_success=true
         fi
     elif [[ "$output" == *.7z ]] && have_password; then
@@ -2823,6 +2860,7 @@ if [ ${#no_terminal[@]} -eq 0 ] && { have_password || [ "$encrypt_method" = "7z"
 fi
 detached_pid=""
 password_via_7z=false
+zip_tool=""
 
 # Run a command that has no controlling terminal (see no_terminal) and wait for it, so that
 # Ctrl-C still stops the run: the shell exits on SIGINT during wait, and cleanup_progress
@@ -3587,7 +3625,8 @@ elif [ "$use_7z" = true ]; then
 elif [ "$use_zip" = true ]; then
     start_time=$(date +%s.%N)
     debug_log "Launching zip with parent PID: $$"
-    # A password zip is made by 7z when it is installed (see below)
+    # A password zip is made by 7z when it is installed (see below). zip gets -MM, as for a
+    # split zip (see create_split_archive).
     zip_tool=zip
     have_password && command -v 7z >/dev/null 2>&1 && zip_tool=7z
     names_list="$run_dir/names.lst"
@@ -3609,12 +3648,12 @@ elif [ "$use_zip" = true ]; then
     elif have_password; then
         echo "⚠️  7z is not installed, so zip gets the password on its command line, where other"
         echo "   local users can see it while zip runs. Install 7z, or use --7z or --encrypt, to avoid this."
-        show_command "Creating ZIP archive" zip -e -P "********" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
+        show_command "Creating ZIP archive" zip -MM -e -P "********" -@ "$output" "${seven_zip_files[@]}" "<" "$names_list"
         # Untraced, so --debug does not print the password
-        { ( { set +x; } 2>/dev/null; exec zip -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" >&8 2>&1 8>&- & archive_pid=$!; } \
+        { ( { set +x; } 2>/dev/null; exec zip -MM -e -P "$password" -@ "$output" "${seven_zip_files[@]}" ) < "$names_list" >&8 2>&1 8>&- & archive_pid=$!; } \
             8> "$zip_log" || log_failed "$zip_log"
     else
-        cmd_zip=(zip -@ "$output" "${seven_zip_files[@]}")
+        cmd_zip=(zip -MM -@ "$output" "${seven_zip_files[@]}")
         show_command "Creating ZIP archive" "${cmd_zip[@]}" "<" "$names_list"
         debug_log "zip command: ${cmd_zip[*]} < $names_list > $zip_log 2>&1 &"
         { "${cmd_zip[@]}" < "$names_list" >&8 2>&1 8>&- & archive_pid=$!; } \
@@ -3643,6 +3682,10 @@ if [ -n "$archive_pid" ]; then
     fi
 fi
 detached_pid=""
+# (zip_tool is empty for a split zip, which create_split_archive has checked)
+if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ] && ! zip_is_complete "$output"; then
+    archive_status=1
+fi
 # A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.
 # zip and 7z have their own exit codes, so this is for archives tar built: a split archive
 # is built by tar unless its name ends in .zip or .7z.
@@ -3695,6 +3738,21 @@ verify_with_kind() {
         show_command "Verifying archive" verify_archive "$output" "$kind"
         verify_archive "$output" "$kind" || fail_before_publish "Archive verification failed"
     fi
+}
+
+# Name the files to archive that cannot be found any more, as zip -MM names only the first (7z
+# and tar name each one)
+report_missing_files() {
+    local f max=20 missing=( )
+    for f in "${FILTERED_FILES[@]}"; do
+        [ -e "$f" ] || missing+=("$f")
+    done
+    [ ${#missing[@]} -gt 0 ] || return 0
+    echo "Error: Some files to archive cannot be found (deleted since this run listed them?):"
+    for f in "${missing[@]:0:$max}"; do
+        printf '   %s\n' "$(paste_quote "$f")"
+    done
+    [ ${#missing[@]} -le "$max" ] || echo "   and $((${#missing[@]} - max)) more"
 }
 
 # Move manifest generation to after archive creation but before encryption
@@ -3934,6 +3992,9 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     [ "$tar_warned" = true ] && exit 1
     exit 0
 else
+    if [ "$zip_tool" = zip ] || [[ -n "$split_size" && "$output" == *.zip ]]; then
+        report_missing_files
+    fi
     if [ "$output_is_stream" = true ]; then
         echo "❌ Archive creation failed."
     elif [ -n "$split_size" ] && [ "$archive_status" -eq 4 ]; then
