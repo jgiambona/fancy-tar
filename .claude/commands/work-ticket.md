@@ -163,7 +163,7 @@ These standards hold whoever makes the edits; when delegated, they go in the bri
   ```bash
   docker run --rm -v "$PWD":/src:ro fedora:latest bash -c '
     dnf -y -q install bash pv tar gzip bc gawk findutils coreutils gnupg2 openssl zip 7zip \
-      perl util-linux-script glibc-langpack-de >/dev/null &&
+      perl procps-ng util-linux-script glibc-langpack-de >/dev/null &&
     cp -r /src /w && cd /w && bash tests/test.sh </dev/null &&
     useradd -m t && chown -R t /w && su t -c "cd /w && bash tests/test.sh </dev/null"'
   ```
