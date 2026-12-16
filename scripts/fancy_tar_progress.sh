@@ -2330,9 +2330,26 @@ filter_files() {
             
             if [ -d "$resolved_source" ]; then
                 find_args=("$resolved_source")
-                # Only files in current directory
-                [ "$no_recurse" = true ] && find_args+=(-maxdepth 1)
-                find "${find_args[@]}" -type f -print0 | while IFS= read -r -d '' file; do
+                if [ "$no_recurse" = true ]; then
+                    # Only files in current directory
+                    find_args+=(-maxdepth 1 -type f -print0)
+                else
+                    # macOS's find says nothing, and exits 0, when it can read a subdirectory
+                    # but not search it (mode 444), and passes over what is in it. This makes
+                    # it fail when there is anything. (One that cannot be read shows nothing
+                    # here: find reports it itself. With color forced on, macOS's ls prints
+                    # no names in one that cannot be searched.)
+                    find_args+=(-type f -print0 -o -type d -exec sh -c '
+                        unset CLICOLOR CLICOLOR_FORCE
+                        status=0
+                        for dir; do
+                            [ -x "$dir" ] || [ -z "$(ls -Aq "$dir" 2>/dev/null)" ] && continue
+                            printf "%s: Permission denied\n" "$dir" >&2
+                            status=1
+                        done
+                        exit $status' sh {} +)
+                fi
+                find "${find_args[@]}" | while IFS= read -r -d '' file; do
                     # Not this list itself, when the temporary directory is in the source
                     [ "$file" -ef "$all_files_list" ] && continue
                     # (the whole path, so also the working directory's own name)
@@ -2343,6 +2360,10 @@ filter_files() {
                     # Convert absolute path to relative path
                     printf '%s\n' "${file#"$current_dir"/}" || exit 1
                 done
+                # The loop's status first: find also fails when the loop ends before it does
+                listing_status=("${PIPESTATUS[@]}")
+                [ "${listing_status[1]}" -eq 0 ] || exit "${listing_status[1]}"
+                [ "${listing_status[0]}" -eq 0 ] || exit 4
             else
                 # It could not be resolved: tar gets it whole
                 printf '%s\n' "$source"
@@ -2351,6 +2372,11 @@ filter_files() {
         case $? in
             0) ;;
             3) return 1 ;; # a name was refused, and the message says so
+            4)
+                # find has named what it could not read: its files would be missing unseen (#96)
+                printf "Error: The directory '%s' could not be listed completely.\n" "$source" >&2
+                return 1
+                ;;
             *) list_failed || return 1 ;;
         esac
     done 8>> "$all_files_list" || list_failed || return 1

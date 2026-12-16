@@ -1271,6 +1271,90 @@ else
   echo "ℹ️  Skipped unreadable input test (root reads every file)"
 fi
 
+# A directory that cannot be listed completely stops the run with exit 2 and nothing written
+# (#96): its files were left out, with exit 0. The old archive stays, with --force too.
+ul="$PWD/$TMP/unlisted"
+mkdir -p "$ul/in/locked" "$ul/in/more" "$ul/top" "$ul/bare/empty" "$ul/lines" "$ul/out" "$ul/bin"
+echo a > "$ul/in/a.txt"
+echo b > "$ul/in/locked/.b.txt"
+echo c > "$ul/in/more/c.txt"
+echo t > "$ul/top/t.txt"
+echo e > "$ul/bare/e.txt"
+echo n > "$ul/lines/$(printf 'two\nlines')"
+# A find that fails after listing everything, which root gets too
+printf '#!/bin/sh\n%q "$@"\necho "find: gone: No such file or directory" >&2\nexit 1\n' \
+  "$(type -P find)" > "$ul/bin/find"
+chmod +x "$ul/bin/find"
+# Run the script on the arguments after $1 (the name of the case), $2 (the status wanted) and
+# $3 (text wanted in the output, if any), and check what is left at the output name
+ul_check() {
+  local name="$1" want="$2" text="$3" status=0 out bad=""
+  shift 3
+  rm -rf "$ul/out"
+  mkdir "$ul/out"
+  echo old > "$ul/out/a.$ul_ext"
+  out=$(cd "$ul" && PATH="$ul_path" "$script_path" "$@" $ul_opts --force -o "out/a.$ul_ext" 2>&1 </dev/null) || status=$?
+  [ "$status" -eq "$want" ] || bad+=" status $status;"
+  [[ "$out" == *"$text"* ]] || bad+=" no \"$text\";"
+  [ "$(ls -A "$ul/out")" = "a.$ul_ext" ] || bad+=" left $(ls -A "$ul/out" | tr '\n' ' ');"
+  if [ "$want" -eq 2 ]; then
+    [ "$(cat "$ul/out/a.$ul_ext")" = old ] || bad+=" the old archive is gone;"
+    [[ "$out" != *"created successfully"* ]] || bad+=" reported as created;"
+    # Two errors: the one reason, and "File filtering failed"
+    [ "$(printf '%s\n' "$out" | grep -c '^Error: ')" -eq 2 ] || bad+=" other errors;"
+  elif [ "$(cat "$ul/out/a.$ul_ext")" = old ]; then
+    bad+=" no archive;"
+  fi
+  if [ -n "$bad" ]; then
+    echo "❌ Directory not listed completely test failed ($ul_ext, $name:$bad)"
+    printf '%s\n' "$out" | tail -5
+    FAILED=1
+  fi
+}
+for ul_ext in tar.gz zip 7z; do
+  ul_opts=""
+  if [ "$ul_ext" != tar.gz ]; then
+    ul_opts="--$ul_ext"
+    if ! command -v "$ul_ext" >/dev/null 2>&1; then
+      echo "ℹ️  Skipped tests of a directory not listed completely ($ul_ext: needs $ul_ext)"
+      continue
+    fi
+  fi
+  ul_path="$ul/bin:$PATH"
+  ul_check "find fails" 2 "Error: The directory 'top' could not be listed completely." top
+  ul_check "find fails, --no-recurse" 2 "Error: The directory 'top' could not be listed completely." top --no-recurse
+  ul_check "find fails, second input" 2 "Error: The directory 'top' could not be listed completely." in/a.txt top
+  # A refused name ends the listing: that is the reason given, not the find that then fails
+  ul_check "refused name" 2 "Error: A name with a line break" lines
+  ul_path="$PATH"
+  if [ "$(id -u)" -eq 0 ]; then
+    echo "ℹ️  Skipped unreadable directory test ($ul_ext: root reads every directory)"
+    continue
+  fi
+  # 444: its names can be read, but not what they are. macOS's find passes over them, exit 0.
+  for ul_mode in 000 444; do
+    chmod "$ul_mode" "$ul/in/locked"
+    ul_check "subdirectory, $ul_mode" 2 "Error: The directory 'in' could not be listed completely." in
+    TERM=xterm-256color CLICOLOR=1 CLICOLOR_FORCE=1 \
+      ul_check "subdirectory, $ul_mode, color forced" 2 "Error: The directory 'in' could not be listed completely." in
+    ul_check "subdirectory, $ul_mode, named" 2 "/in/locked" in
+    ul_check "subdirectory, $ul_mode, --exclude" 2 "Error: The directory 'in' could not be listed completely." in --exclude locked
+    # It is not listed with --no-recurse, so it does not matter there
+    ul_check "subdirectory, $ul_mode, --no-recurse" 0 "Total files: 1" in --no-recurse
+    # The way around it that the documentation gives
+    ul_check "the other parts, $ul_mode" 0 "Total files: 2" in/a.txt in/more
+    # (GNU find lists the names in a 444 one given as an input; then the archiver fails)
+    [ "$ul_mode" = 000 ] || continue
+    ul_check "input, --no-recurse" 2 "Error: The directory 'in/locked' could not be listed completely." top in/locked --no-recurse
+  done
+  chmod 755 "$ul/in/locked"
+  # Nothing is left out when there is nothing in it
+  chmod 444 "$ul/bare/empty"
+  ul_check "empty subdirectory, 444" 0 "Total files: 1" bare
+  chmod 755 "$ul/bare/empty"
+done
+rm -rf "$ul"
+
 # 11d2. Test archives are made, and nothing goes to the terminal, without pv, where tar
 #       compresses and writes the file itself
 nopv_path="$(path_without pv)"
@@ -3989,7 +4073,7 @@ case "$tf_tool \$*" in
     [ "\$FAIL" = $tf_tool ] && exit 2
     [ "\$STALL" = late-$tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); printf '/a\0/b\0'; echo x > $(printf '%q' "$tf/late-done"); exit 0; }
     # The run's own list of files comes last in the listing
-    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | tr '\0' '\n' | grep \$v '/all_files\.txt\$' | tr '\n' '\0'; done; exit 0; }
+    [ "\$LIST_LAST" = $tf_tool ] && { for v in -v -e; do $(printf '%q' "$(type -P "$tf_tool")") "\$@" | tr '\0' '\n' | grep \$v '/all_files\.txt\$' | tr '\n' '\0'; done; exit 1; }
     [ "\$STALL" = $tf_tool ] && { echo x > $(printf '%q' "$tf/mark"); exec sleep 20; }
     ;;
 esac
@@ -4422,6 +4506,11 @@ tf_unwritable() {
   out=$(cd "${tf_dir:-$tf}" && TMPDIR="$tf/left" PATH="$tf/shim:$PATH" "${tf_run[@]}" "$script_path" "$@" </dev/null 2>&1) || status=$?
   if ! printf '%s\n' "$out" | grep -q 'Error: Could not write the list of files to archive' || [ -n "$(ls -A "$tf/o")$(ls "$tf/full" | grep '^tmp')" ]; then
     echo "❌ Temporary files test failed (unwritable list, $name: status $status, left: $(ls -A "$tf/o"; ls "$tf/full" | grep '^tmp'); $(printf '%s\n' "$out" | tail -n 1))"
+    FAILED=1
+  fi
+  # find fails too, when the loop that reads it ends: that is not the reason
+  if [[ "$out" == *"could not be listed completely"* ]]; then
+    echo "❌ Temporary files test failed (unwritable list, $name: find is blamed as well)"
     FAILED=1
   fi
   tf_check "unwritable list, $name" "$status" 2
