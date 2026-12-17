@@ -39,7 +39,13 @@ gnupg_enc=""
 gnupg_dec=""
 gnupg_own=""
 gnupg_other=""
+exfat_mount=""
 cleanup() {
+    # (first: rm -rf below would empty a volume still mounted there)
+    if [ -n "$exfat_mount" ]; then
+        hdiutil detach -force "$exfat_mount" >/dev/null 2>&1 || return
+        exfat_mount=""
+    fi
     rm -rf "$TMP"
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
     local home
@@ -3367,6 +3373,124 @@ if ! $SCRIPT "$TMP/sample.txt" --force -o "$TMP/hidden/.replaced" </dev/null >/d
   || ! tar -tzf "$TMP/hidden/.replaced" >/dev/null 2>&1; then
   echo "❌ Hidden output name test failed (.replaced)"
   FAILED=1
+fi
+
+# On a volume without extended attributes macOS keeps those of NAME in ._NAME, also in the
+# staging directory (here a gzip shim makes such files). They are not published, and a file
+# of the user's that macOS would replace on such a volume stops the run. Files named ._NAME
+# are otherwise left alone, and are archives like any other.
+sc="$TMP/sidecar"
+sc_shims="$PWD/$TMP/shims-sidecar"
+mkdir -p "$sc_shims"
+cat > "$sc_shims/gzip" <<EOF
+#!/bin/bash
+for f in \$PLANT; do
+  for d in "\$PLANT_IN"/.fancy-tar.*/; do echo staged > "\$d\$f"; done
+done
+exec $(printf '%q' "$(command -v gzip)") "\$@"
+EOF
+chmod +x "$sc_shims/gzip"
+# Run fancy-tar with the shim making the files $1 in the staging directory, and the options
+# that follow, writing into $sc; sets sc_out, sc_status and sc_left (what is in $sc)
+run_sidecar() {
+  local plant="$1"
+  shift
+  sc_status=0
+  sc_out=$(PATH="$sc_shims:$PATH" PLANT="$plant" PLANT_IN="$PWD/$sc" $SCRIPT "$TMP/sample.txt" --use=gzip "$@" \
+    2>&1 </dev/null) || sc_status=$?
+  sc_left=$(cd "$sc" && LC_ALL=C ls -A | grep -v '^\.fancy-tar\.' | tr '\n' ' ')
+}
+sc_failed() {
+  echo "❌ Attribute file test failed ($1): exit $sc_status, left $sc_left"
+  echo "$sc_out"
+  FAILED=1
+}
+sc_both="._o.tar.gz ._o.tar.gz.sha256"
+rm -rf "$sc" && mkdir "$sc"
+run_sidecar "$sc_both" --hash -o "$sc/o.tar.gz"
+[ "$sc_status" -eq 0 ] && [ "$sc_left" = "o.tar.gz o.tar.gz.sha256 " ] || sc_failed "left out"
+# Beside names that exist, macOS's own files (by their first bytes) do not stop --force...
+for f in $sc_both; do printf '\000\005\026\007own' > "$sc/$f"; done
+run_sidecar "$sc_both" --hash --force -o "$sc/o.tar.gz"
+[ "$sc_status" -eq 0 ] || sc_failed "--force"
+# ...but any other file does, before anything is changed; so does one without its NAME
+for f in $sc_both; do
+  for flag in "" --force; do
+    rm -rf "$sc" && mkdir "$sc"
+    [ -z "$flag" ] || { echo old > "$sc/o.tar.gz"; echo old > "$sc/o.tar.gz.sha256"; }
+    echo mine > "$sc/$f"
+    sc_want=$(cd "$sc" && LC_ALL=C ls -A | tr '\n' ' ')
+    run_sidecar "$sc_both" --hash $flag -o "$sc/o.tar.gz"
+    if [ "$sc_status" -ne 2 ] || [ "$sc_left" != "$sc_want" ] || [ "$(cat "$sc/$f")" != mine ] \
+      || [[ "$sc_out" != *"$f' exists, and macOS would replace it"* ]] \
+      || { [ -n "$flag" ] && [ "$(cat "$sc/o.tar.gz" "$sc/o.tar.gz.sha256" | sort -u)" != old ]; }; then
+      sc_failed "user's $f ${flag:-no flag}"
+    fi
+  done
+done
+# Where no such file is staged, a ._NAME beside the output means nothing
+rm -rf "$sc" && mkdir "$sc"
+echo mine > "$sc/._o.tar.gz"
+run_sidecar "" --hash -o "$sc/o.tar.gz"
+[ "$sc_status" -eq 0 ] && [ "$(cat "$sc/._o.tar.gz")" = mine ] || sc_failed "other volumes"
+rm -rf "$sc" && mkdir "$sc"
+run_sidecar "" --hash -o "$sc/._o.tar.gz"
+[ "$sc_status" -eq 0 ] && [ "$sc_left" = "._o.tar.gz ._o.tar.gz.sha256 " ] || sc_failed "archive named ._NAME"
+rm -rf "$sc"
+
+# The same on a real exFAT volume
+if [ "$(uname)" = Darwin ]; then
+  ex="$PWD/$TMP/exfat"
+  mkdir "$ex"
+  if hdiutil create -size 20m -fs ExFAT -volname FTTEST "$ex.dmg" >/dev/null 2>&1 \
+    && hdiutil attach -nobrowse -mountpoint "$ex" "$ex.dmg" >/dev/null 2>&1; then
+    exfat_mount="$ex"
+    touch "$ex/probe"
+    # (whether a file gets attributes depends on the program that started this one)
+    [ -e "$ex/._probe" ] || echo "ℹ️  Skipped the ._NAME files of the exFAT test (new files get no extended attributes here)"
+    head -c 250000 /dev/urandom > "$TMP/exfat.bin"
+    ex_n=0
+    while IFS='|' read -r name opts; do
+      case "$opts" in *7z*) command -v 7z >/dev/null 2>&1 || continue ;; esac
+      ex_want=$name
+      case "$opts" in
+        *--split*) ex_want="o.tar.gz o.tar.gz.ab o.tar.gz.sha256" ;;
+        *--hash*) ex_want="$name $name.sha256" ;;
+        *--manifest*) ex_want="$name $name.csv" ;;
+      esac
+      ex_n=$((ex_n + 1))
+      mkdir "$ex/$ex_n"
+      for flag in "" --force; do
+        ex_status=0
+        ex_out=$($SCRIPT "$TMP/exfat.bin" $opts $flag -o "$ex/$ex_n/$name" 2>&1 </dev/null) || ex_status=$?
+        for f in $ex_want; do [ -s "$ex/$ex_n/$f" ] || ex_status="$ex_status, no $f"; done
+        case "$opts" in --hash) sha_check "$TMP/exfat/$ex_n/$name.sha256" >/dev/null 2>&1 || ex_status="$ex_status, wrong hash" ;; esac
+        if [ "$ex_status" != 0 ] || ls -d "$ex/$ex_n"/.fancy-tar.* >/dev/null 2>&1; then
+          echo "❌ exFAT test failed ($name $opts ${flag:-no flag}): exit $ex_status"
+          echo "$ex_out"
+          FAILED=1
+        fi
+      done
+    done <<'EOF'
+o.tar.gz|--hash
+o.tar.gz|--manifest csvhash
+o.tar.gz|--split-size=100K --hash
+._o.tar.gz|--hash
+o.7z|--7z --encrypt --password pw --manifest csvhash
+EOF
+    # A file of the user's that macOS would write over
+    mkdir "$ex/own"
+    echo mine > "$ex/own/._o.tar.gz"
+    ex_status=0
+    $SCRIPT "$TMP/sample.txt" --hash -o "$ex/own/o.tar.gz" >/dev/null 2>&1 </dev/null || ex_status=$?
+    if [ -e "$ex/._probe" ] && { [ "$ex_status" -ne 2 ] || [ "$(cat "$ex/own/._o.tar.gz")" != mine ] || [ -e "$ex/own/o.tar.gz" ]; }; then
+      echo "❌ exFAT test failed (user's ._NAME): exit $ex_status"
+      FAILED=1
+    fi
+    hdiutil detach -force "$ex" >/dev/null 2>&1 && exfat_mount=""
+  else
+    echo "ℹ️  Skipped exFAT test (no disk image could be made)"
+  fi
 fi
 
 # Files written beside the archive name it by its final path, never the staging directory
