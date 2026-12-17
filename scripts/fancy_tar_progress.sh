@@ -49,8 +49,9 @@ show_help() {
   echo "  --recipient <id>      Recipient ID for GPG public key encryption (can be specified multiple times;"
   echo "                        needs --encrypt=gpg, not with --7z)"
   echo "  --password <pass>     Password to use for encryption (if supported); visible to other"
-  echo "                        users in ps, so prefer the prompt or --key-file"
-  echo "  --key-file <file>     Read encryption password from file (if supported)"
+  echo "                        users in ps, so prefer the prompt or --key-file. A tar also needs"
+  echo "                        --encrypt=gpg or --encrypt=openssl"
+  echo "  --key-file <file>     Read encryption password from file (if supported; as --password)"
   echo "  --verify              Verify the archive after creation"
   echo "  --split-size=<size>   Split the archive into smaller parts (e.g., 100M, 1G)"
   echo "  --zip                 Create a .zip archive (with optional password); the output"
@@ -2027,11 +2028,9 @@ if [ -n "$DEBUG" ] && [ "$use_zip" != true ] && [ "$use_7z" != true ]; then
     echo "Debug: Selected compression tool: $compression_tool" >&2
 fi
 
-# After argument parsing, if --7z is used and --encrypt or --password is set, set encrypt_method to 7z unless explicitly set
-if [ "$use_7z" = true ] && [ -n "$password" -o "$encrypt_method" = "gpg" -o "$encrypt_method" = "openssl" ]; then
-    if [ -z "$encrypt_method" ] || [ "$encrypt_method" = "gpg" ] || [ "$encrypt_method" = "openssl" ]; then
-        encrypt_method="7z"
-    fi
+# 7z encrypts a --7z archive itself, whether --encrypt, --password or --key-file asks for it
+if [ "$use_7z" = true ] && { [ -n "$encrypt_method" ] || [ -n "$password" ] || [ -n "$key_file" ]; }; then
+    encrypt_method="7z"
 fi
 
 # --recipient is gpg public-key encryption. Anywhere else it would be dropped without a
@@ -2238,6 +2237,16 @@ fi
 makes_7z() {
     [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; }
 }
+
+# A tar is encrypted only with --encrypt: a password alone would be dropped without a word.
+# (A split set named .zip is not a tar either, and is refused below.)
+if { [ -n "$password" ] || [ -n "$key_file" ]; } && [ -z "$encrypt_method" ] \
+    && [ "$use_zip" != true ] && ! makes_7z \
+    && ! { [ -n "$split_size" ] && [[ "$output" == *.zip ]]; }; then
+    echo "Error: --password and --key-file encrypt a tar only together with --encrypt. Add"
+    echo "       --encrypt=gpg or --encrypt=openssl (or --zip or --7z for an archive of that kind)."
+    exit 2
+fi
 
 # Function to get next available filename
 get_next_filename() {
@@ -3598,7 +3607,7 @@ refuse_if_empty_password() {
 # Replace all interactive password prompts with prompt_password
 # For GPG/OpenSSL/7z interactive password entry, use prompt_password
 # In the summary, display the correct encryption method
-if [ "$use_7z" = true ] && [ "$encrypt_method" = "7z" ]; then
+if makes_7z && { have_password || [ "$encrypt_method" = "7z" ]; }; then
     encryption_display="7z AES-256"
 elif [ "$use_zip" = true ] && [ -n "$password" ]; then
     encryption_display="zip password"

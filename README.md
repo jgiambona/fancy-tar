@@ -276,9 +276,9 @@ Some options are only available with certain compression methods. The table belo
 
 ✅ = Supported  ❌ = Not Supported
 
-¹ <kbd>--password</kbd> for tar/tar.gz is only used with <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>.
+¹ <kbd>--password</kbd> for tar/tar.gz needs <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>: without it, the run stops with exit 2.
 
-² <kbd>--key-file</kbd> reads the first line of the specified file as the encryption password, without any spaces and tabs in it.
+² <kbd>--key-file</kbd> reads the first line of the specified file as the encryption password, without any spaces and tabs in it. For tar/tar.gz it needs <kbd>--encrypt</kbd> too.
 
 ³ <kbd>--encrypt</kbd> behavior varies by format:
    • For tar/tar.gz: Uses GPG or OpenSSL as specified
@@ -286,7 +286,7 @@ Some options are only available with certain compression methods. The table belo
    • For zip: Creates unencrypted zip, then encrypts with GPG (output becomes .zip.gpg)
    
    <kbd>--password</kbd> behavior:
-   • For tar/tar.gz: Only used with <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>
+   • For tar/tar.gz: Needs <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>
    • For 7z: Uses 7z's built-in AES-256 encryption
    • For zip: Uses zip's native password protection (built into the zip file)
 

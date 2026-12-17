@@ -3340,6 +3340,46 @@ if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "Could not read key file
   echo "❌ Key file that cannot be read whole test failed (status $kb_status)"
   FAILED=1
 fi
+
+# A tar is encrypted only with --encrypt: a password without it is refused before anything is
+# written (#161)
+ne="$PWD/$TMP/no-encrypt"
+mkdir "$ne"
+ne_count=0
+while IFS='|' read -r opts written; do
+  for pw_opts in --password=pw "--password pw" "--key-file $TMP/key.txt" "--key-file=$TMP/key.txt"; do
+    ne_count=$((ne_count + 1))
+    mkdir "$ne/$ne_count"
+    ne_status=0
+    ne_out=$($SCRIPT "$TMP/sample.txt" $opts $pw_opts -o "$ne/$ne_count/$written" 2>&1 </dev/null) || ne_status=$?
+    if [ "$ne_status" -ne 2 ] || ! echo "$ne_out" | grep -qF -- "--encrypt=gpg or --encrypt=openssl" \
+      || [ -n "$(ls -A "$ne/$ne_count")" ]; then
+      echo "❌ Password for a tar without --encrypt test failed ($opts $pw_opts, $written: status $ne_status)"
+      FAILED=1
+    fi
+  done
+done <<'EOF'
+|o.tar.gz
+-n|o.tar
+--split-size=1M|o.tar.gz
+|o.zip
+|o.7z
+EOF
+# A 7z needs no --encrypt, and the summary says that it is encrypted
+if [ -z "$(missing_for 7z)" ]; then
+  for opts in --7z --split-size=1M "--7z --split-size=1M"; do
+    for pw_opts in --password=pw --password== "--key-file $TMP/key.txt"; do
+      ne_count=$((ne_count + 1))
+      mkdir "$ne/$ne_count"
+      ne_status=0
+      ne_out=$($SCRIPT "$TMP/sample.txt" $opts $pw_opts -o "$ne/$ne_count/o.7z" 2>&1 </dev/null) || ne_status=$?
+      if [ "$ne_status" -ne 0 ] || ! echo "$ne_out" | grep -q "Encryption: 7z AES-256"; then
+        echo "❌ Encryption shown for a 7z test failed ($opts $pw_opts: status $ne_status)"
+        FAILED=1
+      fi
+    done
+  done
+fi
 fi
 
 if section publish; then

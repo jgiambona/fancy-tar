@@ -7,6 +7,7 @@
 - **A failed `--zip` or `--7z` run** says why: the exit status of zip or 7z and its warnings and errors (the last 20 lines of them), such as the names of unreadable files. It used to say only that the archive could not be created. With `--debug` it names the log, which is kept. ([#82](https://github.com/jgiambona/fancy-tar/issues/82))
 - **Zip runs** ignore the default options zip reads from the `ZIPOPT` and `ZIP` environment variables: `-x` there left files out of the archive, and `-m` deleted the files archived. Use `--exclude` instead. ([#81](https://github.com/jgiambona/fancy-tar/issues/81))
 - **Files with a line break** in their name or path are refused with exit 2, in a directory or given as an argument, as `--files-from` patterns already did. `--exclude` and `--include` do not skip them. ([#86](https://github.com/jgiambona/fancy-tar/pull/86))
+- **`--password` or `--key-file` for a tar without `--encrypt`** stops the run with exit 2 and nothing written, and says to add `--encrypt=gpg` or `--encrypt=openssl`. The option was ignored and the archive was not encrypted, so scripts that do this now stop. `--zip` and `--7z` need no `--encrypt`, as before. ([#161](https://github.com/jgiambona/fancy-tar/issues/161))
 
 ### Fixed
 - **Names that are not valid UTF-8** (such as one ending in a Latin-1 `é`) are archived by tar and zip under their own names, and listed in the manifest, in a UTF-8 locale on Linux too. ([#86](https://github.com/jgiambona/fancy-tar/pull/86))
@@ -55,6 +56,7 @@
 - **A file given twice**, by `--files-from` patterns that overlap or as a file and its directory, is archived once (in a tar, where it comes first), when its path is the same each time (`a.txt` and `./a.txt` are two). A tar stored it twice, `--7z` failed with "Duplicate filename on disk", and the file count and total size counted it twice in every format. ([#131](https://github.com/jgiambona/fancy-tar/issues/131))
 - **`--key-file` with a key that is not valid UTF-8** reads the whole first line on macOS too. In a UTF-8 locale there, the password ended at the first such byte, so the archive did not open with the key; when the key began with one, the run said that the key file is empty. An archive made so opens with the part of the key before that byte. With `--7z`, a warning now says that another 7z may read such a password in a different way, and with `--zip`, 7z refuses it, so the run stops with exit 2. ([#160](https://github.com/jgiambona/fancy-tar/issues/160))
 - **The limit of 128 bytes for a password** with 7z also applies to a split archive named `.7z` without `--7z`: the run stops with exit 2. On macOS, p7zip used only the first 128 bytes of a longer one there, so the archive opens with those. ([#160](https://github.com/jgiambona/fancy-tar/issues/160))
+- **`Encryption:`** in the output says `7z AES-256` for `--7z --key-file`, and for a split archive named `.7z` with a password but without `--7z`. It said `none`, though the archive was encrypted. ([#161](https://github.com/jgiambona/fancy-tar/issues/161))
 
 ## [1.9.0] - 2026-12-14
 
