@@ -5287,19 +5287,23 @@ for tf_case in run-tar parts; do
   tf_check "signal right after the launch, $tf_case" "$tf_status" 143
 done
 # What zip leaves out, and the reason for a failed manifest, go through a file in the temporary
-# directory. When that is full, the run says that messages may be missing.
-if [ -e /dev/full ] && command -v zip >/dev/null 2>&1; then
+# directory. When that is full, the run says that messages may be missing. (/dev/full stands for
+# the file there, and a cat shim reads it as empty: reading it never ends.)
+if [ -e /dev/full ] && command -v zip >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
+  mkdir "$tf/full-cat"
+  printf '#!/bin/bash\n[[ "$*" != */job.out ]] || exit 0\nexec %q "$@"\n' "$(type -P cat)" > "$tf/full-cat/cat"
+  chmod +x "$tf/full-cat/cat"
   for tf_case in "0|--zip" "2|--zip --manifest csv"; do
     mkfifo "$tf/left-out"
     tf_status=0
-    FAIL=full-job.out TMPDIR="$tf/left" PATH="$tf/shim:$(path_without unzip)" $SCRIPT "$tf/in" "$tf/left-out" ${tf_case#*|} -o "$tf/o/a.zip" \
+    FAIL=full-job.out TMPDIR="$tf/left" PATH="$tf/full-cat:$tf/shim:$(path_without unzip)" with_watchdog 60 $SCRIPT "$tf/in" "$tf/left-out" ${tf_case#*|} -o "$tf/o/a.zip" \
       </dev/null >"$tf/full.out" 2>&1 || tf_status=$?
     rm -f "$tf/left-out"
     grep -q 'messages may be missing' "$tf/full.out" || tf_status="$tf_status, no message"
     tf_check "full job.out, ${tf_case#*|}" "$tf_status" "${tf_case%%|*}"
   done
 else
-  echo "ℹ️  Skipped full job.out test (needs /dev/full and zip)"
+  echo "ℹ️  Skipped full job.out test (needs /dev/full, zip and perl)"
 fi
 # When no more processes can be started, the run says so (root has no such limit on Linux)
 if [ "$(id -u)" -ne 0 ]; then

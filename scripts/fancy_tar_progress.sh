@@ -4222,8 +4222,7 @@ show_job() {
     start_job "$run_dir/job.out" "$@"
     wait_job || status=$?
     cat "$run_dir/job.out"
-    # (with job_errors, wait_job has looked)
-    [ -n "$job_errors" ] || warn_if_full "$run_dir/job.out"
+    warn_if_full "$run_dir/job.out"
     return $status
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
