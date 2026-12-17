@@ -5013,7 +5013,7 @@ for lt_case in plain break name; do
     && cp ../big big && chmod 640 b.txt big && ln b.txt hard \
     && touch -h -t 200102030405 link && touch -t 200203040506 b.txt big)
 done
-while IFS='|' read -r lt_run lt_format lt_file lt_files lt_opts; do
+while IFS='|' read -r lt_run lt_format lt_file lt_files lt_opts lt_want; do
   for lt_case in plain break name; do
     lt_status=0
     # shellcheck disable=SC2086
@@ -5023,9 +5023,6 @@ while IFS='|' read -r lt_run lt_format lt_file lt_files lt_opts; do
     if [ "$lt_case" = plain ]; then
       lt_plain=$lt_rows
       # (what the others are compared with is itself right)
-      lt_want="b.txt"
-      [ "$lt_format" = txt ] || lt_want="link 0 symlink l,b.txt 6 file -rw-r-----"
-      [[ "$lt_format" == txt || "$lt_files" != *hard* ]] || lt_want="$lt_want,hard 6 hardlink h"
       if [ "$lt_format" = txt ]; then
         lt_got=$(printf '%s\n' "$lt_plain" | grep -x 'b\.txt' || true)
       else
@@ -5042,10 +5039,44 @@ while IFS='|' read -r lt_run lt_format lt_file lt_files lt_opts; do
     fi
   done
 done <<'EOF'
-csv|csv|a.tar|link b.txt|-n
-hard link|csv|b.tar|link b.txt hard|-n
-txt|txt|c.tar.gz|link b.txt hard|
-split|csvhash|d.tar.gz|link b.txt hard big|--split-size=1K
+csv|csv|a.tar|link b.txt|-n|link 0 symlink l,b.txt 6 file -rw-r-----
+hard link|csv|b.tar|link b.txt hard|-n|link 0 symlink l,b.txt 6 file -rw-r-----,hard 6 hardlink h
+txt|txt|c.tar.gz|link b.txt hard||b.txt
+split|csvhash|d.tar.gz|link b.txt hard big|--split-size=1K|link 0 symlink l,b.txt 6 file -rw-r-----,hard 6 hardlink h
+EOF
+# The names are right whatever tar escapes in its listings: with an LC_TIME that is not
+# installed, which makes tar itself fall back to the C locale (the two listings must agree on
+# how 日 is shown), in the C locale, and with quoting options for GNU tar in TAR_OPTIONS (#154)
+le="$TMP/listing-escapes"
+rm -rf "$le" && mkdir -p "$le"
+# (no é, as macOS splits it in two)
+le_names=(new1 123 'a日本b' 'b\sl' '日\303')
+le_want=$(cd "$le" && for le_name in "${le_names[@]}"; do
+  printf '%s' "$le_name" > "$le_name"
+  echo "$le_name|$(openssl dgst -sha256 < "$le_name" | sed 's/.*= //')"
+done)
+while IFS='|' read -r le_case le_env; do
+  if [[ "$le_env" == *UTF8* ]]; then
+    if [ -z "$cn_utf8" ]; then
+      echo "ℹ️  Skipped listing escapes test ($le_case: no UTF-8 locale)"
+      continue
+    fi
+    le_env=${le_env/UTF8/$cn_utf8}
+  fi
+  le_status=0
+  # shellcheck disable=SC2086
+  le_out=$(cd "$le" && env -u LC_ALL -u LC_CTYPE $le_env "$script_path" "${le_names[@]}" \
+    -n --manifest csvhash -o "$le_case.tar" </dev/null 2>&1) || le_status=$?
+  le_rows=$(LC_ALL=C awk -F, 'NR > 1 { print $1 "|" $NF }' "$le/$le_case.tar.csv" 2>/dev/null || true)
+  if [ "$le_status" != 0 ] || [ "$le_rows" != "$le_want" ]; then
+    echo "❌ Listing escapes test failed ($le_case: status $le_status, rows $(printf %q "$le_rows"))"
+    echo "$le_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+c-locale|LANG=C
+lc-time|LANG=UTF8 LC_TIME=xx_YY.UTF-8
+quote-chars|LANG=UTF8 TAR_OPTIONS=--quote-chars=n1ab
 EOF
 # Every format says how many names may not be exact, also for a zip with a password, and only
 # csvhash speaks of hashes (#104). Here a 7z that lists other names leaves unzip's: t^Ib, q? and
