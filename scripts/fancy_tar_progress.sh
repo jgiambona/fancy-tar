@@ -7,7 +7,7 @@ unset ZIPOPT ZIP
 
 # tar takes default options from these, which do not apply either. GNU tar reads TAR_OPTIONS
 # (--exclude would leave files out, --remove-files would delete the files archived), bsdtar the
-# other two (an option it does not know fails the run, and some change the names listed).
+# other two (a bad value can fail the run, and some change the names listed).
 unset TAR_OPTIONS TAR_WRITER_OPTIONS TAR_READER_OPTIONS
 
 # gawk would keep its variables there from one run to the next, so the names of an earlier run
