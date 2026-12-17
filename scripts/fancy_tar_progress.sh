@@ -2862,12 +2862,19 @@ filter_files() {
         mv "$temp_list" "$all_files_list" || list_failed || return 1
     fi
     
+    # Each path once, where it comes first: overlapping inputs or --files-from patterns list a
+    # file twice, which tar would store twice and 7z refuse (#131). Two spellings of a path (a
+    # and ./a) stay two names.
+    local once_list="$run_dir/once_list.txt"
+    LC_ALL=C awk '!($0 in seen) { seen[$0]; print }' < "$all_files_list" > "$once_list" \
+        || list_failed || return 1
+    
     # Read filtered files into array
     while { IFS= LC_ALL=C read -r file; } 2>/dev/null; do
         if [ -n "$file" ]; then
             filtered_files+=("$file")
         fi
-    done < "$all_files_list" || list_failed || return 1
+    done < "$once_list" || list_failed || return 1
     
     report_left_out "$left_out_list" "$current_dir"
     
