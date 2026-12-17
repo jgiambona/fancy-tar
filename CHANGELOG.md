@@ -38,6 +38,7 @@
 - **`--exclude` and `--include`** match names that are not valid UTF-8 by byte, and all names by a pattern that is not valid UTF-8. In a UTF-8 locale on Linux, such a name with a backslash in it could be missed, so that `--exclude` left the file in the archive. In valid names `?` and `[...]` still match a whole character. ([#110](https://github.com/jgiambona/fancy-tar/issues/110))
 - **Exit 1** is no longer described, in the message at the end of such a run, `--help`, the README and the man page, as covering files that went away or are missing from the archive. A file that is gone when tar comes to it fails the run with exit 2, as before. ([#106](https://github.com/jgiambona/fancy-tar/issues/106))
 - **Interrupting a run as it starts** (Ctrl-C, SIGTERM or SIGHUP) could leave an empty `.fancy-tar.*` directory beside the output or, with Ctrl-C, an empty directory in the system temporary directory. Both are now removed. ([#107](https://github.com/jgiambona/fancy-tar/issues/107))
+- **p7zip and names that are not valid UTF-8** (such as `caf\xe9.txt`, with a Latin-1 `é`): when 7z makes the archive (`--7z`, split or not, or `--zip` with a password) and reads such a name as another, the run stops with exit 2 and nothing written, and names the files. p7zip 16.02 in a UTF-8 locale, and 17.05 on macOS, archived `café.txt` in its place when there was one, and the run reported success. 7-Zip versions that read such names as they are still archive them. ([#102](https://github.com/jgiambona/fancy-tar/issues/102))
 
 ## [1.9.0] - 2026-12-14
 

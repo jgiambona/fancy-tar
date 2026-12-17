@@ -3056,6 +3056,13 @@ if ! have_password && [ ! -t 0 ] && needs_password_prompt; then
     prompt_password
 fi
 
+# Whether 7z writes the archive, and is installed
+seven_zip_writes() {
+    { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
+        || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } \
+        && command -v 7z >/dev/null 2>&1
+}
+
 # p7zip 16.02, in a locale whose character set is ASCII (C, POSIX), says Utf16=off, stores a
 # name that is not ASCII garbled, whether given or found in a directory (café as cafÃ©), and
 # reads a password that is not ASCII its own way, which other 7-Zips cannot open (#69). When
@@ -3076,9 +3083,7 @@ choose_seven_zip_locale() {
 }
 choose_seven_zip_locale_untraced() {
     seven_zip_env=""
-    { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
-        || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } || return 0
-    command -v 7z >/dev/null 2>&1 || return 0
+    seven_zip_writes || return 0
     case "$(locale charmap 2>/dev/null)" in
         ANSI_X3.4-1968|US-ASCII|ASCII) ;;
         *) return 0 ;;
@@ -3125,6 +3130,51 @@ choose_seven_zip_locale_untraced() {
 if have_password || ! needs_password_prompt; then
     choose_seven_zip_locale
 fi
+
+# p7zip (16.02 in a UTF-8 locale, 17.05 on macOS in any) reads a name that is not valid UTF-8 as
+# if it were Latin-1: given caf\xe9.txt it archives café.txt, if there is one, and exits 0 (#102).
+# In the C locale 16.02 finds the right file, but stores it as café.txt all the same. So when 7z
+# is to get such a name, ask it for caf\xe9.txt where there is only café.txt: if it finds a file,
+# the run is refused. (Not by its version: Debian 12's 7-Zip 26.02, which reads these names
+# right, says p7zip 16.02 too.)
+refuse_misread_names() {
+    local odd_names="$run_dir/odd_names.txt" probe="$run_dir/name_probe" tool count f
+    seven_zip_writes || return 0
+    # The names that are not only ASCII and well-formed UTF-8 sequences (iconv may be missing,
+    # and macOS's takes some that are not)
+    if ! printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C awk '
+            !/^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/' \
+            > "$odd_names"; then
+        echo "Error: Could not check the names of the files to archive."
+        return 1
+    fi
+    [ -s "$odd_names" ] || return 0
+    if ! mkdir "$probe" || ! echo x > "$probe/"$'caf\xc3\xa9.txt'; then
+        echo "Error: Could not check how 7z reads names that are not valid UTF-8."
+        return 1
+    fi
+    # (PATH may find 7z from this directory only. A shell function named 7z, which has no path,
+    # cannot be checked: a run with a password does not use it, and one without does.)
+    tool=$(command -v 7z)
+    [[ "$tool" != [!/]*/* ]] || tool="$PWD/$tool"
+    (cd "$probe" && [[ "$tool" == /* ]] || exit 2; $seven_zip_env "$tool" h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
+    case $? in
+        1) return 0 ;; # (not found)
+        0) echo "Error: This 7z reads a name that is not valid UTF-8 as another name, so it could archive the wrong file:" ;;
+        *) echo "Error: Could not find out how this 7z reads a name that is not valid UTF-8:" ;;
+    esac
+    count=0
+    # (%q, as a terminal does not show the bytes that are not UTF-8)
+    while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
+        count=$((count + 1))
+        [ "$count" -gt 20 ] || printf '   %q\n' "$f"
+    done < "$odd_names"
+    [ "$count" -le 20 ] || echo "   and $((count - 20)) more"
+    echo "   Rename the files or directories concerned, or use tar or a current 7-Zip (not p7zip)."
+    echo "   --exclude leaves out a file by its own name, not by its directory's."
+    return 1
+}
+refuse_misread_names || exit 2
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
