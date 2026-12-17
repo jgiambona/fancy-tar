@@ -147,7 +147,7 @@ sha256_hex() {
     printf '%s\n' "$sum"
 }
 
-# Print the test verify_archive runs on what was built (not on the output's name): zip, 7z,
+# Print the test test_archive runs on what was built (not on the output's name): zip, 7z,
 # gzip, bzip2, xz or tar; nothing for a compressor it has no test for
 verify_kind() {
     # 7z first: with both --7z and --zip, a 7z archive is built
@@ -617,22 +617,24 @@ zip_is_complete() {
             files+=("$f")
         fi
     done
+    expected=$(set -o pipefail; printf '%s\n' "${files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
+    stored=$(set -o pipefail; zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1) || stored=""
+    if [ -z "$stored" ]; then
+        stored=$(split_zip_count "$1") || status=$?
+    fi
+    # (only now: bash 3.2 keeps what it could not write, on a full disk, and adds it to the output
+    # of the next command substitution. So the counts must also be numbers.)
     if [ ${#skipped[@]} -gt 0 ]; then
         echo "⚠️  zip cannot store a FIFO or a device. Left out of the archive:"
         for f in "${skipped[@]}"; do
             printf '   %s\n' "$(paste_quote "$f")"
         done
     fi
-    expected=$(set -o pipefail; printf '%s\n' "${files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
-    stored=$(set -o pipefail; zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1) || stored=""
-    if [ -z "$stored" ]; then
-        stored=$(split_zip_count "$1") || status=$?
-    fi
     if [ "$status" -eq 2 ]; then
         echo "Error: zip wrote a wrong part number in this split zip, so 7z could not open it."
         echo "   This depends on where the last part starts: try another --split-size."
         return 1
-    elif [ -z "$expected" ] || [ -z "$stored" ]; then
+    elif [[ ! "$expected" =~ ^[[:space:]]*[0-9]+$ || ! "$stored" =~ ^[0-9]+$ ]]; then
         echo "Error: Could not count the files in the zip archive."
         return 1
     elif [ "$stored" -lt "$expected" ]; then
@@ -3307,8 +3309,8 @@ password_via_7z=false
 zip_tool=""
 
 # In a job: whether a file in zip $1 is not empty. Returns 3 if all are, and 2 if 7z cannot
-# list it. (The listing is read whole, not piped to grep -q, which could stop it early under
-# pipefail.)
+# list it. (The listing is read whole into memory: grep -q could stop 7z early under pipefail, and
+# a listing cut short in a file would look like one of empty files.)
 zip_has_contents() {
     local listing
     listing=$($seven_zip_env 7z l -slt -spd "$1" 2>/dev/null) || return 2
@@ -3771,7 +3773,7 @@ publish_file() {
 # never runs twice over the same names.
 unpublish() {
     local d old
-    trap '' INT TERM HUP
+    trap '' INT TERM HUP QUIT
     for d in "${linked[@]}"; do
         if [ -d "$d" ] && [ ! -L "$d" ]; then
             if [ "$d/${d##*/}" -ef "$stage/${d##*/}" ]; then
@@ -4074,14 +4076,6 @@ pause_job() {
     [ -z "$untied" ] || kill -s CONT -- -"$untied" 2>/dev/null
     kill -s CONT -- -"$archive_pid" 2>/dev/null
 }
-# From here on Ctrl-Z stops this shell at once, also one that wait_job has not acted on
-end_pausing() {
-    trap - TSTP
-    if [ "$job_paused" = true ]; then
-        job_paused=false
-        kill -s TSTP "$$"
-    fi
-}
 # Run a short command with its output in file $1, in a process group of its own, as one that
 # Ctrl-Z stops would hold up this shell
 run_apart() {
@@ -4147,6 +4141,12 @@ job_clock() {
     [ "$tenths" -ge 0 ] || tenths=0
     printf -v job_time '%dm %02d.%ds' $((tenths / 600)) $((tenths / 10 % 60)) $((tenths % 10))
 }
+# Say so when no more can be written to $1, a file of messages in run_dir: some may be missing.
+# (In a subshell with that file as its stdout, as bash 3.2 writes what failed here once more.)
+warn_if_full() {
+    (exec >> "$1" && printf '%8192s' "") 2>/dev/null \
+        || echo "⚠️  Could not write to '$run_dir' (is it full?), so messages may be missing here."
+}
 # Wait for the job and return its status (125 when it could not be run). With $1, show that and
 # the time meanwhile.
 wait_job() {
@@ -4185,7 +4185,12 @@ wait_job() {
             [ "$i" -lt 5 ] || nap=0.1
             run_apart /dev/null sleep "$nap"
         done
-        end_pausing
+        # From here on Ctrl-Z stops this shell at once, also one that came since the last look
+        trap - TSTP
+        if [ "$job_paused" = true ]; then
+            job_paused=false
+            kill -s TSTP "$$"
+        fi
         wait "$archive_pid"
         status=$?
         # Also stop what the job left running, as when its shell alone was killed
@@ -4201,9 +4206,7 @@ wait_job() {
                 tr '\r' '\n' < "$job_progress" | grep '^pv:' >&2
             fi
             show_new 6
-            if ! { printf '%8192s' "" >> "$job_errors"; } 2>/dev/null; then
-                echo "⚠️  Could not write to '$run_dir' (is it full?), so messages may be missing here."
-            fi
+            warn_if_full "$job_errors"
         fi
     } 6< "${job_errors:-/dev/null}" 5< "${job_progress:-/dev/null}"
     if [ -n "$label" ]; then
@@ -4211,6 +4214,16 @@ wait_job() {
         printf '\r%s   ⏳ %s\n' "$label" "$job_time"
     fi
     [ -z "$DEBUG" ] || set -x
+    return $status
+}
+# Run a command as a job, then show its output. Returns its status.
+show_job() {
+    local status=0
+    start_job "$run_dir/job.out" "$@"
+    wait_job || status=$?
+    cat "$run_dir/job.out"
+    # (with job_errors, wait_job has looked)
+    [ -n "$job_errors" ] || warn_if_full "$run_dir/job.out"
     return $status
 }
 # On exit, also remove the staging directory and anything left in it, and take back what an
@@ -4222,7 +4235,7 @@ cleanup_on_exit() {
         echo "Error: Could not start a process: too many are running."
     fi
     # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
-    trap '' INT TERM HUP TSTP
+    trap '' INT TERM HUP QUIT TSTP
     # (a signal may have come in show_new, and what runs below would get its setting)
     trap - TTOU
     stop_job
@@ -4246,6 +4259,8 @@ cleanup_on_exit() {
     fi
 }
 trap cleanup_on_exit EXIT
+# (Ctrl-\ does not reach a job either)
+trap 'exit 131' QUIT
 
 # In a job: run a command that reads the password from its stdin
 encrypt_with_password() {
@@ -4409,9 +4424,7 @@ fi
 
 # (zip_tool is empty for a split zip, which create_split_archive has checked)
 if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ]; then
-    start_job "$run_dir/count.out" zip_is_complete "$output"
-    wait_job || archive_status=1
-    cat "$run_dir/count.out"
+    show_job zip_is_complete "$output" || archive_status=1
 fi
 seven_zip_output=""
 seven_zip_incomplete=false
@@ -4472,11 +4485,7 @@ hash_archive() {
 
 # Test the staged archive with 7z, which gets the password on its stdin
 test_with_password() {
-    local status=0
-    start_job "$run_dir/test.out" seven_zip_fed 1 t "$output"
-    wait_job || status=$?
-    cat "$run_dir/test.out"
-    [ "$status" -eq 0 ] || fail_before_publish "Archive verification failed"
+    show_job seven_zip_fed 1 t "$output" || fail_before_publish "Archive verification failed"
 }
 
 # Verify the staged archive with the test for what was built. A zip with a password is tested
@@ -4529,11 +4538,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ -n "$manifest_format" ]; then
         manifest_file="${output}.$(manifest_extension)"
         # (as one job with all the tools it runs, one or more for each file with csvhash)
-        manifest_status=0
-        start_job "$run_dir/manifest.out" write_manifest "$output" "$manifest_format" "$manifest_file"
-        wait_job || manifest_status=$?
-        cat "$run_dir/manifest.out"
-        if [ "$manifest_status" -ne 0 ]; then
+        if ! show_job write_manifest "$output" "$manifest_format" "$manifest_file"; then
             fail_before_publish "Could not write the manifest $(shown "$manifest_file")"
         fi
         echo "Manifest written to $(shown "$manifest_file")"
