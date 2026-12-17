@@ -3724,21 +3724,14 @@ backup=""
 # staging directory holds such files.
 sidecars=false
 
-# On such a volume, fail if ._NAME beside final name $1 is, or may be, a file of the user's:
-# macOS would write over it when NAME is created, and take it along when NAME is moved aside.
-# One beside an existing NAME is macOS's own if it starts as those files do (AppleDouble).
+# On such a volume, fail if ._NAME exists beside new name $1: macOS would write over it when
+# NAME is created, and it may be a file of the user's
 check_sidecar() {
-    local dir="" side
-    [ "$sidecars" = true ] || return 0
-    [[ "$1" == */* ]] && dir="${1%/*}/"
-    side="${dir}._${1##*/}"
-    [ -e "$side" ] || [ -L "$side" ] || return 0
-    if [ -e "$1" ] && [ -f "$side" ] && [ ! -L "$side" ] \
-        && [ "$(head -c 4 < "$side" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 00051607 ]; then
-        return 0
+    local side="${1%"${1##*/}"}._${1##*/}"
+    if [ "$sidecars" = true ] && { [ -e "$side" ] || [ -L "$side" ]; }; then
+        echo "Error: '$side' exists, and macOS would replace it along with '$1'; move it away first."
+        return 1
     fi
-    echo "Error: '$side' exists, and macOS would replace it along with '$1'; move it away first."
-    return 1
 }
 
 # Create $2 as a copy of $1, never writing to an existing name of any kind: perl creates it
@@ -3791,15 +3784,21 @@ rename_exact() {
 
 # Move existing name $1 aside, to be put back if publishing does not complete
 move_aside() {
-    local dest="$1"
+    local dest="$1" side
     if [ -d "$dest" ] && [ ! -L "$dest" ]; then
         echo "Error: '$dest' is a directory."
         return 1
     fi
-    check_sidecar "$dest" || return 1
     replaced+=("$dest")
     if ! rename_exact "$dest" "$backup/${dest##*/}" 2>/dev/null || [ -e "$dest" ] || [ -L "$dest" ]; then
         echo "Error: Could not move '$dest' out of the way; not writing over it."
+        return 1
+    fi
+    # macOS may have taken ._NAME along (see sidecars). It is macOS's own if it starts as
+    # those files do (AppleDouble); any other is the user's, and goes back with NAME.
+    side="$backup/._${dest##*/}"
+    if [ -f "$side" ] && [ "$(od -An -N4 -tx1 2>/dev/null < "$side" | tr -d ' \n')" != 00051607 ]; then
+        echo "Error: '${dest%"${dest##*/}"}._${dest##*/}' exists, and macOS would replace it along with '$dest'; move it away first."
         return 1
     fi
 }
@@ -3887,6 +3886,7 @@ publish_through_link() {
     target=$(readlink -n "$link" && echo x) || return 1
     target="${target%x}"
     [[ "$target" == /* ]] || target="$(dirname -- "$link")/$target"
+    check_sidecar "$target" || return 1
     copy_new "$output" "$target"
     case $? in
         0) ;;

@@ -41,12 +41,15 @@ gnupg_own=""
 gnupg_other=""
 exfat_mount=""
 cleanup() {
-    # (first: rm -rf below would empty a volume still mounted there)
-    if [ -n "$exfat_mount" ]; then
-        hdiutil detach -force "$exfat_mount" >/dev/null 2>&1 || return
-        exfat_mount=""
+    # A volume may be mounted in $TMP (on macOS), also when a Ctrl-C ended the command that
+    # mounts it. Where it cannot be detached $TMP is left, as rm -rf would empty the volume.
+    [ -z "$exfat_mount" ] || hdiutil detach -force "$exfat_mount" >/dev/null 2>&1 || true
+    if [ -n "$exfat_mount" ] && [ "$(stat -f %d "$exfat_mount")" != "$(stat -f %d "$TMP")" ]; then
+        echo "⚠️  Could not detach $exfat_mount"
+    else
+        rm -rf "$TMP"
     fi
-    rm -rf "$TMP"
+    exfat_mount=""
     rm -f test.tar.gz test.tar.bz2 test.tar.xz test.7z test.zip test.tar.gz.sha256
     local home
     for home in "$gnupg_enc" "$gnupg_dec" "$gnupg_own" "$gnupg_other"; do
@@ -3409,24 +3412,22 @@ sc_both="._o.tar.gz ._o.tar.gz.sha256"
 rm -rf "$sc" && mkdir "$sc"
 run_sidecar "$sc_both" --hash -o "$sc/o.tar.gz"
 [ "$sc_status" -eq 0 ] && [ "$sc_left" = "o.tar.gz o.tar.gz.sha256 " ] || sc_failed "left out"
-# Beside names that exist, macOS's own files (by their first bytes) do not stop --force...
+# One beside a name that exists does not stop --force...
 for f in $sc_both; do printf '\000\005\026\007own' > "$sc/$f"; done
 run_sidecar "$sc_both" --hash --force -o "$sc/o.tar.gz"
 [ "$sc_status" -eq 0 ] || sc_failed "--force"
-# ...but any other file does, before anything is changed; so does one without its NAME
-for f in $sc_both; do
-  for flag in "" --force; do
-    rm -rf "$sc" && mkdir "$sc"
-    [ -z "$flag" ] || { echo old > "$sc/o.tar.gz"; echo old > "$sc/o.tar.gz.sha256"; }
-    echo mine > "$sc/$f"
-    sc_want=$(cd "$sc" && LC_ALL=C ls -A | tr '\n' ' ')
-    run_sidecar "$sc_both" --hash $flag -o "$sc/o.tar.gz"
-    if [ "$sc_status" -ne 2 ] || [ "$sc_left" != "$sc_want" ] || [ "$(cat "$sc/$f")" != mine ] \
-      || [[ "$sc_out" != *"$f' exists, and macOS would replace it"* ]] \
-      || { [ -n "$flag" ] && [ "$(cat "$sc/o.tar.gz" "$sc/o.tar.gz.sha256" | sort -u)" != old ]; }; then
-      sc_failed "user's $f ${flag:-no flag}"
-    fi
-  done
+# ...but a ._NAME without its NAME stops the run, before anything is put in place, also where
+# the archive is written through a symlink
+for f in $sc_both ._real.tar.gz; do
+  rm -rf "$sc" && mkdir "$sc"
+  [ "$f" != ._real.tar.gz ] || ln -s real.tar.gz "$sc/o.tar.gz"
+  echo mine > "$sc/$f"
+  sc_want=$(cd "$sc" && LC_ALL=C ls -A | tr '\n' ' ')
+  run_sidecar "$sc_both" --hash -o "$sc/o.tar.gz"
+  if [ "$sc_status" -ne 2 ] || [ "$sc_left" != "$sc_want" ] || [ "$(cat "$sc/$f")" != mine ] \
+    || [[ "$sc_out" != *"$f' exists, and macOS would replace it"* ]]; then
+    sc_failed "user's $f"
+  fi
 done
 # Where no such file is staged, a ._NAME beside the output means nothing
 rm -rf "$sc" && mkdir "$sc"
@@ -3442,9 +3443,9 @@ rm -rf "$sc"
 if [ "$(uname)" = Darwin ]; then
   ex="$PWD/$TMP/exfat"
   mkdir "$ex"
+  exfat_mount="$ex"
   if hdiutil create -size 20m -fs ExFAT -volname FTTEST "$ex.dmg" >/dev/null 2>&1 \
     && hdiutil attach -nobrowse -mountpoint "$ex" "$ex.dmg" >/dev/null 2>&1; then
-    exfat_mount="$ex"
     touch "$ex/probe"
     # (whether a file gets attributes depends on the program that started this one)
     [ -e "$ex/._probe" ] || echo "ℹ️  Skipped the ._NAME files of the exFAT test (new files get no extended attributes here)"
@@ -3478,17 +3479,38 @@ o.tar.gz|--split-size=100K --hash
 ._o.tar.gz|--hash
 o.7z|--7z --encrypt --password pw --manifest csvhash
 EOF
-    # A file of the user's that macOS would write over
-    mkdir "$ex/own"
-    echo mine > "$ex/own/._o.tar.gz"
+    # A symlink that --force replaces, which has a ._NAME of macOS's too
+    mkdir "$ex/link" "$ex/own" "$ex/old"
+    ln -s /nonexistent/x "$ex/link/o.tar.gz.sha256"
     ex_status=0
-    $SCRIPT "$TMP/sample.txt" --hash -o "$ex/own/o.tar.gz" >/dev/null 2>&1 </dev/null || ex_status=$?
-    if [ -e "$ex/._probe" ] && { [ "$ex_status" -ne 2 ] || [ "$(cat "$ex/own/._o.tar.gz")" != mine ] || [ -e "$ex/own/o.tar.gz" ]; }; then
-      echo "❌ exFAT test failed (user's ._NAME): exit $ex_status"
+    $SCRIPT "$TMP/sample.txt" --hash --force -o "$ex/link/o.tar.gz" >/dev/null 2>&1 </dev/null || ex_status=$?
+    if [ "$ex_status" -ne 0 ] || [ ! -s "$ex/link/o.tar.gz.sha256" ]; then
+      echo "❌ exFAT test failed (symlink replaced with --force): exit $ex_status"
       FAILED=1
     fi
+    # A file of the user's that macOS would write over, or take along with the old archive
+    # (which it does whether or not new files get attributes)
+    for d in own old; do
+      if [ "$d" = old ]; then
+        echo old > "$ex/$d/o.tar.gz"
+      elif [ ! -e "$ex/._probe" ]; then
+        continue
+      fi
+      rm -f "$ex/$d/._o.tar.gz"
+      echo mine > "$ex/$d/._o.tar.gz"
+      ex_status=0
+      ex_out=$($SCRIPT "$TMP/sample.txt" --hash --force -o "$ex/$d/o.tar.gz" 2>&1 </dev/null) || ex_status=$?
+      if [ "$ex_status" -ne 2 ] || [ "$(cat "$ex/$d/._o.tar.gz")" != mine ] || [ -e "$ex/$d/o.tar.gz.sha256" ] \
+        || [[ "$ex_out" != *"._o.tar.gz' exists, and macOS would replace it"* ]] \
+        || [ "$(cat "$ex/$d/o.tar.gz" 2>/dev/null)" != "$([ "$d" = own ] || echo old)" ]; then
+        echo "❌ exFAT test failed (user's ._NAME, $d): exit $ex_status"
+        echo "$ex_out"
+        FAILED=1
+      fi
+    done
     hdiutil detach -force "$ex" >/dev/null 2>&1 && exfat_mount=""
   else
+    exfat_mount=""
     echo "ℹ️  Skipped exFAT test (no disk image could be made)"
   fi
 fi
