@@ -2032,9 +2032,10 @@ fi
 # Nor can stdin: each command that opens its name gets its own stdin, which is the pipe it
 # reads from or /dev/null, not the one this run was given.
 refuse_status_output() {
-    # (a name for stdin, also a symlink to it, is the same file as a pipe made just for this
-    # test; macOS has no /proc)
-    if [ "$output" = /proc/self/fd/0 ] || : | [ "$output" -ef /dev/stdin ]; then
+    # Compared with a new pipe as stdin, not this run's own, which can be the same file as an
+    # output that is fine (/dev/null, or the pipe on fd 3). macOS has no /proc, so that name
+    # is matched as text.
+    if [ "$output" = /proc/self/fd/0 ] || : | [ "$output" -ef /dev/fd/0 ]; then
         echo "Error: Cannot write the archive to '$output': it is fancy-tar's standard input."
         exit 2
     fi

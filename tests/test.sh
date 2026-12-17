@@ -290,30 +290,25 @@ if [ "$stdout_status" -ne 2 ] || ! echo "$stdout_out" | grep -q "Cannot write th
 fi
 
 # ...and so is stdin, under any of its names: the last command of the pipeline would open its
-# own stdin, the pipe it reads from. (The output goes to a file, and a run that hangs is
-# stopped, as it would hold up the suite.)
+# own stdin, the pipe it reads from, and never end
 ln -s /dev/stdin "$TMP/stdin-link"
-mkfifo "$TMP/stdin.pipe"
-for stdin_name in /dev/fd/0 /dev/stdin /proc/self/fd/0 /dev//fd/0 "$TMP/stdin-link"; do
-  $SCRIPT "$TMP/sample.txt" -n -o "$stdin_name" 0<>"$TMP/stdin.pipe" >"$TMP/stdin.log" 2>&1 &
-  stdin_pid=$!
-  for stdin_try in $(seq 100); do
-    kill -0 "$stdin_pid" 2>/dev/null || break
-    sleep 0.1
+if command -v perl >/dev/null 2>&1; then
+  for stdin_name in /dev/fd/0 /dev/stdin /proc/self/fd/0 /dev//fd/0 "$TMP/stdin-link"; do
+    stdin_status=0
+    stdin_out=$(with_watchdog 10 $SCRIPT "$TMP/sample.txt" -n -o "$stdin_name" 2>&1) || stdin_status=$?
+    if [ "$stdin_status" -ne 2 ] \
+      || [[ "$stdin_out" != *"Cannot write the archive to '$stdin_name': it is fancy-tar's standard input."* ]]; then
+      echo "❌ Stdin output test failed ($stdin_name: status $stdin_status)"
+      FAILED=1
+    fi
   done
-  kill "$stdin_pid" 2>/dev/null || true
-  stdin_status=0
-  wait "$stdin_pid" 2>/dev/null || stdin_status=$?
-  if [ "$stdin_status" -ne 2 ] \
-    || ! grep -qF "Cannot write the archive to '$stdin_name': it is fancy-tar's standard input." "$TMP/stdin.log"; then
-    echo "❌ Stdin output test failed ($stdin_name: status $stdin_status)"
-    FAILED=1
-  fi
-done
-# Another descriptor still gets the archive, also when stdin is the same pipe
+else
+  echo "ℹ️  Skipped stdin output tests (need perl)"
+fi
+# Another descriptor still gets the whole archive, also when stdin is the same pipe
 for stdin_fd in 3 7; do
-  stdin_names=$(eval "$SCRIPT \"\$TMP/sample.txt\" -n -o /dev/fd/$stdin_fd $stdin_fd>&1 0>&1 >/dev/null 2>&1" \
-    | tar -tf - 2>/dev/null || true)
+  stdin_names=$($SCRIPT "$TMP/sample.txt" -n -o "/dev/fd/$stdin_fd" 3>&1 7>&1 0>&1 >/dev/null 2>&1 \
+    | tar -tf - 2>/dev/null) || stdin_names="$stdin_names (not complete)"
   if [[ "$stdin_names" != *sample.txt ]]; then
     echo "❌ Stdin output test failed (-o /dev/fd/$stdin_fd: archived '$stdin_names')"
     FAILED=1
