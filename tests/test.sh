@@ -5578,10 +5578,37 @@ EOF
   tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
   LC_ALL=C grep -a ustar "$tf/tty.out" >/dev/null || tf_status="$tf_status, no archive was written"
   tf_check "archive to a terminal" "${tf_status:-did not end}" 0
-  # (without pv, tar itself compresses)
-  if command -v pv >/dev/null 2>&1; then
-    tf_on_terminal "PATH=$(printf '%q' "$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=gzip -o /dev/tty >/dev/null 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
-    tf_check "compressed archive to a terminal" "$(cat "$tf/tty-status" 2>/dev/null || echo did not end)" 2
+  # A compressed one is refused, by any name of the terminal, whatever compresses it: pigz
+  # refuses to write there but exits 0 (as this one does), and without pv tar compresses itself
+  mkdir "$tf/pigz"
+  printf '#!/bin/sh\necho "Usage: pigz"\ncat >/dev/null\n' > "$tf/pigz/pigz"
+  chmod +x "$tf/pigz/pigz"
+  ln -s /dev/tty "$tf/tty-link"
+  for tf_mode in pv plain; do
+    [ "$tf_mode" = plain ] || command -v pv >/dev/null 2>&1 || continue
+    tf_path="$tf/pigz:$tf/shim:$PATH"
+    [ "$tf_mode" = pv ] || tf_path="$tf/pigz:$tf/shim:$(path_without pv)"
+    # ("tty" is the name that command prints, such as /dev/pts/3)
+    for tf_case in pigz:/dev/tty gzip:/dev/tty pigz:/dev/fd/3 pigz:tty "pigz:$tf/tty-link"; do
+      tf_name=$(printf '%q' "${tf_case#*:}")
+      [ "$tf_name" != tty ] || tf_name='"$(tty)"'
+      rm -f "$tf/tty-stdout"
+      tf_on_terminal "PATH=$(printf '%q' "$tf_path") $(printf '%q ' "$script_path" "$tf/key" "--use=${tf_case%%:*}") -o $tf_name 3>/dev/tty >$(printf '%q' "$tf/tty-stdout") 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
+      tf_status=$(cat "$tf/tty-status" 2>/dev/null || echo did not end)
+      grep "Output '/.*' is a terminal" "$tf/tty-stdout" >/dev/null 2>&1 || tf_status="$tf_status, not refused"
+      tf_check "compressed archive to a terminal, $tf_mode, $tf_case" "$tf_status" 2
+    done
+  done
+  # On Linux a device is known by its number, not by opening it, which can rewind a tape: one
+  # with the number of a tape drive (here /dev/tty, by what stat says) is not refused
+  if [ "$(uname)" = Linux ]; then
+    mkdir "$tf/tape"
+    printf '#!/bin/bash\ncase "$*" in *%%t*) echo 9 ;; *%%T*) echo 0 ;; *) PATH=${PATH#*:} exec stat "$@" ;; esac\n' > "$tf/tape/stat"
+    chmod +x "$tf/tape/stat"
+    tf_on_terminal "PATH=$(printf '%q' "$tf/tape:$tf/pigz:$tf/shim"):\$PATH $(printf '%q ' "$script_path" "$tf/key") --use=pigz -o /dev/tty >$(printf '%q' "$tf/tty-stdout") 2>&1; echo \$? > $(printf '%q' "$tf/tty-status")"
+    tf_status=$(cat "$tf/tty-status" 2>/dev/null || echo did not end)
+    grep "is a terminal" "$tf/tty-stdout" >/dev/null 2>&1 && tf_status="$tf_status, refused"
+    tf_check "compressed archive to a tape drive" "$tf_status" 0
   fi
   # A run in the background of such a terminal shows a message of gzip and ends. While fancy-tar
   # shows it, it ignores SIGTTOU; no command it starts does, also when SIGTERM comes just then.

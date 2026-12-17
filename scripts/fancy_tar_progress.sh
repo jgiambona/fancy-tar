@@ -2082,6 +2082,43 @@ classify_output() {
     fi
 }
 
+# True when the output is a terminal
+output_is_terminal() {
+    local major minor
+    [ -c "$output" ] || return 1
+    case "$(uname)" in
+        Linux)
+            # By its device number, as opening it to ask can do harm: closing a tape drive can
+            # rewind it, and the archive would then be written over what is at its start.
+            # (4 and 5 are consoles, serial ports and /dev/tty, 136 to 143 are pseudo-terminals,
+            # which sysfs does not have. It has the others, such as USB serial ports.)
+            major=$(stat -L -c %t -- "$output" 2>/dev/null)
+            minor=$(stat -L -c %T -- "$output" 2>/dev/null)
+            major=$((16#${major:-0}))
+            minor=$((16#${minor:-0}))
+            case "$major" in
+                4|5|13[6-9]|14[0-3]) return 0 ;;
+            esac
+            [ "/sys/dev/char/$major:$minor/subsystem" -ef /sys/class/tty ]
+            ;;
+        Darwin)
+            # A serial port, where opening can wait until something is connected
+            [[ "$output" != /dev/tty.* ]] || return 0
+            # For reading if possible: macOS looks for volumes on a disk that was open for
+            # writing. But it opens /dev/fd/N only the way descriptor N is open. (In a subshell,
+            # so that the terminal cannot become this shell's controlling one.)
+            (
+                if true < "$output"; then
+                    [ -t 0 ] < "$output"
+                else
+                    [ -t 1 ] >> "$output"
+                fi
+            ) 2>/dev/null
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 # --hash needs a tool to hash with: say so before any work
 if [ "$hash_output" = true ] && [ -z "$(sha256_command)" ]; then
     echo "Error: --hash needs sha256sum, shasum or openssl, and none is installed."
@@ -2911,6 +2948,14 @@ for file in "${input_files[@]}"; do
         exit 2
     fi
 done
+
+# Most compressors refuse to write to a terminal, but pigz exits 0 when it does, and tar's own
+# compression (without pv) writes there
+if [ "$output_is_stream" = true ] && [ -n "$compression_tool" ] && output_is_terminal; then
+    echo "Error: Output '$output' is a terminal, and a compressed archive is not written to one."
+    echo "       Name a file with -o, or use -n without --use for an archive that is not compressed."
+    exit 2
+fi
 
 # Make a directory with mktemp -d and the arguments after $1, and set the variable named $1 to
 # its path. A signal that comes meanwhile ends the run only then, so that the EXIT trap knows
