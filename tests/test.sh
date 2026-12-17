@@ -5559,7 +5559,7 @@ Sekret77"
         /proc/*) [ -r "$extra" ] && ! { true < "$extra"; } 2>/dev/null || continue ;;
       esac
       extra_want=""
-      case "$extra" in ""|*/pw-fifo) ;; *) extra_want="$extra'" ;; esac
+      case "$extra" in ""|*/pw-fifo) ;; *) extra_want="/${extra##*/}'" ;; esac
       case_status=0
       case_out=$(PATH="$ae/pw-bin:$PATH" with_watchdog 30 $SCRIPT "$ae/in" ${extra:+"$extra"} --zip --password Sekret77 \
         -o "$ae/pw-out/a.zip" 2>&1) || case_status=$?
