@@ -265,3 +265,4 @@ For zip archives:
   7z x split.zip
   (Make sure all .z01, .z02, ... parts are present in the same directory;
   unzip cannot read a split zip)
+  p7zip 16.02 (Ubuntu 22.04) cannot open a set whose list of files starts before the last part, as it can with many files, small parts or a short last part: use p7zip 17.05 or a current 7-Zip. fancy-tar says so when it makes such a set. --manifest fails there with p7zip 16.02.

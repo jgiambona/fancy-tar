@@ -929,6 +929,57 @@ for opts in --zip --7z; do
 done
 rm -rf "$TMP/wide"
 
+# p7zip 16.02 cannot open a split zip whose list of files starts before its last part (#103):
+# the run says so for such a set, and only then, and its manifest does too. Where 7z is p7zip
+# 16.02 the manifest cannot be made: the run fails, says why, and writes nothing. Long names
+# make the list of "early" longer than a part.
+if command -v zip >/dev/null 2>&1 && command -v 7z >/dev/null 2>&1; then
+  ez="$TMP/early-zip"
+  rm -rf "$ez" && mkdir -p "$ez/early" "$ez/late"
+  head -c 100000 /dev/urandom > "$ez/late/big"
+  cp "$ez/late/big" "$ez/early/big"
+  for ez_i in {1000..1299}; do
+    : > "$ez/early/$ez_i$(printf 'x%.0s' {1..196})"
+  done
+  ez_note='p7zip 16.02 (Ubuntu 22.04) cannot open this set'
+  for ez_set in early late; do
+    for ez_opts in "" "--manifest csv"; do
+      mkdir "$ez/out"
+      ez_status=0
+      ez_out=$(cd "$ez" && "$script_path" $ez_set --zip --split-size=64K $ez_opts -o out/e.zip 2>&1 </dev/null) || ez_status=$?
+      ez_ok=true
+      ez_opens=true
+      (cd "$ez/out" && 7z l -spd e.zip </dev/null >/dev/null 2>&1) || ez_opens=false
+      ez_says=false
+      [[ "$ez_out" == *"$ez_note"* ]] && ez_says=true
+      [ "$ez_says" = "$([ $ez_set = early ] && echo true || echo false)" ] || ez_ok=false
+      if [ -n "$ez_opts" ] && [ $ez_set = early ] \
+        && 7z </dev/null 2>/dev/null | grep 'p7zip Version 16\.02' >/dev/null && [ "$ez_status" -ne 0 ]; then
+        [ "$ez_status" -eq 2 ] && [ -z "$(ls -A "$ez/out")" ] || ez_ok=false
+        [[ "$ez_out" == *"for the manifest."$'\n'"   $ez_note"* ]] || ez_ok=false
+      else
+        [ "$ez_status" -eq 0 ] || ez_ok=false
+        # The note is right about 7z here: one that cannot open the set was warned about
+        [ "$ez_opens" = true ] || [ "$ez_says" = true ] || ez_ok=false
+        if [ -n "$ez_opts" ]; then
+          ez_says=false
+          grep -F "$ez_note" "$ez/out/e.zip.csv" >/dev/null && ez_says=true
+          [ "$ez_says" = "$([ $ez_set = early ] && echo true || echo false)" ] || ez_ok=false
+        fi
+      fi
+      if [ "$ez_ok" != true ]; then
+        echo "❌ Split zip for p7zip 16.02 test failed ($ez_set $ez_opts: status $ez_status, 7z opens it: $ez_opens)"
+        echo "$ez_out" | tail -8
+        FAILED=1
+      fi
+      rm -rf "$ez/out"
+    done
+  done
+  rm -rf "$ez"
+else
+  echo "ℹ️  Skipped split zip for p7zip 16.02 test (zip or 7z not installed)"
+fi
+
 # 11c3b. Test parts_total: the total and count of a parts list, n/a for a line without a size
 eval "$(sed -n '/^parts_total() {/,/^}/p' "$SCRIPT")"
 printf '' > "$TMP/parts-empty"

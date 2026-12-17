@@ -262,10 +262,10 @@ tar_test_command() {
 
 # Print the shell command, with the names quoted, that opens split archive $1: for zip and
 # 7z the command that extracts it, which reads the other parts itself (unzip cannot read a
-# split zip, and "zip -s 0" joins one wrongly), and for tar the command that joins the parts
-# into file $2: the archive name, then a glob for each suffix width that has parts (see
-# tar_part_globs), as a glob matching nothing fails (and the archive name alone would also
-# take in the .sha256 and part lists).
+# split zip, and "zip -s 0" often exits 0 having joined one into a damaged zip; see also
+# old_7z_note), and for tar the command that joins the parts into file $2: the archive name,
+# then a glob for each suffix width that has parts (see tar_part_globs), as a glob matching
+# nothing fails (and the archive name alone would also take in the .sha256 and part lists).
 # The globs expand in the C locale, where they sort in the order split wrote the parts (in
 # others, such as Czech, "ch" sorts after "h"). 7z gets -spd, so that a * or ? in the name
 # is not taken as its own wildcard.
@@ -283,6 +283,18 @@ split_open_command() {
             echo "(LC_ALL=C; $cmd > $2)"
             ;;
     esac
+}
+
+# Print a sentence saying that p7zip 16.02 cannot open split zip $1, or fail when it can: it
+# looks for the zip's list of files (its central directory) in the last part only, and fails
+# when that starts in an earlier one. The end record, the last 22 bytes of the .zip part (zip
+# writes no comment after it), holds the number of its own part, then that of the part where
+# the list starts. Newer 7-Zips read every such set.
+old_7z_note() {
+    local end
+    end=( $(tail -c 22 < "$1" 2>/dev/null | od -An -v -tu1) )
+    [ "${end[*]:0:4}" = "80 75 5 6" ] && [ "${end[*]:4:2}" != "${end[*]:6:2}" ] || return 1
+    echo "p7zip 16.02 (Ubuntu 22.04) cannot open this set: use p7zip 17.05 or a current 7-Zip."
 }
 
 # Turn the exit statuses of a tar pipeline (as PIPESTATUS lists them, tar's first) into
@@ -839,6 +851,7 @@ create_split_archive() {
 
     # Print reassembly instructions
     echo ""
+    local old_note
     echo "To reassemble and verify your split archive:"
     echo "   $(split_open_command "$output" "$(join_target "$output")")"
     if [[ "$output" == *.7z ]]; then
@@ -846,6 +859,7 @@ create_split_archive() {
     elif [[ "$output" == *.zip ]]; then
         echo "   (Make sure all .z01, .z02, ... parts are present in the same directory;"
         echo "   unzip cannot read a split zip)"
+        old_note=$(old_7z_note "$output") && echo "   ⚠️  $old_note"
         if ! command -v 7z >/dev/null 2>&1; then
             echo "   7z is not installed here: install 7-Zip (p7zip) wherever you extract it."
         fi
@@ -1018,7 +1032,7 @@ write_manifest() {
     local format="$2"
     local manifest_file="$3"
     local split_parts_file="${archive}.parts.txt"
-    local tempdir built wrote=true unreadable=0
+    local tempdir built wrote=true unreadable=0 old_note
     # Work next to the archive (in the private staging directory, in a run), or in run_dir
     tempdir=$(mktemp -d "$(dirname -- "$archive")/.manifest.XXXXXX" 2>/dev/null) \
         || tempdir=$(mktemp -d "$run_dir/manifest.XXXXXX") || return 1
@@ -1368,6 +1382,10 @@ write_manifest() {
     # A failed listing would give a manifest that lists nothing
     if [ "$listed" = false ]; then
         echo "❌ Could not list $(shown "$archive") for the manifest."
+        if [ "$kind" = 7z ] && [[ "$archive" == *.zip ]] && old_note=$(old_7z_note "$archive"); then
+            echo "   $old_note"
+            echo "   Or leave out --manifest, or use --7z instead of --zip."
+        fi
         rm -rf "$tempdir"
         return 1
     fi
@@ -1534,6 +1552,9 @@ write_manifest() {
         echo >> "$built" || wrote=false
         if [[ "$archive" == *.7z || "$archive" == *.zip ]]; then
             echo "To extract: $(split_open_command "$archive")" >> "$built" || wrote=false
+            if [[ "$archive" == *.zip ]] && old_note=$(old_7z_note "$archive"); then
+                echo "$old_note" >> "$built" || wrote=false
+            fi
         else
             echo "To reassemble: $(split_open_command "$archive" "$(join_target "$archive")")" >> "$built" || wrote=false
             echo "Then extract $(join_target "$archive") as usual." >> "$built" || wrote=false
