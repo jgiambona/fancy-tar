@@ -1248,7 +1248,8 @@ write_manifest() {
         # entry a block of "Key = value" lines after the line of dashes (the block before it
         # is the archive). A solid 7z gives most files no packed size. Fields are separated
         # by \037 (unit separator): a tab is whitespace to read, which would merge the empty
-        # fields.
+        # fields. The name is on a line of its own: as the last field it would lose a \037 at
+        # its end.
         # A 7z with a password has encrypted headers (-mhe=on): 7z reads the password from
         # stdin, kept off the terminal
         if have_password; then
@@ -1259,7 +1260,8 @@ write_manifest() {
         fi
         if [ "$listed" = true ]; then
             local size packed modified attr folder
-            while { IFS=$'\037' LC_ALL=C read -r size packed modified attr folder name; } 2>/dev/null; do
+            while { IFS=$'\037' LC_ALL=C read -r size packed modified attr folder \
+                && IFS= LC_ALL=C read -r name; } 2>/dev/null; do
                 m_path+=("$name")
                 m_usize+=("${size:-0}")
                 m_csize+=("${packed:-N/A}")
@@ -1274,7 +1276,7 @@ write_manifest() {
                     m_type+=(file)
                 fi
             done < <(printf '%s\n' "$listing" | awk -v OFS=$'\037' '
-                function flush() { if (have) print size, packed, modified, attr, folder, path; have = 0 }
+                function flush() { if (have) { print size, packed, modified, attr, folder; print path }; have = 0 }
                 /^----------$/ { p = 1; next }
                 !p { next }
                 sub(/^Path = /, "") { flush(); have = 1; path = $0; size = packed = modified = attr = folder = ""; next }

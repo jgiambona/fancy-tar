@@ -4513,6 +4513,37 @@ if [ -z "$(missing_for 7z)" ]; then
     FAILED=1
   fi
 fi
+# Names that end in \037, also two of them or nothing else, beside the name without it: each row
+# has its own full name and hash, where 7z lists the archive (--7z, a split zip) too (#146)
+mkdir "$ch/u"
+ch_us=$'\037'
+for ch_name in p "p$ch_us" "p$ch_us$ch_us" "$ch_us"; do
+  printf '<%s>' "$ch_name" > "$ch/u/$ch_name"
+done
+head -c 150000 /dev/urandom > "$ch/u/big"
+for ch_case in 7z split-7z split-zip; do
+  case "$ch_case" in
+    7z) ch_opts="--7z"; ch_out=u.7z ;;
+    split-7z) ch_opts="--7z --split-size=64K"; ch_out=us.7z ;;
+    split-zip) ch_opts="--zip --split-size=64K"; ch_out=us.zip ;;
+  esac
+  ch_missing=$(missing_for "${ch_case#split-}")
+  if [ -n "$ch_missing" ]; then
+    echo "ℹ️  Skipped \\037 name test ($ch_case: no$ch_missing)"
+    continue
+  fi
+  ch_status=0
+  (cd "$ch/u" && "$script_path" . $ch_opts -o "../$ch_out" --manifest csvhash </dev/null >/dev/null 2>&1) || ch_status=$?
+  ch_want=$(for ch_name in p "p$ch_us" "p$ch_us$ch_us" "$ch_us"; do
+    printf '%s,%s\n' "$ch_name" "$(ch_hash "<$ch_name>")"
+  done | LC_ALL=C sort)
+  ch_got=$(LC_ALL=C awk -F, '!NF { exit } NR > 1 && $1 != "big" { print $1 "," $NF }' "$ch/$ch_out.csv" | LC_ALL=C sort)
+  if [ "$ch_status" -ne 0 ] || [ "$ch_got" != "$ch_want" ]; then
+    echo "❌ csvhash \\037 name test failed ($ch_case: status $ch_status, rows below)"
+    printf '%s\n' "$ch_got" | cat -v
+    FAILED=1
+  fi
+done
 rm -rf "$ch"
 
 # Names with double quotes, a single quote, or spaces at either end, in a directory given
