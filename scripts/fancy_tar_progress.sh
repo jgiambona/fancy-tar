@@ -1173,12 +1173,12 @@ write_manifest() {
         tar "$mode" -f "$read" "$@"
     }
 
-    # Set name to the name bsdtar's listing shows as $1, as stored: the listing writes a
-    # backslash as \\, a tab, newline and the like as \t, \n..., and any other byte it
-    # cannot print as \ooo, always three digits. (Not printf %b, which reads \0015 as
-    # one byte, 015, where bsdtar means \001 then 5.)
-    bsdtar_name() {
-        local shown="$1" c k
+    # Set name to the name tar's listing shows as $1, as stored: the listing (bsdtar's, or GNU
+    # tar's with --quoting-style=escape) writes a backslash as \\, a tab, newline and the like
+    # as \t, \n..., and any other byte it cannot print as \ooo, always three digits. (Not
+    # printf %b, which reads \0015 as one byte, 015, where tar means \001 then 5.)
+    tar_name() {
+        local shown="$1" c k octal='^(\\[0-7][0-7][0-7])+'
         name=""
         if [[ "$shown" != *'\'* ]]; then
             name=$shown
@@ -1187,7 +1187,12 @@ write_manifest() {
         for ((k = 0; k < ${#shown}; k++)); do
             c=${shown:k:1}
             if [ "$c" = '\' ]; then
-                if [[ "${shown:k+1:3}" =~ ^[0-7]{3}$ ]]; then
+                if [[ "${shown:k}" =~ $octal ]]; then
+                    # (several at once, as in the C locale a name in another script is made of
+                    # them; bash cannot match it when tar shows part of a character as it is)
+                    printf -v c "${BASH_REMATCH[0]}"
+                    k=$((k + ${#BASH_REMATCH[0]} - 1))
+                elif [[ "${shown:k+1:3}" =~ ^[0-7]{3}$ ]]; then
                     printf -v c "\\${shown:k+1:3}"
                     k=$((k + 3))
                 elif [[ "${shown:k+1:1}" == [abfnrtv] ]]; then
@@ -1388,14 +1393,18 @@ write_manifest() {
         # order, each holding its name. GNU tar lists "mode owner/group size date time name",
         # bsdtar "mode links owner group size month day time name". A hard link is listed
         # with size 0 and "name link to target": it takes its target's size and contents.
-        # GNU tar is asked for the names as they are; bsdtar always escapes a backslash (\\)
-        # and unprintable bytes (\ooo), which member_stream keeps as escapes. The long
-        # listing is read in English ("link to", month names), in the same character set.
+        # bsdtar always escapes a backslash (\\) and unprintable bytes (\ooo), in names and in
+        # the targets of links. GNU tar is asked to do the same: unescaped, a target with a
+        # line break would take more than one line. (--no-quote-chars: --quote-chars=n in
+        # TAR_OPTIONS would show an n as \n.) Both listings are made in the same locale, as it
+        # decides what is escaped, and in English ("link to", month names).
         local quoting=( )
-        [ "$gnu_tar" = true ] && quoting=(--quoting-style=literal)
+        [ "$gnu_tar" = true ] && quoting=(--quoting-style=escape --no-quote-chars=abfnrtv01234567)
         local ctype="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
-        if listing=$(tar_read -t "${quoting[@]}" 2>/dev/null) \
-            && long=$(LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read -tv "${quoting[@]}" 2>/dev/null); then
+        tar_list() {
+            LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read "$1" "${quoting[@]}" 2>/dev/null
+        }
+        if listing=$(tar_list -t) && long=$(tar_list -tv); then
             while { IFS= LC_ALL=C read -r name; } 2>/dev/null; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
@@ -1440,14 +1449,14 @@ write_manifest() {
             [ "$n" -gt 0 ] && [ "$i" -eq "$n" ] || listed=false
             # The -tv lines are matched above by the escaped names; the manifest gives the
             # names as stored
-            if [ "$listed" = true ] && [ "$bsd_tar" = true ] && [[ "$listing$long" == *'\'* ]]; then
+            if [ "$listed" = true ] && { [ "$gnu_tar" = true ] || [ "$bsd_tar" = true ]; } && [[ "$listing$long" == *'\'* ]]; then
                 local stored=( ) links=( )
                 for name in "${m_path[@]}"; do
-                    bsdtar_name "$name"
+                    tar_name "$name"
                     stored+=("$name")
                 done
                 for name in "${m_link[@]}"; do
-                    bsdtar_name "$name"
+                    tar_name "$name"
                     links+=("$name")
                 done
                 m_path=("${stored[@]}")
