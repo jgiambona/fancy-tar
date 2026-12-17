@@ -584,9 +584,9 @@ fancy-tar myfolder/ -o archive.tar.gz --manifest csvhash
 
 In csv and csvhash, a Path starting with `=`, `+`, `-`, `@`, `'`, a tab or a carriage return is written with a `'` in front of it, and quoted (`"'=1+1.txt"`), so that a spreadsheet opening the manifest reads it as text rather than as a formula. A script reading the manifest back gets the name by dropping one leading `'` from a Path that starts with one.
 
-A name holding a tab, a carriage return or another control character is written as stored. For a zip, fancy-tar reads such names with 7z; without 7z, unzip shows them changed (a tab as `^I`, DEL as `?`), so the Path keeps unzip's form, and csvhash writes `N/A (name not exactly readable without 7z)` for the hash of a name shown with `^` and a letter, shown the same as another member's, or by which unzip finds no file. With 7z installed it can write `N/A (name not exactly readable)`, for a name 7z does not give as stored either. 7z lists a split zip, and p7zip can list names there that are not ASCII otherwise than zip stored them.
+A name holding a tab, a carriage return or another control character is written as stored. For a zip, fancy-tar reads such names with 7z; without 7z, unzip shows them changed (a tab as `^I`, DEL as `?`), so the Path keeps unzip's form, and csvhash writes `N/A (name not exactly readable without 7z)` for the hash of a name shown with `^` and a letter, shown the same as another member's, or that may be changed in another way (it holds a `?`, say) and by which no file is found. With 7z installed it writes `N/A (name not exactly readable)` where the listing by 7z does not confirm the name either. 7z lists a split zip, and p7zip can list names there that are not ASCII otherwise than zip stored them.
 
-In every format, the run ends with a warning that says how many names in the manifest of a zip may not be exact. Some of them can be exact: without 7z, a name that really holds a `?` looks the same as a changed one. The names in the archive itself are not affected.
+In every format, if names in the manifest of a zip may not be exact, the run prints a warning that says how many. Some of them can be exact: without 7z, a name that really holds a `?` looks the same as a changed one. The names in the archive itself are not affected.
 
 #### Sample Output
 **CSV:**
