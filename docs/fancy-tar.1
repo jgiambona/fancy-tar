@@ -164,8 +164,8 @@ The archive was written, but tar reported a problem with the files: a file chang
 .B 2
 Failure. Nothing is written to the output names; with \-\-force, the old files are kept. A file that is deleted after fancy-tar lists it and before it is archived is a failure in every format. A device or FIFO output is written as the archive is made, so it may have received part of it. When zip or 7z fails on an unsplit archive, its exit status and the last 20 lines of its warnings and errors are printed; \-\-debug keeps its whole log instead. (A failed split run prints all of its output.) A file with a line break in its name or path cannot be archived, and is refused with this status, also when \-\-exclude or \-\-include would leave it out. So is a name that is not valid UTF-8, when 7z makes the archive (\-\-7z, or \-\-zip with a password) and reads it as another name, as p7zip does; here \-\-exclude does leave out a file whose own name is the problem. A directory that cannot be listed completely, such as one with a subdirectory that you may not read or that is removed during the listing, or whose full path cannot be found, is a failure too, whatever \-\-exclude says: it matches the names of files, not of directories. To archive the rest, give the other files and directories in it as inputs (see EXAMPLES).
 .TP
-.B 129, 130, 143
-Interrupted by SIGHUP, SIGINT (Ctrl\-C) or SIGTERM.
+.B 129, 130, 131, 143
+Interrupted by SIGHUP, SIGINT (Ctrl\-C), SIGQUIT (Ctrl\-\e) or SIGTERM.
 .SH SECURITY
 GPG and OpenSSL provide strong encryption. ZIP password protection is insecure and should not be used for sensitive files. 7z archives use AES-256 encryption when a password is provided, for the file names too: they cannot be listed without the password.
 .PP

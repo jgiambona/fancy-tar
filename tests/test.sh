@@ -1346,6 +1346,16 @@ if command -v zip >/dev/null 2>&1; then
   done
   rm -rf "$TMP/gone-in" "$TMP/gone-bin"
 fi
+# A count that is not a number, as bash 3.2 can make it on a full disk, fails the check of a zip
+count_status=0
+count_out=$(eval "$(sed -n '/^zip_is_complete() {/,/^}/p' "$SCRIPT")"; FILTERED_FILES=(a.txt b.txt)
+  zip() { echo "Total 1 entries (1 bytes)"; }
+  wc() { cat >/dev/null; echo "some text 2"; }
+  zip_is_complete a.zip 2>&1) || count_status=$?
+if [ "$count_status" -ne 1 ] || [[ "$count_out" != *"Could not count the files"* ]]; then
+  echo "❌ Zip count that is not a number test failed (status $count_status: $count_out)"
+  FAILED=1
+fi
 # A file deleted after zip -MM has matched it is left out with no warning and exit 0. The shim
 # gives the same result: it takes the file off zip's list and deletes it. A zip that cannot be
 # counted (zip -sf fails) fails too. The user's default options for zip do not apply: -x would
@@ -1826,36 +1836,36 @@ zip|--zip|87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7
 zip-password|--zip --key-file man-key|N/A \(encrypted\)
 7z-password|--7z --key-file man-key|N/A \(encrypted\)
 EOF
-# A password 7z's listing is read through a FIFO, whose opens SIGCHLD (a child's exit) must
-# not fail or leave waiting: bash 3.2 does not retry an interrupted open (later versions are
-# not interrupted, so there this passes either way). Each run's shells get SIGCHLD every 50
-# microseconds or so for 2 seconds from the moment the FIFO is made. One run can miss the
-# open, so there are five.
+# SIGCHLD (a child's exit) must not make the manifest of a password 7z fail or wait for good
+# (#77): bash 3.2 does not retry an open that it interrupts. The shells that write the manifest
+# get SIGCHLD every 50 microseconds or so for 2 seconds from the moment its directory is made,
+# in each of five runs.
 if command -v 7z >/dev/null 2>&1 && perl -MTime::HiRes -e 1 2>/dev/null; then
-  rm -rf "$TMP/check" "$TMP/fifo-bin" && mkdir -p "$TMP/check" "$TMP/fifo-bin"
-  cat > "$TMP/fifo-bin/mkfifo" <<EOF
+  rm -rf "$TMP/check" "$TMP/chld-bin" && mkdir -p "$TMP/check" "$TMP/chld-bin"
+  cat > "$TMP/chld-bin/mktemp" <<EOF
 #!/bin/bash
-$(printf '%q' "$(command -v mkfifo)") "\$@" || exit
-used=$(printf '%q' "$PWD/$TMP/fifo-bin/used")
+$(printf '%q' "$(command -v mktemp)") "\$@" || exit
+case "\$*" in *manifest.*) ;; *) exit 0 ;; esac
+used=$(printf '%q' "$PWD/$TMP/chld-bin/used")
 perl -MTime::HiRes=time,usleep -e '\$end = time + 2; open(F, ">", shift); close F;
     while (time < \$end) { kill "CHLD", -getpgrp; usleep 50 }' "\$used" </dev/null >/dev/null 2>&1 &
 while [ ! -e "\$used" ]; do sleep 0.01; done
 EOF
-  chmod +x "$TMP/fifo-bin/mkfifo"
+  chmod +x "$TMP/chld-bin/mktemp"
   for i in 1 2 3 4 5; do
     case_status=0
-    rm -rf "$TMP"/check/f.7z* "$TMP/fifo-bin/used"
-    case_out=$(cd "$TMP" && PATH="$PWD/fifo-bin:$PATH" with_watchdog 60 \
+    rm -rf "$TMP"/check/f.7z* "$TMP/chld-bin/used"
+    case_out=$(cd "$TMP" && PATH="$PWD/chld-bin:$PATH" with_watchdog 60 \
       "$script_path" man-in --manifest txt --7z --key-file man-key -o check/f.7z 2>&1) || case_status=$?
     listed=$(grep -E '^man-in/' "$TMP/check/f.7z.txt" 2>/dev/null | sort | tr '\n' '|' || true)
-    if [ "$case_status" -ne 0 ] || [ ! -e "$TMP/fifo-bin/used" ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ]; then
+    if [ "$case_status" -ne 0 ] || [ ! -e "$TMP/chld-bin/used" ] || [ "$listed" != 'man-in/a.txt|man-in/sub/b c.txt|' ]; then
       echo "❌ 7z password manifest under SIGCHLD test failed (run $i: status $case_status, listed '$listed')"
       echo "$case_out" | tail -5
       FAILED=1
       break
     fi
   done
-  rm -rf "$TMP/fifo-bin"
+  rm -rf "$TMP/chld-bin"
 fi
 # With both --zip and --7z a 7z is built; --verify and the manifest treat it as one
 if command -v 7z >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
@@ -2002,10 +2012,10 @@ mkdir -p "$list_dir/split"
 printf '#!/bin/bash\n%q "$@" || exit\nmkdir "${@: -1}parts.txt"\n' "$(command -v split)" > "$list_dir/split/split"
 chmod +x "$list_dir/split/split"
 [ -f "$list_dir/7z" ] && chmod +x "$list_dir/7z"
-# With a password the manifest's listing is 7z in the background, its status from wait: here
-# it prints the archive's one entry up to its size, then fails (without the password there is
-# no entry to print, and it does not). The listing before it is the empty-password check's,
-# which must pass (its other one, "7z l" with -p, is left alone too).
+# A listing that fails part way: here 7z prints the archive's one entry up to its size, then
+# fails (run without its password there is no entry to print, and it does not). With a password
+# the listing before it is the empty-password check's, which must pass (its other one, "7z l"
+# with -p, is left alone too).
 if command -v 7z >/dev/null 2>&1; then
   mkdir -p "$list_dir/partial"
   cat > "$list_dir/partial/7z" <<EOF
@@ -2015,7 +2025,7 @@ if [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; then
     $(printf '%q' "$(command -v 7z)") "\$@" | awk '{ print } /^Size = /{ cut = 2; exit } END { exit cut }'
     exit
   fi
-  touch "\$0.checked"
+  touch "\$0.checked"   # (it stays for the case without a password, which has no check)
 fi
 exec $(printf '%q' "$(command -v 7z)") "\$@"
 EOF
@@ -2038,6 +2048,7 @@ done <<EOF
 zip|zip|$(path_without unzip)|--zip --manifest txt|Could not list
 7z|7z|$list_dir:$PATH|--7z --manifest csv|Could not list
 7z-password|7z|$list_dir/partial:$PATH|--7z --password=pw --manifest csv|Could not list
+7z-partial|7z|$list_dir/partial:$PATH|--7z --manifest csv|Could not list
 parts-list|split|$list_dir/split:$PATH|--split-size=50K|Could not write the split parts list
 EOF
 rm -rf "$TMP/check"
@@ -2838,10 +2849,10 @@ if [ -z "$(missing_for zip)" ]; then
 fi
 
 # Ctrl-C while 7z tests or lists the archive (the empty-password check, --verify, and the
-# manifest's listing, which runs in a subshell) stops the run
-# and that 7z at once, though 7z runs without a terminal. A shim stalls the chosen test and
-# marks when it starts. SIGINT goes to the whole process group, as from a terminal; perl
-# undoes the SIGINT-ignore that background jobs get, and gives the run its own group.
+# manifest's listing) stops the run and that 7z at once, though 7z runs without a terminal. A
+# shim stalls the chosen test and marks when it starts. SIGINT goes to the whole process group,
+# as from a terminal; perl undoes the SIGINT-ignore that background jobs get, and gives the run
+# its own group.
 if [ -z "$(missing_for 7z)" ] && command -v perl >/dev/null 2>&1; then
   slow_dir="$PWD/$TMP/shims-slow"
   mkdir -p "$slow_dir"
@@ -2860,8 +2871,8 @@ fi
 exec $(printf '%q' "$(command -v 7z)") "\$@"
 EOF
   chmod +x "$slow_dir/7z"
-  # manifest-term sends SIGTERM to fancy-tar alone, not its group (a command substitution
-  # would hold the trap back until 7z finished)
+  # manifest-term sends SIGTERM to fancy-tar alone, not its group (bash acts on it only once a
+  # command in the foreground has finished)
   for stall_case in check verify manifest manifest-term; do
     stall=${stall_case%-term}
     rm -f "$TMP/in-test" "$TMP/in-test.check"
@@ -5062,10 +5073,15 @@ done
 #   run-gpg-ask, and add-gpg-ask for a split run: the gpg that checks whether it would ask).
 # - stream: tar, with the archive going to /dev/null.
 # - check, list, test: the 7z that checks that an archive has the password, lists it for the
-#   manifest, and tests it for --verify.
+#   manifest, and tests it for --verify. check-zip: the 7z that lists a zip with a password.
+# - The same without a password (#119): list-TOOL lists the archive for the manifest, read-tar
+#   reads a file back from it for csvhash (read-split: from the parts), test-TOOL tests it for --verify, hash is the
+#   checksum for --hash, and count the zip that counts the files in a zip.
 mkdir "$tf/stop"
 echo secret > "$tf/key"
-for tf_tool in split 7z tar pv gzip zip openssl gpg; do
+tf_sha=sha256sum
+type -P sha256sum >/dev/null || tf_sha=shasum
+for tf_tool in split 7z tar pv gzip zip unzip openssl gpg "$tf_sha"; do
   type -P "$tf_tool" >/dev/null || continue
   cat > "$tf/stop/$tf_tool" <<EOF
 #!/bin/bash
@@ -5087,6 +5103,8 @@ case "$tf_tool:\$STALL:\$*" in
   split:parts*|7z:names:) trap '' TERM HUP ;;
   7z:add:a\ *|7z:run-7z*:a\ *|7z:run-zip-key:a\ *|7z:check:l\ *|7z:test:t\ *) trap stop_slowly TERM ;;
   tar:run-tar:*--null*|tar:stream:*--null*|pv:run-pv:*|gzip:run-gzip:*|zip:run-zip:*-@*|openssl:run-openssl:enc\ *|gpg:run-gpg:*--symmetric*) trap stop_slowly TERM ;;
+  7z:list-7z:l\ *|7z:test-7z:t\ *|7z:check-zip:l\ *|unzip:list-zip:-Z1\ *|unzip:test-zip:-t\ *) trap stop_slowly TERM ;;
+  tar:list-tar:-t\ *|tar:read-tar:-xO*|tar:read-split:-xO*|gzip:test-gzip:-t\ *|zip:count:-sf\ *|$tf_sha:hash:*) trap stop_slowly TERM ;;
   # (the listing for the manifest goes to a pipe)
   7z:list:l\ *) [ -p /dev/fd/1 ] || exec $(printf '%q' "$(type -P "$tf_tool")") "\$@"; trap stop_slowly TERM ;;
   gpg:run-gpg-key:*\ /dev/null\ *) exit 0 ;;
@@ -5130,6 +5148,17 @@ tf_job_case() {
     run-gpg-key|run-gpg-ask) tf_tool=gpg; tf_out=a.tar.gz.gpg; tf_opts="--use=gzip --encrypt=gpg --recipient nobody" ;;
     list) tf_opts+=" --manifest csv" ;;
     test) tf_opts+=" --verify" ;;
+    list-7z) tf_opts="--7z --manifest csv" ;;
+    test-7z) tf_opts="--7z --verify" ;;
+    check-zip) tf_out=a.zip; tf_opts="--zip $key" ;;
+    list-zip) tf_tool=unzip; tf_out=a.zip; tf_opts="--zip --manifest csv" ;;
+    test-zip) tf_tool=unzip; tf_out=a.zip; tf_opts="--zip --verify" ;;
+    count) tf_tool=zip; tf_out=a.zip; tf_opts=--zip ;;
+    list-tar) tf_tool=tar; tf_out=a.tar.gz; tf_opts="--manifest csv" ;;
+    read-tar) tf_tool=tar; tf_out=a.tar.gz; tf_opts="--manifest csvhash" ;;
+    read-split) tf_tool=tar; tf_out=a.tar.gz; tf_opts="--split-size=100K --manifest csvhash" ;;
+    test-gzip) tf_tool=gzip; tf_out=a.tar.gz; tf_opts="--use=gzip --verify" ;;
+    hash) tf_tool=$tf_sha; tf_out=a.tar.gz; tf_opts=--hash ;;
   esac
   tf_opts+=" -o $TMP/temp-files/o/${tf_out%.gpg}"
   [ "$1" != stream ] || tf_opts="-o /dev/null"
@@ -5137,6 +5166,7 @@ tf_job_case() {
   for tool in "$tf_tool" perl ps; do
     command -v "$tool" >/dev/null 2>&1 || tf_needs+=" $tool"
   done
+  case "$1" in list-zip|test-zip) command -v zip >/dev/null 2>&1 || tf_needs+=" zip" ;; esac
   # (without pv, tar compresses itself)
   [ "$1" != run-gzip ] || command -v pv >/dev/null 2>&1 || tf_needs+=" pv"
   [ -z "$tf_needs" ]
@@ -5147,18 +5177,19 @@ tf_stall() {
   rm -f "$tf/mark" "$tf/early" "$tf/stopped"
   echo old > "$tf/o/$tf_out"
   STALL="$1" TMPDIR="$tf/left" PATH="$tf/stop:$tf/shim:$PATH" \
-    perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" --force $tf_opts \
+    perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" --force $tf_opts \
     </dev/null >/dev/null 2>&1 &
   tf_pid=$!
   wait_for "$tf/mark" 60
   tf_stalled=$(cat "$tf/mark" 2>/dev/null || true)
   [ -n "$tf_stalled" ]
 }
-# case[:signal] (SIGTERM if none is given; INT goes to the whole process group, as Ctrl-C does;
-# CONT: SIGTERM and then SIGCONT at once, as timeout does)
+# case[:signal] (SIGTERM if none is given; INT and QUIT go to the whole process group, as Ctrl-C
+# and Ctrl-\ do; CONT: SIGTERM and then SIGCONT at once, as timeout does)
 for tf_case in parts parts-int parts-twice parts-shell parts-both names add \
-  run-tar run-tar:INT run-tar:HUP run-pv run-gzip run-zip run-zip:INT run-zip:HUP run-zip-key run-7z run-7z:INT \
+  run-tar run-tar:INT run-tar:HUP run-tar:QUIT run-pv run-gzip run-zip run-zip:INT run-zip:HUP run-zip-key run-7z run-7z:INT \
   run-7z-key run-7z-key:INT run-openssl run-openssl:INT run-gpg run-gpg-key run-gpg-ask add-gpg-ask check list list:INT test \
+  list-7z list-7z:INT test-7z check-zip list-zip test-zip count list-tar read-tar read-tar:INT read-tar:QUIT read-split test-gzip hash hash:INT \
   stream stream:HUP run-tar:CONT parts:CONT run-zip:CONT; do
   tf_signal=${tf_case#*:}
   [ "$tf_signal" != "$tf_case" ] || tf_signal=TERM
@@ -5187,6 +5218,7 @@ for tf_case in parts parts-int parts-twice parts-shell parts-both names add \
     *)
       case "$tf_signal" in
         INT) tf_want=130; kill -INT -"$tf_pid" 2>/dev/null || true ;;
+        QUIT) tf_want=131; kill -QUIT -"$tf_pid" 2>/dev/null || true ;;
         HUP) tf_want=129; kill -HUP "$tf_pid" 2>/dev/null || true ;;
         CONT) kill -TERM "$tf_pid" 2>/dev/null || true; kill -CONT "$tf_pid" 2>/dev/null || true ;;
         *) kill -TERM "$tf_pid" 2>/dev/null || true ;;
@@ -5207,10 +5239,10 @@ for tf_case in parts parts-int parts-twice parts-shell parts-both names add \
        kill -KILL "$tf_stalled" 2>/dev/null || true ;;
   esac
   [ ! -e "$tf/early" ] || tf_bad+=" $(cat "$tf/early") was removed first;"
-  # (a tar that is stopped on macOS leaves a file in TMPDIR)
-  case "$tf_tool:$(cat "$tf/tmpdir" 2>/dev/null)" in
-    split:"$tf/left"/tmp.*|tar:"$tf/left"/tmp.*) ;;
-    split:*|tar:*) tf_bad+=" the job's TMPDIR is not its own;" ;;
+  # (a tar that is stopped on macOS leaves a file in TMPDIR, so a job that makes one has its own)
+  case "$tf_case" in
+    parts*|run-tar|stream)
+      [[ "$(cat "$tf/tmpdir" 2>/dev/null)" == "$tf/left"/tmp.* ]] || tf_bad+=" the job's TMPDIR is not its own;" ;;
   esac
   case "$tf_case" in
     parts*|names) ;;
@@ -5254,6 +5286,25 @@ for tf_case in run-tar parts; do
   [ -z "$(ls -A "$tf/o")" ] || tf_status="$tf_status, left beside the output: $(ls -A "$tf/o" | tr '\n' ' ')"
   tf_check "signal right after the launch, $tf_case" "$tf_status" 143
 done
+# What zip leaves out, and the reason for a failed manifest, go through a file in the temporary
+# directory. When that is full, the run says that messages may be missing. (/dev/full stands for
+# the file there, and a cat shim reads it as empty: reading it never ends.)
+if [ -e /dev/full ] && command -v zip >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
+  mkdir "$tf/full-cat"
+  printf '#!/bin/bash\n[[ "$*" != */job.out ]] || exit 0\nexec %q "$@"\n' "$(type -P cat)" > "$tf/full-cat/cat"
+  chmod +x "$tf/full-cat/cat"
+  for tf_case in "0|--zip" "2|--zip --manifest csv"; do
+    mkfifo "$tf/left-out"
+    tf_status=0
+    FAIL=full-job.out TMPDIR="$tf/left" PATH="$tf/full-cat:$tf/shim:$(path_without unzip)" with_watchdog 60 $SCRIPT "$tf/in" "$tf/left-out" ${tf_case#*|} -o "$tf/o/a.zip" \
+      </dev/null >"$tf/full.out" 2>&1 || tf_status=$?
+    rm -f "$tf/left-out"
+    grep -q 'messages may be missing' "$tf/full.out" || tf_status="$tf_status, no message"
+    tf_check "full job.out, ${tf_case#*|}" "$tf_status" "${tf_case%%|*}"
+  done
+else
+  echo "ℹ️  Skipped full job.out test (needs /dev/full, zip and perl)"
+fi
 # When no more processes can be started, the run says so (root has no such limit on Linux)
 if [ "$(id -u)" -ne 0 ]; then
   cat > "$tf/limit.sh" <<'EOF'
@@ -5333,9 +5384,7 @@ tf_wait_state() {
   done
   return 1
 }
-# (While 7z lists an archive for the manifest, only fancy-tar is paused: 7z then has nobody to
-# write to.)
-for tf_case in parts add run-tar run-zip run-7z-key list; do
+for tf_case in parts add run-tar run-zip run-7z-key list read-tar; do
   if ! tf_job_case "$tf_case"; then
     echo "ℹ️  Skipped paused run test ($tf_case: not installed:$tf_needs)"
     continue
@@ -5346,7 +5395,7 @@ for tf_case in parts add run-tar run-zip run-7z-key list; do
       kill -TSTP -"$tf_pid" 2>/dev/null || true
       [ "$tf_i" = 1 ] || kill -TSTP -"$tf_pid" 2>/dev/null || true
       tf_wait_state T "$tf_pid" || tf_bad+=" fancy-tar was not paused ($tf_i);"
-      [ "$tf_case" = list ] || tf_wait_state T "$tf_stalled" || tf_bad+=" $tf_tool was not paused ($tf_i);"
+      tf_wait_state T "$tf_stalled" || tf_bad+=" $tf_tool was not paused ($tf_i);"
       kill -CONT -"$tf_pid" 2>/dev/null || true
       tf_wait_state !T "$tf_stalled" || tf_bad+=" $tf_tool was not continued ($tf_i);"
       tf_wait_state !T "$tf_pid" || tf_bad+=" fancy-tar did not go on ($tf_i);"
@@ -5427,7 +5476,7 @@ tf_on_terminal() {
 # --debug makes the job write there all along. What the job writes is shown there, and so is
 # pv's progress, in the width of the terminal.
 if command -v perl >/dev/null 2>&1 && command -v script >/dev/null 2>&1; then
-  for tf_case in "split --debug --split-size=100K -o a.tar.gz" "tar --debug -o a.tar.gz" "pv -o a.tar.gz" \
+  for tf_case in "split --debug --split-size=100K -o a.tar.gz" "tar --debug --verify --hash --manifest csvhash -o a.tar.gz" "pv -o a.tar.gz" \
     "zip --zip -o a.zip" "7z --7z --key-file $TMP/temp-files/key --verify --manifest csv -o a.7z" \
     "openssl --encrypt=openssl --key-file $TMP/temp-files/key -o a.tar.gz" \
     "gpg --encrypt=gpg --key-file $TMP/temp-files/key -o a.tar.gz"; do
