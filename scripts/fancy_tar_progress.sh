@@ -2562,49 +2562,48 @@ listed_name() {
 
 # Say on one line how many symbolic links, sockets and the like the listing found in the input
 # directories, as they are not archived (#129). Those that --exclude or --include leaves out do
-# not count, nor links given as inputs too, which are archived.
+# not count, nor those given as inputs too, which are archived.
 # $1: the NUL-separated list of them; $2: current_dir of filter_files
 report_left_out() {
     [ -s "$1" ] || return 0
-    local text file kind last_dir="" resolved_dir=""
-    text=$(
+    local file kind last_dir="" resolved_dir=""
+    # awk writes the line itself, and its failure does not count: when nobody can be told, the
+    # archive is made all the same. (A printf here could be ended by SIGPIPE, and bash 3.2 would
+    # add what it could not write to a later command substitution.)
+    {
+        for file in "${input_files[@]}"; do
+            [ ! -f "$file" ] || [ -L "$file" ] || continue
+            listed_name "$file" "$2" 2>/dev/null
+            printf 'given %q\n' "$file"
+        done
+        check_patterns "${exclude_patterns[@]}" "${include_patterns[@]}"
+        while { IFS= LC_ALL=C read -r -d '' file; } 2>/dev/null; do
+            check_name "$file"
+            ! matches_any "${exclude_patterns[@]}" || continue
+            [ ${#include_patterns[@]} -eq 0 ] || matches_any "${include_patterns[@]}" || continue
+            kind=other
+            [ ! -L "$file" ] || kind=link
+            printf '%s %q\n' "$kind" "$file"
+        done < "$1"
+    } | LC_ALL=C awk '
         {
-            for file in "${input_files[@]}"; do
-                [ -L "$file" ] || continue
-                listed_name "$file" "$2" 2>/dev/null
-                printf 'given %q\n' "$file"
-            done
-            check_patterns "${exclude_patterns[@]}" "${include_patterns[@]}"
-            while { IFS= LC_ALL=C read -r -d '' file; } 2>/dev/null; do
-                check_name "$file"
-                ! matches_any "${exclude_patterns[@]}" || continue
-                [ ${#include_patterns[@]} -eq 0 ] || matches_any "${include_patterns[@]}" || continue
-                kind=other
-                [ ! -L "$file" ] || kind=link
-                printf '%s %q\n' "$kind" "$file"
-            done < "$1"
-        } | LC_ALL=C awk '
-            {
-                kind = $1
-                name = substr($0, length(kind) + 2)
-                # (overlapping inputs list a name twice)
-                if (seen[name]++ || kind == "given") next
-                count[kind]++
-                if (++total <= 3) names = names (total > 1 ? ", " : "") name
+            kind = $1
+            name = substr($0, length(kind) + 2)
+            # (overlapping inputs list a name twice)
+            if (seen[name]++ || kind == "given") next
+            count[kind]++
+            if (++total <= 3) names = names (total > 1 ? ", " : "") name
+        }
+        END {
+            if (!total) exit
+            if (count["link"]) text = count["link"] " symbolic link" (count["link"] > 1 ? "s" : "")
+            if (count["other"]) {
+                text = text (text ? " and " : "") count["other"]
+                text = text (count["other"] > 1 ? " sockets, FIFOs or devices" : " socket, FIFO or device")
             }
-            END {
-                if (!total) exit
-                if (count["link"]) text = count["link"] " symbolic link" (count["link"] > 1 ? "s" : "")
-                if (count["other"]) {
-                    text = text (text ? " and " : "") count["other"]
-                    text = text (count["other"] > 1 ? " sockets, FIFOs or devices" : " socket, FIFO or device")
-                }
-                if (total > 3) names = names " and " total - 3 " more"
-                print "Left out of the archive: " text " in the input directories (" names ")"
-            }'
-    ) || return 1
-    # (the archive is made all the same when nobody can be told)
-    [ -z "$text" ] || printf '⚠️  %s\n' "$text" >&2 || :
+            if (total > 3) names = names " and " total - 3 " more"
+            print "⚠️  Left out of the archive: " text " in the input directories (" names ")"
+        }' >&2 || :
 }
 
 # Function to filter files based on --exclude, --include, and --files-from patterns
@@ -2639,7 +2638,8 @@ filter_files() {
         LC_ALL=C
         for file; do
             printf "%s\0" "${file#"$list_dir"/}" && continue
-            echo "The list of links could not be written." >&2
+            # (not by the shell itself: bash 3.2 would add the name it could not write)
+            env echo "The list of links could not be written." >&2
             exit 1
         done >&7'
     
@@ -2859,7 +2859,7 @@ filter_files() {
         fi
     done < "$all_files_list" || list_failed || return 1
     
-    report_left_out "$left_out_list" "$current_dir" || list_failed || return 1
+    report_left_out "$left_out_list" "$current_dir"
     
     # Return filtered files via global variable
     FILTERED_FILES=("${filtered_files[@]}")

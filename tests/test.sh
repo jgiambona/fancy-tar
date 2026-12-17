@@ -1639,6 +1639,7 @@ ln -s ../sub "$lo/in/sub/to-dir"
 for lo_i in 1 2 3 4 5; do
   ln -s m.txt "$lo/many/l$lo_i"
 done
+cp -R "$lo/many" "$lo-outside"
 lo_head="Left out of the archive:"
 # Run the script in $lo on the arguments after $1 (the name of the case), $2 (the files wanted
 # in the archive, as Total files gives them) and $3 (how the one line must begin after lo_head;
@@ -1712,7 +1713,7 @@ lo_check "only links given" 1 "" "in/to file"
 lo_check "link given, ./" 3 "2 symbolic links" in "./in/to file"
 lo_check "link given, absolute" 3 "2 symbolic links" ./in "$lo/in/to file"
 lo_check "link given, through .." 3 "2 symbolic links" "$lo/in" "in/sub/../to file"
-lo_check "links given, absolute, outside the working directory" 2 "4 symbolic links" "$lo/../links{}/many" "$lo/many/l3"
+lo_check "links given, absolute, outside the working directory" 2 "4 symbolic links" "$lo-outside" "$lo/../links{}-outside/l3"
 lo_check "links given, two directories" 5 "6 symbolic links" in many "in/to file" many/l1
 mkdir -p "$lo/real/deep"
 echo r > "$lo/real/r.txt"
@@ -1731,24 +1732,39 @@ lo_check "--include, some" 2 "1 symbolic link" in --include "*.txt" --include "*
 echo in/a.txt > "$lo/list"
 lo_check "--files-from" 1 "" --files-from list
 lo_check "--files-from, input ignored" 1 "" in --files-from list
-# The archive is made, with exit 0, when the line cannot be written
-lo_status=0
-(cd "$lo" && "$script_path" in -o out/closed.tar.gz </dev/null >/dev/null 2>&-) || lo_status=$?
-if [ "$lo_status" -ne 0 ] || [ ! -s "$lo/out/closed.tar.gz" ]; then
-  echo "❌ Links left out with stderr closed test failed (status $lo_status)"
-  FAILED=1
-fi
+# The archive is made, with exit 0, when the line cannot be written: stderr is closed, cannot be
+# written or is a pipe nobody reads any more
+for lo_err in closed read-only pipe; do
+  rm -f "$lo/out/err.tar.gz"
+  lo_status=0
+  (
+    cd "$lo"
+    case $lo_err in
+      closed) exec 2>&- ;;
+      read-only) exec 2</dev/null ;;
+      pipe) exec 2> >(exec true); sleep 1 ;;
+    esac
+    "$script_path" in -o out/err.tar.gz </dev/null >/dev/null
+  ) || lo_status=$?
+  if [ "$lo_status" -ne 0 ] || [ "$(tar -tzf "$lo/out/err.tar.gz" 2>/dev/null | wc -l)" -ne 2 ]; then
+    echo "❌ Links left out with no usable stderr test failed ($lo_err: status $lo_status)"
+    FAILED=1
+  fi
+done
 # The list of the links is not archived when the temporary directory is in the source (macOS's
 # mktemp ignores TMPDIR, so one that does not is used)
 mkdir "$lo/many/tmp" "$lo/bin"
 printf '#!/bin/sh\n[ "$*" = -d ] && set -- -d "$TMPDIR/tmp.XXXXXX"\nexec %q "$@"\n' "$(type -P mktemp)" > "$lo/bin/mktemp"
 chmod +x "$lo/bin/mktemp"
 PATH="$lo/bin:$PATH" TMPDIR="$lo/many/tmp" lo_check "TMPDIR in the source" 1 "5 symbolic links" many
+printf '%s\n' in/a.txt 'many/tmp/*/*' > "$lo/list"
+PATH="$lo/bin:$PATH" TMPDIR="$lo/many/tmp" lo_check "TMPDIR in a --files-from pattern" 1 "" --files-from list
 # A name with a line break stops the run for a file, but this one is not archived
 ln -s m.txt "$lo/plain/$(printf 'two\nlines')"
 mkfifo "$lo/plain/pipe"
 lo_check "a FIFO, and a line break" 1 "1 symbolic link and 1 socket, FIFO or device" plain
 lo_names yes "plain/pipe" "\$'plain/two\nlines'"
+lo_check "a FIFO given too" 2 "1 symbolic link" plain plain/pipe
 mkfifo "$lo/plain/pipe2"
 lo_check "two FIFOs" 1 "1 symbolic link and 2 sockets, FIFOs or devices" plain
 # A directory with nothing but links: the line gives the reason for the error
