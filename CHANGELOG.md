@@ -51,6 +51,7 @@
 - **`--manifest` with a split tar** stops the run with exit 2 and nothing written when a command that finds or decompresses the parts fails as they are read back for the list of files. The manifest could lack files, and the run reported success. With `csvhash`, files also get their hash where SIGPIPE is ignored: a large archive gave `N/A (unreadable)` there. ([#127](https://github.com/jgiambona/fancy-tar/issues/127))
 - **Symbolic links in an input directory** are no longer left out without a word. As before, they are not archived, and neither are sockets, FIFOs and devices; now one line on stderr says how many there are and names up to three, and the README and man page say what to do instead. The exit status does not change. ([#129](https://github.com/jgiambona/fancy-tar/issues/129))
 - **`--manifest` with a tar made by GNU tar** lists every entry with its own size, date and attributes when the target of a symbolic link holds a line break. The run normally stopped with exit 2 and nothing written. ([#154](https://github.com/jgiambona/fancy-tar/issues/154))
+- **Options given as `--name=VALUE`** take the value as given. In a UTF-8 locale on Linux, a value that is not valid UTF-8 and has a backslash after a character cut short was changed, so fancy-tar used another value than the one given: `--files-from=NAME`, for one, said that the file does not exist. `--name VALUE` was right. ([#132](https://github.com/jgiambona/fancy-tar/issues/132))
 
 ## [1.9.0] - 2026-12-14
 
