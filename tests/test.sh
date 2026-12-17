@@ -1550,10 +1550,11 @@ else
     ff_fail "password"
     cat "$ff/stored" "$ff/out/o.zip.csv" 2>/dev/null || true
   fi
-  # p7zip may read a name that is not UTF-8 as another, which stops the run, but not for a FIFO
+  # p7zip 16.02 in a UTF-8 locale reads a name that is not UTF-8 as another, which stops the run,
+  # but not for a FIFO
   # (macOS's APFS has no such names)
   if mkfifo "$ff/in/"$'bad\xe9' 2>/dev/null; then
-    ff_run a.txt $'bad\xe9' --password Sekret77
+    LC_ALL=C.UTF-8 ff_run a.txt $'bad\xe9' --password Sekret77
     [ "$case_status" -eq 0 ] && [ -s "$ff/out/o.zip" ] && [[ "$ff_warning" == *"Left out of the archive:"*bad* ]] \
       || ff_fail "name not UTF-8"
   else
