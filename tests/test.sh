@@ -5176,7 +5176,9 @@ else
     if [ "$mo_want" = refused ]; then
       [ "$mo_status" -eq 2 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$mo_before" ] || mo_bad+=" (something was left)"
-      grep -q 'another place than the output path' "$mo/run.log" \
+      mo_why="This 7z reads"
+      [ "$mo_tool" != broken ] || mo_why="Could not find out how"
+      grep -q "$mo_why.*another place than the output path" "$mo/run.log" \
         && grep -vF /.fancy-tar. "$mo/run.log" | grep '^   \$.*\\351' | grep -qE "/(o|x\\\\351)\.(7z|zip)'\$" || mo_bad+=" (message)"
     else
       [ "$mo_status" -eq 0 ] || mo_bad+=" (status $mo_status)"
