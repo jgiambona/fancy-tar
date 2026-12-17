@@ -475,6 +475,16 @@ fancy-tar project/ --debug --exclude="*.log" -o debug_filtered.tar.gz
 fancy-tar project/src project/docs project/README.md -o project.tar.gz
 ```
 
+**Symbolic links in directories:** fancy-tar archives the regular files in the directories you give. Symbolic links in them are not archived, in any format, and neither are sockets, FIFOs, devices and empty directories. When there are links, sockets, FIFOs or devices, a line on stderr says how many were left out and names up to three; the exit status stays 0. Those that `--exclude` or `--include` leaves out are not counted.
+
+To archive a link to a file, give the link as an input as well. A tar stores it as a link, `--zip` stores the file it points to, and 7z (`--7z`, or `--zip` with a password) does one or the other, depending on its version:
+
+```sh
+fancy-tar project project/current.log -o project.tar.gz
+```
+
+For a link to a directory given as an input, the files of that directory are archived, not the link, and a link that points to nothing is refused. To keep every link of a directory as a link, use tar itself: `tar -czf project.tar.gz project`.
+
 **Format for --files-from:**
 - Each line should contain a file path or glob pattern (e.g., `src/*.c`)
 - Blank lines and lines starting with `#` are ignored

@@ -16,6 +16,10 @@ fancy-tar, fancytar, ftar \- A modern, feature-rich tar wrapper with progress ba
 .SH DESCRIPTION
 .B fancy-tar
 is a modern wrapper around GNU tar that adds progress bars, encryption, and parallel compression support. It automatically uses parallel compression tools when available to speed up compression operations.
+.PP
+The regular files in the directories given are archived. Symbolic links in them are not, in any format, and neither are sockets, FIFOs, devices and empty directories. When there are links, sockets, FIFOs or devices, a line on stderr says how many were left out and names up to three; the exit status stays 0. Those that \-\-exclude or \-\-include leaves out are not counted. To archive a link to a file, give the link as an input as well: a tar stores it as a link, \-\-zip stores the file it points to, and 7z (\-\-7z, or \-\-zip with a password) does one or the other, depending on its version. For a link to a directory given as an input, the files of that directory are archived, not the link, and a link that points to nothing is refused. To keep every link of a directory as a link, use
+.BR tar (1)
+itself.
 .SH COMPRESSION
 The tool supports multiple compression methods and automatically uses parallel versions when available:
 .TP
