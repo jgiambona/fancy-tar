@@ -4531,12 +4531,12 @@ while IFS='|' read -r cn_case cn_opts cn_need; do
     cn_del_hash=$(printf '%s\n' "$cn_exact" | LC_ALL=C sed -n "s/^del$cn_del|//p")
     case "$cn_del_shown" in
       "") cn_want+=$'\n'"del?|$cn_note"$'\n'"del?|$cn_note" ;;
-      'del??') cn_want+=$'\n'"$cn_qm"$'\n'"del??|N/A (unreadable)" ;;
+      'del??') cn_want+=$'\n'"$cn_qm"$'\n'"del??|$cn_note" ;;
       *) cn_want+=$'\n'"$cn_qm"$'\n'"$cn_del_shown|$cn_del_hash" ;;
     esac
     # (b\sl is read by 7z alone)
     cn_rows=$(printf '%s\n' "$cn_rows" | LC_ALL=C grep -v '^b\\sl|' || true)
-    echo "$cn_out" | grep -q "may show their names changed" || cn_status="$cn_status, no warning"
+    echo "$cn_out" | grep -q "may not be exact: unzip can show" || cn_status="$cn_status, no warning"
   fi
   cn_want=$(printf '%s\n' "$cn_want" | LC_ALL=C sort)
   if [ "$cn_status" != 0 ] || [ "$cn_rows" != "$cn_want" ]; then
@@ -4552,6 +4552,117 @@ zip-no-7z|--zip|zip
 zip-no-7z-utf8|--zip|zip
 zip-7z-fails|--zip|zip
 EOF
+# Every format says how many names may not be exact, also for a zip with a password, and only
+# csvhash speaks of hashes (#104). Here a 7z that lists other names leaves unzip's: t^Ib and q?
+# count, plain does not (q? is exact, but looks like a changed name; unzip finds it, so it has
+# its hash).
+ne="$TMP/name-notice"
+rm -rf "$ne" && mkdir -p "$ne/in" "$ne/bin"
+ne_7z=$(command -v 7z || true)
+ne_made=true
+for ne_name in $'t\tb' 'q?' plain; do
+  { printf x > "$ne/in/$ne_name"; } 2>/dev/null || ne_made=false
+done
+cat > "$ne/bin/7z" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" -slt "*) "$ne_7z" "\$@" | sed 's/^Path = [tq].*/Path = other/' ;;
+  *) exec "$ne_7z" "\$@" ;;
+esac
+EOF
+chmod +x "$ne/bin/7z"
+while IFS='|' read -r ne_format ne_opts ne_want; do
+  if [ "$ne_made" = false ] || [ -n "$(missing_for zip)" ]; then
+    echo "ℹ️  Skipped inexact name notice test ($ne_format $ne_opts: no zip, unzip or 7z, or a name cannot be made here)"
+    continue
+  fi
+  rm -f "$ne"/o.zip*
+  ne_status=0
+  ne_out=$(cd "$ne/in" && PATH="$PWD/../bin:$PATH" "$script_path" $'t\tb' 'q?' plain --zip $ne_opts --manifest "$ne_format" \
+    -o ../o.zip </dev/null 2>&1) || ne_status=$?
+  ne_got=$(echo "$ne_out" | sed -n 's/.*  \([0-9]*\) name(s) in the manifest may not be exact: unzip.*/\1 names/p
+    s/^   \([0-9]*\) file(s) have no SHA256 .*/\1 hashes/p' | tr '\n' ' ')
+  if [ "$ne_status" -ne 0 ] || [ "$ne_got" != "$ne_want " ] || ! grep -qF 't^Ib' "$ne"/o.zip.*; then
+    echo "❌ Inexact name notice test failed ($ne_format $ne_opts: status $ne_status, got '$ne_got')"
+    echo "$ne_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+text||2 names
+tree||2 names
+csv||2 names
+csvhash||2 names 1 hashes
+text|--password=pw|2 names
+csvhash|--password=pw|2 names
+EOF
+# In an ASCII locale unzip can show é as ?? or as #U00e9 (a zip 7z made, on Fedora): a name that
+# is not in the manifest as stored is counted, and csvhash does not call its file unreadable
+ne_cafe=$'caf\xc3\xa9'
+rm -rf "$ne/in" && mkdir -p "$ne/in"
+{ printf x > "$ne/in/$ne_cafe"; } 2>/dev/null || ne_made=false
+for ne_opts in "" --password=pw; do
+  if [ "$ne_made" = false ] || [ -n "$(missing_for zip)" ]; then
+    echo "ℹ️  Skipped inexact name in an ASCII locale test ($ne_opts: no zip, unzip or 7z, or a name cannot be made here)"
+    continue
+  fi
+  rm -f "$ne"/o.zip*
+  ne_status=0
+  ne_out=$(cd "$ne/in" && LC_ALL=C "$script_path" "$ne_cafe" --zip $ne_opts --manifest csvhash -o ../o.zip </dev/null 2>&1) || ne_status=$?
+  ne_want=1
+  LC_ALL=C grep -q "^$ne_cafe," "$ne/o.zip.csv" 2>/dev/null && ne_want=0
+  ne_got=$(echo "$ne_out" | grep -c ' 1 name(s) in the manifest may not be exact: unzip' || true)
+  if [ "$ne_status" -ne 0 ] || [ "$ne_got" != "$ne_want" ] || grep -q unreadable "$ne/o.zip.csv"; then
+    echo "❌ Inexact name in an ASCII locale test failed ($ne_opts: status $ne_status, notices $ne_got, not $ne_want)"
+    echo "$ne_out" | tail -3
+    FAILED=1
+  fi
+done
+# A split zip's names come from 7z, which may list one that is not ASCII otherwise than zip
+# stored it (as p7zip does): the notice counts those, and no name listed as stored. Where zip
+# cannot list the set, a name that is not ASCII counts either way. The 7z here lists that name
+# as ne_lists says. (big: zip_is_complete counts a set zip -sf fails on only with two parts)
+ne_zip=$(command -v zip || true)
+rm -rf "$ne/in" && mkdir -p "$ne/in/sub"
+for ne_name in "$ne_cafe" $'t\tb' '^It' 'q?' 'b\sl' sub/plain; do
+  { printf x > "$ne/in/$ne_name"; } 2>/dev/null || ne_made=false
+done
+head -c 100000 /dev/urandom > "$ne/in/big"
+cat > "$ne/bin/7z" <<EOF
+#!/bin/sh
+case " \$* " in
+  *" -slt "*) "$ne_7z" "\$@" | LC_ALL=C sed "s/^Path = caf.*/Path = \$ne_lists/" ;;
+  *) exec "$ne_7z" "\$@" ;;
+esac
+EOF
+cat > "$ne/bin/zip" <<EOF
+#!/bin/sh
+[ -n "\$ne_no_sf" ] && [ "\$1" = -sf ] && exit 1
+exec "$ne_zip" "\$@"
+EOF
+chmod +x "$ne/bin/7z" "$ne/bin/zip"
+for ne_case in exact changed no-sf; do
+  if [ "$ne_made" = false ] || [ -z "$ne_7z" ] || [ -z "$ne_zip" ]; then
+    echo "ℹ️  Skipped split zip name notice test ($ne_case: no zip or 7z, or a name cannot be made here)"
+    continue
+  fi
+  ne_lists=$ne_cafe ne_no_sf="" ne_want=1
+  case "$ne_case" in
+    exact) ne_want="" ;;
+    changed) ne_lists=$'caf\xc3\x83\xc2\xa9' ;;
+    no-sf) ne_no_sf=1 ;;
+  esac
+  rm -f "$ne"/o.z*
+  ne_status=0
+  ne_out=$(cd "$ne/in" && ne_lists="$ne_lists" ne_no_sf=$ne_no_sf PATH="$PWD/../bin:$PATH" "$script_path" . --zip --split-size=64K \
+    --manifest text -o ../o.zip </dev/null 2>&1) || ne_status=$?
+  ne_got=$(echo "$ne_out" | sed -n 's/.*  \([0-9]*\) name(s) in the manifest may not be exact: 7z.*/\1/p')
+  if [ "$ne_status" -ne 0 ] || [ "$ne_got" != "$ne_want" ] || ! LC_ALL=C grep -qF "$ne_lists" "$ne/o.zip.txt"; then
+    echo "❌ Split zip name notice test failed ($ne_case: status $ne_status, got '$ne_got')"
+    echo "$ne_out" | tail -3
+    FAILED=1
+  fi
+done
+rm -rf "$ne"
 # In a UTF-8 locale, where Linux's unzip takes DEL for the bytes C1 BF: a DEL name alone gets
 # its exact name and hash, also beside one unzip may show the same way (d??); a name holding
 # C1 BF, as a GBK one can, keeps its hash where unzip shows it as it is; and beside a DEL name

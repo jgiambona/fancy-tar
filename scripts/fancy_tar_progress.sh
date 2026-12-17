@@ -1187,9 +1187,12 @@ write_manifest() {
     # One listing of the archive gives every row: m_path, m_csize (compressed size),
     # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order, and
     # m_link, the member a tar hard link names. m_note gives a reason a member has no hash,
-    # for a zip member whose name could not be read exactly. The listings are kept in
-    # memory, not written out.
-    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_note=( )
+    # for a zip member whose name could not be read exactly, and m_doubt the same reason for
+    # one whose name may be exact: it has no hash only if no member is found by it. inexact
+    # counts both, for the notice every format gets. The listings are kept in memory, not
+    # written out.
+    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_note=( ) m_doubt=( )
+    local inexact=0
     local gnu_tar=false bsd_tar=false
     tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true
     tar --version 2>/dev/null | grep -q bsdtar && bsd_tar=true
@@ -1264,6 +1267,23 @@ write_manifest() {
                 sub(/^Attributes = /, "") { attr = $0; next }
                 sub(/^Folder = /, "") { folder = $0; next }
                 END { flush() }')
+            # 7z can list a name in a split zip that is not ASCII otherwise than zip stored it
+            # (p7zip 16.02 in a UTF-8 locale gives caf\xe9.txt as café.txt, and 17.05 on macOS
+            # splits an é in two). zip -sf gives the names as stored, in the same order, but
+            # for control characters (a tab as ^I). Where it cannot read the set, all names
+            # that are not ASCII count.
+            if [[ "$archive" == *.zip ]]; then
+                inexact=$(LC_ALL=C awk '
+                    function plain(s) { gsub(/\^[@-_]|[\001-\037]/, "^", s); return s }
+                    FILENAME == ARGV[1] { if (sub(/^  /, "")) stored[++n] = $0; next }
+                    { k++; if (($0 stored[k]) ~ /[\200-\377]/ && plain($0) != plain(stored[k])) count++ }
+                    END { print count + 0 }' <(zip -sf "$read" </dev/null 2>/dev/null) \
+                    <(for ((i = 0; i < ${#m_path[@]}; i++)); do
+                        name=${m_path[$i]}
+                        [ "${m_type[$i]}" = directory ] && name+=/
+                        printf '%s\n' "$name"
+                    done))
+            fi
         else
             listed=false
         fi
@@ -1309,9 +1329,11 @@ write_manifest() {
             # member the same way, as a lookup by that form could read the other member. A name
             # that itself holds C1 BF (as in GBK) is found by them too, so where unzip shows
             # two names alike with those bytes, or as ?? when 7z does not give the other one as
-            # ??, neither lookup is safe and they get no hash.
+            # ??, neither lookup is safe and they get no hash. In an ASCII locale unzip shows a
+            # name marked as UTF-8 with #U and the character's code (é as #U00e9).
             if [ "$listed" = true ] \
-                && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$listing" == *$'\xc1\xbf'* ]]; then
+                && [[ "$listing" == *'^'* || "$listing" == *'?'* || "$listing" == *$'\xc1\xbf'* \
+                    || "$listing" == *'#'[UL][0-9a-f]* ]]; then
                 local named="" line_note="name not exactly readable without 7z"
                 if command -v 7z >/dev/null 2>&1; then
                     line_note="name not exactly readable"
@@ -1320,11 +1342,11 @@ write_manifest() {
                 m_path=( )
                 while { IFS= LC_ALL=C read -r line; } 2>/dev/null; do
                     m_path+=("${line#?}")
-                    if [ "${line:0:1}" = "?" ]; then
-                        m_note+=("$line_note")
-                    else
-                        m_note+=("")
-                    fi
+                    case "${line:0:1}" in
+                        '?') m_note+=("$line_note") m_doubt+=("") inexact=$((inexact + 1)) ;;
+                        '~') m_note+=("") m_doubt+=("$line_note") inexact=$((inexact + 1)) ;;
+                        *) m_note+=("") m_doubt+=("") ;;
+                    esac
                 done < <(LC_ALL=C awk '
                     BEGIN { for (k = 1; k < 32; k++) ctl[sprintf("%c", k)] = "^" sprintf("%c", k + 64) }
                     function shown(s, del,   out, k, c) {
@@ -1357,7 +1379,9 @@ write_manifest() {
                                     continue
                                 }
                             }
-                            print ((unz[k] ~ /\^[@-_]/ || seen[unz[k]] > 1) ? "?" : "=") unz[k]
+                            if (unz[k] ~ /\^[@-_]/ || seen[unz[k]] > 1) mark = "?"
+                            else mark = (unz[k] ~ /[?]|\301\277|#[UL][0-9a-f]/) ? "~" : "="
+                            print mark unz[k]
                         }
                     }' <(printf '%s\n' "$named") <(printf '%s\n' "$listing"))
                 [ "${#m_path[@]}" -eq "$n" ] || listed=false
@@ -1460,7 +1484,7 @@ write_manifest() {
     # with *, ? and [ in brackets (it cannot take a \, which 7z reads from a zip); 7z from a
     # list file with -spd, which also takes a name starting with - or @
     member_stream() {
-        local name="$1" quoted="" c k
+        local name="$1" quoted="" c k status
         if [ "$kind" = tar ]; then
             if [ "$gnu_tar" = true ]; then
                 # (--no-unquote: it would read a backslash in the name as an escape)
@@ -1487,8 +1511,9 @@ write_manifest() {
             done
             $seven_zip_env unzip -p "$read" "$quoted" && return
             # 11: no such member. In a UTF-8 locale Linux's unzip finds DEL only as C1 BF
-            [ $? -eq 11 ] && [[ "$name" == *$'\177'* ]] \
-                && $seven_zip_env unzip -p "$read" "${quoted//$'\177'/$'\xc1\xbf'}"
+            status=$?
+            [ "$status" -eq 11 ] && [[ "$name" == *$'\177'* ]] || return "$status"
+            $seven_zip_env unzip -p "$read" "${quoted//$'\177'/$'\xc1\xbf'}"
         elif [[ "$name" == -* ]] || [[ "$name" == @* && "$name" =~ [[:space:]]$ ]]; then
             # As -i!name, as 7z reads -name as a switch and @name as a list file. A list file
             # would trim a space at its end ("-a " read as "-a").
@@ -1534,7 +1559,7 @@ write_manifest() {
         local header="Path,Compressed Size,Uncompressed Size,Compression Ratio,File Type,Depth,Attributes,Timestamp"
         [[ "$format" == "csvhash" ]] && header="$header,SHA256"
         echo "$header" > "$built" || wrote=false
-        local f type depth attr usize csize ratio sha256 row source hash_tool no_tool=0 inexact=0
+        local f type depth attr usize csize ratio sha256 row source hash_tool no_tool=0 no_name=0 hash_status
         hash_tool=$(sha256_command)
         for ((i = 0; i < ${#m_path[@]}; i++)); do
             f=${m_path[$i]}
@@ -1571,18 +1596,27 @@ write_manifest() {
                     sha256="N/A ($type)"
                 elif [ -n "${m_note[$i]:-}" ]; then
                     sha256="N/A (${m_note[$i]})"
-                    inexact=$((inexact + 1))
+                    no_name=$((no_name + 1))
                 elif [ -z "$hash_tool" ]; then
                     sha256="N/A (no hash tool)"
                     no_tool=$((no_tool + 1))
                 else
-                    sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | sha256_hex) || sha256=""
+                    hash_status=0
+                    sha256=$(set -o pipefail; member_stream "$source" 2>/dev/null | sha256_hex) || hash_status=$?
+                    [ "$hash_status" -eq 0 ] || sha256=""
                     # A tool that matched no member may still exit 0, giving the hash of
                     # nothing: a file listed with a size cannot have it
                     if [ -z "$sha256" ] || { [ "$sha256" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] \
                         && [[ "$usize" =~ ^[0-9]+$ ]] && [ "$usize" -gt 0 ]; }; then
-                        sha256="N/A (unreadable)"
-                        unreadable=$((unreadable + 1))
+                        # Not found by a name that may be changed (unzip exits 11, and 7z gives
+                        # nothing with status 0): the name is the reason, not the file
+                        if [ -n "${m_doubt[$i]:-}" ] && { [ "$hash_status" -eq 11 ] || [ "$hash_status" -eq 0 ]; }; then
+                            sha256="N/A (${m_doubt[$i]})"
+                            no_name=$((no_name + 1))
+                        else
+                            sha256="N/A (unreadable)"
+                            unreadable=$((unreadable + 1))
+                        fi
                     fi
                 fi
                 row="$row,$(csv_field "$sha256")"
@@ -1629,8 +1663,15 @@ write_manifest() {
     if [ "$copied" = true ] && [ "$unreadable" -gt 0 ]; then
         echo "⚠️  $unreadable file(s) have no SHA256 in the manifest: they could not be read back from the archive."
     fi
-    if [ "$copied" = true ] && [ "${inexact:-0}" -gt 0 ]; then
-        echo "⚠️  $inexact file(s) have no SHA256 in the manifest: unzip's listing may show their names changed (a tab as ^I, DEL as ?), and 7z did not give them as stored."
+    if [ "$copied" = true ] && [ "$inexact" -gt 0 ]; then
+        if [ "$kind" = 7z ]; then
+            echo "⚠️  $inexact name(s) in the manifest may not be exact: 7z can list a name that is not ASCII otherwise than zip stored it in a split zip."
+        else
+            echo "⚠️  $inexact name(s) in the manifest may not be exact: unzip can show a name changed (a tab as ^I, DEL as ?), and 7z did not give them as stored."
+        fi
+        if [ "${no_name:-0}" -gt 0 ]; then
+            echo "   $no_name file(s) have no SHA256 for that reason."
+        fi
     fi
     if [ "$copied" = true ] && [ "${no_tool:-0}" -gt 0 ]; then
         echo "⚠️  $no_tool file(s) have no SHA256 in the manifest: sha256sum, shasum or openssl is needed, and none is installed."
