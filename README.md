@@ -243,7 +243,9 @@ While it runs, fancy-tar builds the archive and every file it writes beside it (
 
 fancy-tar exits 0 on success and 2 on any failure; after a failure nothing is written to the output names, and with `--force` the old files are kept. A file that is deleted after fancy-tar lists it and before it is archived is a failure in every format, and so is a directory that cannot be listed completely. (A device or FIFO output is written as the archive is made, so it may have received part of it.) When zip or 7z fails on an unsplit archive, its exit status and the last 20 lines of its warnings and errors are printed; `--debug` keeps its whole log instead. (A failed split run prints all of its output.) An interrupted run (Ctrl-C, `SIGTERM`, `SIGHUP`) exits 128 plus the signal number. It exits 1 when the archive was written but tar reported a problem with the files: a file changed or shrank while tar read it (GNU tar's own exit 1). That archive, with its `.sha256` and manifest, is kept, but the files concerned may be incomplete in it (a file that shrank is padded with zeros).
 
-**Tip:** If you do not specify <kbd>--zip</kbd> or <kbd>--7z</kbd>, the default output is a tar archive (with gzip compression if available). The default options tar reads from `TAR_OPTIONS` (GNU tar), `TAR_WRITER_OPTIONS` and `TAR_READER_OPTIONS` (bsdtar) do not apply.
+**Tip:** If you do not specify <kbd>--zip</kbd> or <kbd>--7z</kbd>, the default output is a tar archive (with gzip compression if available).
+
+fancy-tar ignores the default options tar reads from the environment: `TAR_OPTIONS` (GNU tar), `TAR_WRITER_OPTIONS` and `TAR_READER_OPTIONS` (bsdtar).
 
 ### Option Compatibility by Compression Method
 

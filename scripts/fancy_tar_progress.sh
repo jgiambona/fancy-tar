@@ -5,9 +5,9 @@ VERSION="1.9.0"
 # delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
 unset ZIPOPT ZIP
 
-# So does tar: GNU tar from TAR_OPTIONS (--exclude leaves files out, --remove-files deletes them),
-# bsdtar from the other two (an option it does not know fails the run, and some change the names
-# that are stored or listed)
+# tar takes default options from these, which do not apply either. GNU tar reads TAR_OPTIONS
+# (--exclude would leave files out, --remove-files would delete the files archived), bsdtar the
+# other two (an option it does not know fails the run, and some change the names listed).
 unset TAR_OPTIONS TAR_WRITER_OPTIONS TAR_READER_OPTIONS
 
 # gawk would keep its variables there from one run to the next, so the names of an earlier run

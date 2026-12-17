@@ -21,7 +21,7 @@ The regular files in the directories given are archived. Symbolic links in them 
 .BR tar (1)
 itself.
 .PP
-The default options tar reads from the TAR_OPTIONS (GNU tar), TAR_WRITER_OPTIONS and TAR_READER_OPTIONS (bsdtar) environment variables do not apply.
+fancy\-tar ignores the default options tar reads from the environment: TAR_OPTIONS (GNU tar), TAR_WRITER_OPTIONS and TAR_READER_OPTIONS (bsdtar).
 .SH COMPRESSION
 The tool supports multiple compression methods and automatically uses parallel versions when available:
 .TP
