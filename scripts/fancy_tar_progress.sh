@@ -3291,18 +3291,18 @@ read_key_file() {
     fi
     # Read the first line and strip whitespace, by byte: macOS's tr stops at a byte that is not
     # valid in the locale. (With <, as head takes - for stdin.) A shell variable cannot hold a
-    # NUL byte, so a key with one is refused.
-    local nuls
-    if ! nuls=$(set -o pipefail; LC_ALL=C head -n 1 < "$file" | LC_ALL=C tr -dc '\000' | wc -c) \
-        || ! password=$(set -o pipefail; LC_ALL=C head -n 1 < "$file" | LC_ALL=C tr -d '\000\r\n\t '); then
+    # NUL byte, so a key with one is refused: it is made a CR, of which none is left by then.
+    if ! password=$(set -o pipefail; LC_ALL=C head -n 1 < "$file" | LC_ALL=C tr -d '\r\n\t ' | LC_ALL=C tr '\000' '\r'); then
         echo "Error: Could not read key file '$file'"
         exit 2
     fi
-    if [ "$nuls" -ne 0 ]; then
-        echo "Error: The key in '$file' holds a NUL byte, which a password cannot: the file may be"
-        echo "       binary or UTF-16 text. Use a key file in plain text (UTF-8)."
-        exit 2
-    fi
+    case "$password" in
+        *$'\r'*)
+            echo "Error: The key in '$file' holds a NUL byte, which a password cannot: the file may be"
+            echo "       binary or UTF-16 text. Use a key file in plain text (UTF-8)."
+            exit 2
+            ;;
+    esac
     if [ -z "$password" ]; then
         echo "Error: Key file '$file' is empty or contains only whitespace"
         exit 2

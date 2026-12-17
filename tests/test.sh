@@ -2986,13 +2986,15 @@ else
     fi
     perl -e 'alarm 60; exec @ARGV' "${pty[@]}" </dev/null >/dev/null 2>&1 || true
     # Without setsid and perl 7z cannot be run without the terminal: the run must refuse,
-    # whether the password is given or is to be prompted for (--7z --encrypt)
-    for how in key prompt; do
-      [ "$how" = prompt ] && [ "$name" = zip ] && continue
-      pw_opts=(--key-file "$TMP/key.txt")
-      [ "$how" = prompt ] && pw_opts=(--encrypt)
+    # whether the password is given or is to be prompted for (--7z --encrypt), and also for a
+    # split set named .7z without --7z
+    for how in key prompt split; do
+      [ "$how" != key ] && [ "$name" = zip ] && continue
+      pw_opts=("--$name" --key-file "$TMP/key.txt")
+      [ "$how" = prompt ] && pw_opts=("--$name" --encrypt)
+      [ "$how" = split ] && pw_opts=(--split-size=1M --key-file "$TMP/key.txt")
       out="$TMP/nohelper-$how.$name"
-      nohelper="PATH=$(printf '%q' "$(path_without setsid perl)") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "--$name" "${pw_opts[@]}" -o "$out") > $(printf '%q' "$out.out") 2>&1"
+      nohelper="PATH=$(printf '%q' "$(path_without setsid perl)") $(printf '%q ' "$PWD/$SCRIPT" "$TMP/sample.txt" "${pw_opts[@]}" -o "$out") > $(printf '%q' "$out.out") 2>&1"
       if script --version 2>/dev/null | grep -q util-linux; then
         nohelper_pty=(script -qec "$nohelper" /dev/null)
       else
@@ -3365,6 +3367,13 @@ if command -v openssl >/dev/null 2>&1; then
     echo "❌ Key file named - test failed"
     FAILED=1
   fi
+  # One given as a descriptor is read once (macOS reads on from there the second time)
+  mkdir "$kb/fd"
+  $SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file=/dev/fd/3 -o "$kb/fd/k.tar.gz" 3< "$TMP/key.txt" </dev/null >/dev/null 2>&1 || true
+  if ! opens_with 'openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt' key-bytes/fd/k.tar.gz "$secret"; then
+    echo "❌ Key file given as a descriptor test failed"
+    FAILED=1
+  fi
 fi
 
 # A tar is encrypted only with --encrypt: a password without it is refused before anything is
@@ -3415,6 +3424,17 @@ if [ -z "$(missing_for 7z)" ]; then
   if [ "$ne_status" -ne 0 ] || opens_with '7z t -pwrong "$ARCHIVE"' no-encrypt/renamed/_1.7z.001 - \
     || ! opens_with '7z t -ppw "$ARCHIVE"' no-encrypt/renamed/_1.7z.001 -; then
     echo "❌ Renamed split 7z test failed (status $ne_status: $(ls -A "$ne/renamed" | tr '\n' ' '))"
+    FAILED=1
+  fi
+fi
+# So is one named only .zip still a zip
+if command -v zip >/dev/null 2>&1; then
+  mkdir "$ne/renamed-zip"
+  echo old > "$ne/renamed-zip/.zip"
+  ne_status=0
+  $SCRIPT "$TMP/sample.txt" --split-size=64K --no-prompt -o "$ne/renamed-zip/.zip" </dev/null >/dev/null 2>&1 || ne_status=$?
+  if [ "$ne_status" -ne 0 ] || ! (cd "$ne/renamed-zip" && zip -sf _1.zip) 2>/dev/null | grep -q sample.txt; then
+    echo "❌ Renamed split zip test failed (status $ne_status: $(ls -A "$ne/renamed-zip" | tr '\n' ' '))"
     FAILED=1
   fi
 fi
