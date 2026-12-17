@@ -603,7 +603,7 @@ decrypt_command() {
 # twice is stored once, also when given as - and ./- (other names given with and without ./
 # zip refuses).
 zip_is_complete() {
-    local f expected stored files=( ) skipped=( )
+    local f expected stored status=0 files=( ) skipped=( )
     for f in "${FILTERED_FILES[@]}"; do
         if [ -e "$f" ] && [ ! -f "$f" ] && [ ! -d "$f" ]; then
             skipped+=("$f")
@@ -619,13 +619,71 @@ zip_is_complete() {
     fi
     expected=$(set -o pipefail; printf '%s\n' "${files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
     stored=$(set -o pipefail; zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1) || stored=""
-    if [ -z "$expected" ] || [ -z "$stored" ]; then
+    if [ -z "$stored" ]; then
+        stored=$(split_zip_count "$1") || status=$?
+    fi
+    if [ "$status" -eq 2 ]; then
+        echo "Error: zip wrote a wrong part number in this split zip, so 7z could not open it."
+        echo "   This depends on where the last part starts: try another --split-size."
+        return 1
+    elif [ -z "$expected" ] || [ -z "$stored" ]; then
         echo "Error: Could not count the files in the zip archive."
         return 1
     elif [ "$stored" -lt "$expected" ]; then
         echo "Error: zip left $((expected - stored)) of $((expected)) files out of the archive."
         return 1
     fi
+}
+
+# Print the number in $2 bytes, the lowest first, from index $1 of the caller's array end
+end_number() {
+    local i n=0
+    for ((i = $1 + $2 - 1; i >= $1; i--)); do
+        n=$((n * 256 + ${end[i]}))
+    done
+    echo "$n"
+}
+
+# Print how many entries split zip $1 has by its end record, the last 22 bytes (zip writes no
+# comment after it), or fail when the record does not agree with the parts. zip -sf fails on
+# some good sets: when the first header of the list of files (the central directory) does not
+# fit in a part, zip starts the next part with it, but records the end of the part before
+# (#142). With more than 65,535 files, or an offset of 4 GB, the numbers are in a zip64 record
+# (56 bytes), which zip writes before its locator (20 bytes) and the end record, all in one
+# part. Fails with 2 when the record has another part number than its own, as zip writes it
+# when only the end records fall in the last part: no 7z opens such a set.
+split_zip_count() {
+    local f size parts=( ) end e last first entries length offset after=22 left=0 i header
+    while IFS= read -r -d '' f; do
+        parts+=("$f")
+    done < <(numbered_parts "${1%.zip}.z" 2)
+    last=${#parts[@]}
+    [ "$last" -gt 0 ] || return 1
+    parts+=("$1")
+    end=( $(tail -c 98 2>/dev/null < "$1" | od -An -v -tu1) )
+    e=$((${#end[@]} - 22))
+    [ "$e" -ge 0 ] && [ "${end[*]:e:4}" = "80 75 5 6" ] || return 1
+    [ "$(end_number $((e + 4)) 2)" -eq "$last" ] || return 2
+    if [ "$e" -eq 76 ] && [ "${end[*]:56:4}" = "80 75 6 7" ]; then
+        [ "${end[*]:0:4}" = "80 75 6 6" ] || return 1
+        [ "$(end_number 16 4)" -eq "$last" ] || return 2
+        first=$(end_number 20 4) entries=$(end_number 32 8)
+        length=$(end_number 40 8) offset=$(end_number 48 8) after=98
+    else
+        first=$(end_number $((e + 6)) 2) entries=$(end_number $((e + 10)) 2)
+        length=$(end_number $((e + 12)) 4) offset=$(end_number $((e + 16)) 4)
+    fi
+    # The list must end where the end records start, and start where the record says: there, or
+    # at the start of the next part
+    for ((i = first; i <= last; i++)); do
+        size=$(file_size "${parts[i]}")
+        [ "$size" != "?" ] || return 1
+        left=$((left + size))
+    done
+    [ $((left - offset)) -eq $((length + after)) ] || return 1
+    header=( $({ tail -c +$((offset + 1)) "${parts[first]}"; [ "$first" -eq "$last" ] || cat "${parts[first + 1]}"; } 2>/dev/null | head -c 4 | od -An -v -tu1) )
+    [ "${header[*]}" = "80 75 1 2" ] || return 1
+    echo "$entries"
 }
 
 # Check in the output of "7z a", file $1, that 7z found every file to archive: $2 has their

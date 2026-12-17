@@ -545,7 +545,7 @@ After splitting, the script prints clear instructions for reassembling and extra
   7z x split.zip
   # (Make sure all .z01, .z02, ... parts are present in the same directory)
   ```
-  unzip cannot read a split zip, and joining one with `zip -s 0` or `zip -F` can produce a damaged archive, so use 7z. p7zip 16.02 (Ubuntu 22.04) cannot open a set whose list of files starts before the last part, as it can with many files, small parts or a short last part: use p7zip 17.05 or a current 7-Zip. fancy-tar says so when it makes such a set. `--manifest` needs to read the set too, so it fails there with p7zip 16.02.
+  unzip cannot read a split zip, and joining one with `zip -s 0` or `zip -F` can produce a damaged archive, so use 7z. p7zip 16.02 (Ubuntu 22.04) cannot open a set whose list of files starts before the last part, as it can with many files, small parts or a short last part: use p7zip 17.05 or a current 7-Zip. fancy-tar says so when it makes such a set. `--manifest` needs to read the set too, so it fails there with p7zip 16.02. Rarely, when the last part holds only the end of the zip's own records, zip writes a set that no 7z opens: fancy-tar then exits 2 and writes nothing, and another `--split-size` helps.
 
 #### Verification
 
