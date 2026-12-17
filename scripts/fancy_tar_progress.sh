@@ -238,13 +238,16 @@ is_wide_tar_suffix() {
 tar_split_parts() {
     local pat f globs LC_ALL=C
     globs=$(tar_part_globs "$1") || return 1
-    [ -n "$globs" ] || return 0
     shopt -s nullglob
-    while IFS= read -r pat; do
+    # (line by line, without a here-document, which may need a temporary file)
+    while [ -n "$globs" ]; do
+        pat=${globs%%$'\n'*}
+        globs=${globs#"$pat"}
+        globs=${globs#$'\n'}
         for f in "$1".$pat; do
             printf '%s\0' "$f"
         done
-    done <<< "$globs" || return 1
+    done
     shopt -u nullglob
 }
 
@@ -1401,7 +1404,7 @@ write_manifest() {
             i=0
             local target j
             while { IFS= LC_ALL=C read -r line; } 2>/dev/null; do
-                [ "$i" -lt "$n" ] || { listed=false; break; }
+                [ "$i" -lt "$n" ] || break
                 [[ "$line" == *" ${m_path[$i]}"* ]] || { listed=false; break; }
                 set -f
                 set -- $line
@@ -1434,7 +1437,8 @@ write_manifest() {
                 esac
                 i=$((i + 1))
             done < <(printf '%s\n' "$long")
-            [ "$i" -eq "$n" ] || listed=false
+            # (no names at all: the printf for them could not be started)
+            [ "$n" -gt 0 ] && [ "$i" -eq "$n" ] || listed=false
             # The -tv lines are matched above by the escaped names; the manifest gives the
             # names as stored
             if [ "$listed" = true ] && [ "$bsd_tar" = true ] && [[ "$listing$long" == *'\'* ]]; then
