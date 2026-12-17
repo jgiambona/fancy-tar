@@ -1233,12 +1233,13 @@ write_manifest() {
 
     # One listing of the archive gives every row: m_path, m_csize (compressed size),
     # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order, and
-    # m_link, the member a tar hard link names. m_mark says how far the name of a zip's member
+    # m_link, the member a tar hard link names, and m_holds, the type of that member (a link to
+    # a link: of the first). m_mark says how far the name of a zip's member
     # can be trusted: = exact, ? not exact (it gets no hash), ~ perhaps not exact (no hash only
     # if no member is found by it). inexact counts the ? and ~ ones, for the notice every
     # format gets, and name_note is the reason csvhash gives. The listings are kept in memory,
     # not written out.
-    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_mark=( )
+    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_mark=( ) m_holds=( )
     local inexact=0 no_name=0 name_note="name not exactly readable" mark
     local gnu_tar=false bsd_tar=false
     tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true
@@ -1465,6 +1466,10 @@ write_manifest() {
                         for ((j = 0; j < i; j++)); do
                             if [ "${m_path[$j]}" = "$target" ]; then
                                 m_usize[$i]=${m_usize[$j]}
+                                # (tar names the first member with these contents, but an
+                                # archive may hold a link to a link: it is read through the first)
+                                m_holds[$i]=${m_holds[$j]:-${m_type[$j]}}
+                                [ -z "${m_link[$j]}" ] || m_link[$i]=${m_link[$j]}
                                 break
                             fi
                         done
@@ -1626,6 +1631,9 @@ write_manifest() {
                     sha256="N/A (encrypted)"
                 elif [ "$type" = directory ] || [ "$type" = symlink ]; then
                     sha256="N/A ($type)"
+                elif [ "${m_holds[$i]:-}" = symlink ]; then
+                    # (a hard link to a symbolic link)
+                    sha256="N/A (symlink)"
                 elif [ "${m_mark[$i]:-}" = "?" ]; then
                     sha256="N/A ($name_note)"
                     no_name=$((no_name + 1))

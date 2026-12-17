@@ -66,6 +66,7 @@
 - **Interrupting a run at its password prompt** (Ctrl-C, Ctrl-\, SIGTERM or SIGHUP) no longer leaves the terminal's echo off on macOS (bash 3.2), where what was typed next was not shown. ([#148](https://github.com/jgiambona/fancy-tar/issues/148))
 - **Ctrl-\ early in a run**, such as while the files are being listed, no longer leaves an empty directory in the system temporary directory, or beside the output. ([#148](https://github.com/jgiambona/fancy-tar/issues/148))
 - **CSV manifests of a tar** give the right size and date when a file's owner or group name holds a space (`domain users`), with GNU tar and bsdtar. They gave the next column instead, and the run exited 0. ([#156](https://github.com/jgiambona/fancy-tar/issues/156))
+- **csvhash manifests of a tar** give a hard link to a symbolic link `N/A (symlink)`, as the link it names gets. It got the SHA256 of empty input. A hard link that names another hard link has the contents of the first member, with its size and hash. ([#157](https://github.com/jgiambona/fancy-tar/issues/157))
 
 ## [1.9.0] - 2026-12-14
 

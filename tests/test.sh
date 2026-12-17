@@ -2244,6 +2244,43 @@ if [ "$hl_rows" != "6,file,$hello_hash|6,hardlink,$hello_hash|" ]; then
   FAILED=1
 fi
 rm -rf "$TMP/check" "$TMP/hl-in"
+# A hard link to a symbolic link has no contents, as the link it names: N/A (symlink), size 0
+# (#157). A hard link to a file keeps its hash. tar names the first member with the contents,
+# but an archive may hold a link to a link (here a tar wrapper lists sh2 and fh2 so): it is read
+# through the first, plain and split.
+rm -rf "$TMP/hs" && mkdir -p "$TMP/hs/in" "$TMP/hs/bin"
+(cd "$TMP/hs/in" && echo hello > f && ln -s f sl && ln -P sl sh && ln -P sl sh2 && ln f fh && ln f fh2)
+cat > "$TMP/hs/bin/tar" <<EOF
+#!/bin/bash
+case " \$* " in
+  *" -tv "*)
+    set -o pipefail
+    $(printf '%q' "$(type -P tar)") "\$@" | sed -e 's/ sh2 link to sl\$/ sh2 link to sh/' -e 's/ fh2 link to f\$/ fh2 link to fh/'
+    ;;
+  *) exec $(printf '%q' "$(type -P tar)") "\$@" ;;
+esac
+EOF
+chmod +x "$TMP/hs/bin/tar"
+while IFS='|' read -r hs_case hs_wrap hs_opts hs_file; do
+  hs_status=0
+  # shellcheck disable=SC2086
+  hs_out=$(cd "$TMP/hs/in" && PATH="${hs_wrap:+$PWD/../bin:}$PATH" "$script_path" sl sh sh2 f fh fh2 $hs_opts --manifest csvhash \
+    -o "../$hs_file" </dev/null 2>&1) || hs_status=$?
+  hs_rows=$(awk -F, 'NR > 1 && NF > 8 { print $1 " " $3 " " $5 " " $NF }' "$TMP/hs/$hs_file.csv" 2>/dev/null | tr '\n' '|')
+  hs_want="sl 0 symlink N/A (symlink)|sh 0 hardlink N/A (symlink)|sh2 0 hardlink N/A (symlink)|f 6 file $hello_hash"
+  hs_want="$hs_want|fh 6 hardlink $hello_hash|fh2 6 hardlink $hello_hash|"
+  if [ "$hs_status" -ne 0 ] || [ "$hs_rows" != "$hs_want" ]; then
+    echo "❌ csvhash hard link to a symbolic link test failed ($hs_case: status $hs_status, rows '$hs_rows')"
+    echo "$hs_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+plain||-n|a.tar
+split||--split-size=1K|b.tar.gz
+link to a link|wrap|-n|c.tar
+split link to a link|wrap|--split-size=1K|d.tar.gz
+EOF
+rm -rf "$TMP/hs"
 # An owner or group name with spaces (domain users) leaves the size and date in their columns
 # (#156): stored by a tar wrapper here, plain and split, for each tar's own columns
 rm -rf "$TMP/os" && mkdir -p "$TMP/os/in" "$TMP/os/bin"
