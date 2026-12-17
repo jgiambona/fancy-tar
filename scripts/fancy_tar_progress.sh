@@ -3239,6 +3239,12 @@ needs_password_prompt() {
         || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }
 }
 
+# Whether $1 holds an LF or a CR. (By byte: in an EUC locale on macOS, a byte before one that
+# is not a whole character takes it for its second half.)
+has_line_break() {
+    (LC_ALL=C; [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]])
+}
+
 # Print why password $1 cannot be used, or nothing when it can. The tools read it from a
 # pipe one line at a time, so a line break would cut it short. When $2 is true the password
 # goes to 7z, zip (made by 7z) or openssl: p7zip on macOS keeps only its first 128 bytes, and
@@ -3246,12 +3252,10 @@ needs_password_prompt() {
 # tracing is off: the body hides itself from the trace, but the call would show its argument.
 password_problem() {
     {
-        case "$1" in
-            *$'\n'*|*$'\r'*)
-                echo "Error: Passwords containing a line break are not supported."
-                return
-                ;;
-        esac
+        if has_line_break "$1"; then
+            echo "Error: Passwords containing a line break are not supported."
+            return
+        fi
         if [ "$2" = true ]; then
             if [ "$(LC_ALL=C; echo "${#1}")" -gt 128 ]; then
                 echo "Error: Passwords longer than 128 bytes are not supported with --7z, --zip or --encrypt=openssl."
@@ -3296,13 +3300,11 @@ read_key_file() {
         echo "Error: Could not read key file '$file'"
         exit 2
     fi
-    case "$password" in
-        *$'\r'*)
-            echo "Error: The key in '$file' holds a NUL byte, which a password cannot: the file may be"
-            echo "       binary or UTF-16 text. Use a key file in plain text (UTF-8)."
-            exit 2
-            ;;
-    esac
+    if has_line_break "$password"; then
+        echo "Error: The key in '$file' holds a NUL byte, which a password cannot: the file may be"
+        echo "       binary or UTF-16 text. Use a key file in plain text (UTF-8)."
+        exit 2
+    fi
     if [ -z "$password" ]; then
         echo "Error: Key file '$file' is empty or contains only whitespace"
         exit 2

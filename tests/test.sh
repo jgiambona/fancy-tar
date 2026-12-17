@@ -3001,7 +3001,7 @@ else
         nohelper_pty=(script -q /dev/null bash -c "$nohelper")
       fi
       perl -e 'alarm 30; exec @ARGV' "${nohelper_pty[@]}" </dev/null >/dev/null 2>&1 || true
-      if ! grep -q "needs setsid or perl" "$out.out" 2>/dev/null || [ -e "$out" ]; then
+      if ! grep -q "needs setsid or perl" "$out.out" 2>/dev/null || [ -e "$out" ] || [ -e "$out.001" ]; then
         echo "❌ Password with a terminal and no setsid or perl test failed ($name, $how)"
         cat "$out.out" 2>/dev/null
         FAILED=1
@@ -3344,18 +3344,35 @@ for tool in head tr; do
     FAILED=1
   fi
 done
-# Nor can a password hold a NUL byte (a binary key, or text in UTF-16)
-for kb_file in 'ab\000cd\n' '\377\376a\000b\000\n\000'; do
-  kb_count=$((kb_count + 1))
-  mkdir "$kb/$kb_count" "$kb/$kb_count/out"
-  printf "$kb_file" > "$kb/$kb_count/key"
-  kb_status=0
-  kb_out=$($SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$kb/$kb_count/key" \
-    -o "$kb/$kb_count/out/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
-  if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "holds a NUL byte" || [ -n "$(ls -A "$kb/$kb_count/out")" ]; then
-    echo "❌ Key file with a NUL byte test failed ($kb_file: status $kb_status)"
-    FAILED=1
-  fi
+# Nor can a password hold a NUL byte (a binary key, or text in UTF-16), or --password a line
+# break, also after a byte that takes the next one with it in an EUC locale (macOS has some)
+kb_euc=""
+[ "$(LC_ALL=ja_JP.eucJP locale charmap 2>/dev/null)" != eucJP ] || kb_euc=ja_JP.eucJP
+[ -n "$kb_euc" ] || echo "ℹ️  Skipped the EUC part of the NUL byte and line break test (no ja_JP.eucJP locale)"
+for kb_locale in C $kb_utf8 $kb_euc; do
+  for kb_file in 'ab\000cd\n' '\377\376a\000b\000\n\000' '\303\000b\n'; do
+    kb_count=$((kb_count + 1))
+    mkdir "$kb/$kb_count" "$kb/$kb_count/out"
+    printf "$kb_file" > "$kb/$kb_count/key"
+    kb_status=0
+    kb_out=$(LC_ALL=$kb_locale $SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$kb/$kb_count/key" \
+      -o "$kb/$kb_count/out/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
+    if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "holds a NUL byte" || [ -n "$(ls -A "$kb/$kb_count/out")" ]; then
+      echo "❌ Key file with a NUL byte test failed ($kb_locale, $kb_file: status $kb_status)"
+      FAILED=1
+    fi
+  done
+  for kb_pw in 'ab\303\ncd' 'ab\303\rcd'; do
+    kb_count=$((kb_count + 1))
+    mkdir "$kb/$kb_count"
+    kb_status=0
+    kb_out=$(LC_ALL=$kb_locale $SCRIPT "$TMP/sample.txt" --encrypt=openssl --password "$(printf "$kb_pw")" \
+      -o "$kb/$kb_count/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
+    if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "line break" || [ -n "$(ls -A "$kb/$kb_count")" ]; then
+      echo "❌ Password with a line break by byte test failed ($kb_locale, $kb_pw: status $kb_status)"
+      FAILED=1
+    fi
+  done
 done
 # A key file named - is that file, not stdin
 if command -v openssl >/dev/null 2>&1; then
