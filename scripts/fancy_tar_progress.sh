@@ -3596,7 +3596,22 @@ refuse_misread_names() {
     echo "   --exclude leaves out a file by its own name, not by its directory's."
     return 1
 }
-refuse_misread_names "$output" || exit 2
+# The directory the working directory is made in, beside the output (see the staging below).
+# 7z takes each NAME/.. out of a path as text, where the system follows NAME when it is a
+# symbolic link, so where the output path has a .. 7z gets the full path of that directory
+# (#166). (bash 3.2's pwd -P can print another path, also a relative one, when a directory above
+# cannot be read.)
+stage_parent=$(dirname -- "$output")
+if seven_zip_writes && [[ "/$stage_parent/" == */../* ]]; then
+    resolved_parent=$({ CDPATH='' cd -P -- "$stage_parent" && pwd -P && echo x; } 2>/dev/null)
+    resolved_parent=${resolved_parent%$'\n'x}
+    if [[ "$resolved_parent" != /* ]] || ! [ "$resolved_parent" -ef "$stage_parent" ]; then
+        echo "Error: Cannot find the full path of '$stage_parent', which 7z needs as the output path has a '..' in it."
+        exit 2
+    fi
+    stage_parent=$resolved_parent
+fi
+refuse_misread_names "$stage_parent/$(basename -- "$output")" || exit 2
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
@@ -3909,7 +3924,6 @@ archive_pid=""
 job_running=false
 starting=""
 if [ "$output_is_stream" != true ]; then
-    stage_parent=$(dirname -- "$output")
     # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
     trap 'trap "" INT TERM HUP QUIT; rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
     if ! make_run_directory stage "$stage_parent/.fancy-tar.XXXXXX"; then

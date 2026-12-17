@@ -5448,11 +5448,11 @@ p7zip|C|../o.7z|o.7z|written|--7z
 p7zip|C|././../o.7z|o.7z.001|written|--7z --split-size=1M
 p7zip|.|link/o.7z|C/o.7z|written|--7z
 p7zip|C|../cé/o.7z|cé/o.7z|written|--7z
-p7zip|.|cé/../C/../cé/o.7z||refused|--7z
-p7zip|cé/C|../o.7z||refused|--7z
+p7zip|.|cé/../C/../cé/o.7z|cé/o.7z|written|--7z
+p7zip|cé/C|../o.7z|cé/o.7z|written|--7z
 p7zip|C|PWD/../o.7z|o.7z|written|--7z
 p7zip|C/d|../../o.7z|o.7z|written|--7z
-p7zip|.|C//../o.7z||refused|--7z
+p7zip|.|C//../o.7z|o.7z|written|--7z
 broken|.|X.7z||refused|--7z
 installed|.|C/o.7z|C/o.7z|installed|--7z
 installed|.|C/o.zip|C/o.zip|installed|--zip --password=pw
@@ -5462,6 +5462,56 @@ installed|cé/C|../o.7z|cé/o.7z|installed|--7z
 EOF
 fi
 rm -rf "$mo"
+# An output path in which .. follows a symbolic link, here one that leads out of the working
+# directory, or an empty name (a//.., which p7zip 16.02 takes out as text too): when 7z makes the
+# archive, it is written where the system reads the path, the messages show the path as given,
+# and nothing else is left in either directory (#166). The paths without .. are as before. Each
+# row has a new directory.
+if ! command -v 7z >/dev/null 2>&1; then
+  echo "ℹ️  Skipped .. output path test (no 7z)"
+else
+  dt_row=0
+  while IFS='|' read -r dt_out dt_files dt_opts; do
+    [[ "$dt_opts" != *--zip* ]] || command -v zip >/dev/null 2>&1 || continue
+    dt_row=$((dt_row + 1))
+    dt="$PWD/$TMP/dotdot-output-$dt_row"
+    mkdir -p "$dt/work/a" "$dt/outside/sub"
+    ln -s "$dt/outside/sub" "$dt/work/link"
+    echo hi > "$dt/f"
+    dt_before=$(cd "$dt" && find . | LC_ALL=C sort)
+    dt_status=0 dt_bad=""
+    (cd "$dt/work" && "$script_path" "$dt/f" $dt_opts -o "$dt_out" \
+      </dev/null >"$dt.log" 2>&1) || dt_status=$?
+    [ "$dt_status" -eq 0 ] || dt_bad+=" (status $dt_status)"
+    dt_want=$dt_before
+    for dt_file in $dt_files; do
+      dt_want=$(printf '%s\n' "$dt_want" "./$dt_file" | LC_ALL=C sort)
+    done
+    [ "$(cd "$dt" && find . | LC_ALL=C sort)" = "$dt_want" ] || dt_bad+=" (not just the archive was written there)"
+    dt_archive=${dt_files%% *}
+    [ "$(7z e -so -ppw "$dt/$dt_archive" </dev/null 2>/dev/null)" = hi ] || dt_bad+=" (archive)"
+    grep -qxF "✅ Archive created successfully: $dt_out" "$dt.log" || dt_bad+=" (message)"
+    if [[ "$dt_opts" == *--hash* ]]; then
+      { grep -q "  $dt_out\$" "$dt/$dt_archive.sha256" \
+        && (cd "$dt/work" && sha_check "$dt/$dt_archive.sha256") >/dev/null 2>&1; } || dt_bad+=" (hash file)"
+    fi
+    if [ -n "$dt_bad" ]; then
+      echo "❌ .. output path test failed ($dt_opts, -o $dt_out:$dt_bad)"
+      FAILED=1
+    fi
+  done <<'EOF'
+link/../o.7z|outside/o.7z|--7z
+link/../o.7z|outside/o.7z|--7z --password=pw
+link/../o.zip|outside/o.zip|--zip --password=pw
+link/../o.7z|outside/o.7z.001 outside/o.7z.parts.txt|--7z --split-size=1K
+link/../o.7z|outside/o.7z outside/o.7z.sha256 outside/o.7z.csv|--7z --password=pw --hash --manifest csv --verify
+a//../o.7z|work/o.7z|--7z
+link/./../sub/../o.7z|outside/o.7z|--7z
+link/o.7z|outside/sub/o.7z|--7z
+../o.7z|o.7z|--7z
+link/../o.zip|outside/o.zip|--zip
+EOF
+fi
 # A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
 # would match beside it, one left out with --exclude and a symlink (which a directory's
 # listing leaves out), are not archived (#108). The name ending in a space is one
