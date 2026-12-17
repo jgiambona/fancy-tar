@@ -2244,6 +2244,75 @@ if [ "$hl_rows" != "6,file,$hello_hash|6,hardlink,$hello_hash|" ]; then
   FAILED=1
 fi
 rm -rf "$TMP/check" "$TMP/hl-in"
+# An owner or group name with spaces (domain users) leaves the size and date in their columns
+# (#156): stored by a tar wrapper here, plain and split, for each tar's own columns
+rm -rf "$TMP/os" && mkdir -p "$TMP/os/in" "$TMP/os/bin"
+echo hello > "$TMP/os/in/f" && touch -t 200203040506 "$TMP/os/in/f"
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  os_names="--owner=fancy\ tar\ user:54321 --group=fancy\ tar\ group:54321"
+  os_date="2002-03-04 05:06"
+else
+  os_names="--uname fancy\ tar\ user --gname fancy\ tar\ group"
+  os_date="Mar 4 2002"
+fi
+cat > "$TMP/os/bin/tar" <<EOF
+#!/bin/bash
+case " \$* " in
+  *" -c "*|*" -cf "*) exec $(printf '%q' "$(type -P tar)") $os_names "\$@" ;;
+  *) exec $(printf '%q' "$(type -P tar)") "\$@" ;;
+esac
+EOF
+chmod +x "$TMP/os/bin/tar"
+os_listed=$(cd "$TMP/os/in" && PATH="$PWD/../bin:$PATH" LC_ALL=C tar -cf - f | LC_ALL=C tar -tvf - 2>&1 || true)
+while IFS='|' read -r os_case os_opts os_file; do
+  os_status=0
+  # shellcheck disable=SC2086
+  os_out=$(cd "$TMP/os/in" && PATH="$PWD/../bin:$PATH" "$script_path" f $os_opts --manifest csv -o "../$os_file" </dev/null 2>&1) \
+    || os_status=$?
+  os_row=$(awk -F, 'NR == 2 { print $1 " " $3 " " $8 }' "$TMP/os/$os_file.csv" 2>/dev/null | tr -s ' ')
+  if [ "$os_status" -ne 0 ] || [ "$os_row" != "f 6 $os_date" ] || [[ "$os_listed" != *"fancy tar user"*"fancy tar group"* ]]; then
+    echo "❌ Owner name with spaces manifest test failed ($os_case: status $os_status, row '$os_row', listed as '$os_listed')"
+    echo "$os_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+plain|-n|a.tar
+split|--split-size=1K|b.tar.gz
+EOF
+rm -rf "$TMP/os"
+# The same with the names found by tar in /etc/passwd and /etc/group, and an owner with no
+# name. As root in a Linux container only, as the test adds the names to those files and then
+# puts them back.
+if [ "$(id -u)" -ne 0 ] || [ "$(uname)" != Linux ] || { [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; }; then
+  echo "ℹ️  Skipped owner name in /etc/group with spaces manifest test (needs root in a Linux container)"
+else
+  rm -rf "$TMP/on" && mkdir -p "$TMP/on/in"
+  cp /etc/passwd "$TMP/on/passwd" && cp /etc/group "$TMP/on/group"
+  echo "fancy tar user:x:54321:54321::/:/sbin/nologin" >> /etc/passwd
+  echo "fancy tar group:x:54321:" >> /etc/group
+  (cd "$TMP/on/in" && echo hello > named && echo hello > unnamed && chown 54321:54321 named \
+    && chown 54322:54322 unnamed && touch -t 200203040506 named unnamed)
+  # (the test means nothing unless tar lists the names with their spaces)
+  on_names=$(cd "$TMP/on/in" && LC_ALL=C tar -cf - named | LC_ALL=C tar -tvf - 2>&1 || true)
+  while IFS='|' read -r on_case on_opts on_file; do
+    on_status=0
+    # shellcheck disable=SC2086
+    on_out=$(cd "$TMP/on/in" && "$script_path" named unnamed $on_opts --manifest csv -o "../$on_file" </dev/null 2>&1) \
+      || on_status=$?
+    on_rows=$(awk -F, 'NR > 1 && NF > 7 { print $1 " " $3 " " $8 }' "$TMP/on/$on_file.csv" 2>/dev/null | tr '\n' '|')
+    if [ "$on_status" -ne 0 ] || [ "$on_rows" != "named 6 2002-03-04 05:06|unnamed 6 2002-03-04 05:06|" ] \
+      || [[ "$on_names" != *" fancy tar user/fancy tar group "* ]]; then
+      echo "❌ Owner name in /etc/group with spaces manifest test failed ($on_case: status $on_status, rows '$on_rows', listed as '$on_names')"
+      echo "$on_out" | tail -3
+      FAILED=1
+    fi
+  done <<'EOF'
+plain|-n|a.tar
+split|--split-size=1K|b.tar.gz
+EOF
+  cat "$TMP/on/passwd" > /etc/passwd && cat "$TMP/on/group" > /etc/group
+  rm -rf "$TMP/on"
+fi
 # A file given twice, as a and ./a, is archived twice; each row has its hash, not the hash
 # of both copies (bsdtar matches ./a for a)
 rm -rf "$TMP/check" "$TMP/dup-in" && mkdir -p "$TMP/check" "$TMP/dup-in"

@@ -65,6 +65,7 @@
 - **Manifests of a 7z or a split zip** keep the control character `0x1f` at the end of a name. It was dropped, and csvhash could give such a file the hash of another one, whose name is the same without it. ([#146](https://github.com/jgiambona/fancy-tar/issues/146))
 - **Interrupting a run at its password prompt** (Ctrl-C, Ctrl-\, SIGTERM or SIGHUP) no longer leaves the terminal's echo off on macOS (bash 3.2), where what was typed next was not shown. ([#148](https://github.com/jgiambona/fancy-tar/issues/148))
 - **Ctrl-\ early in a run**, such as while the files are being listed, no longer leaves an empty directory in the system temporary directory, or beside the output. ([#148](https://github.com/jgiambona/fancy-tar/issues/148))
+- **CSV manifests of a tar** give the right size and date when a file's owner or group name holds a space (`domain users`), with GNU tar and bsdtar. They gave the next column instead, and the run exited 0. ([#156](https://github.com/jgiambona/fancy-tar/issues/156))
 
 ## [1.9.0] - 2026-12-14
 

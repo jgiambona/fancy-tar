@@ -1422,14 +1422,17 @@ write_manifest() {
         # bsdtar always escapes a backslash (\\) and unprintable bytes (\ooo), in names and in
         # the targets of links. GNU tar is asked to do the same: unescaped, a target with a
         # line break would take more than one line. Both listings are made in the same locale, as
-        # it decides what is escaped, and in English ("link to", month names).
-        local quoting=( )
+        # it decides what is escaped, and in English ("link to", month names). The owner and
+        # group are listed as numbers, as a name may hold spaces (domain users), which would
+        # move the columns after it; the manifest does not show them.
+        local quoting=( ) numeric=( )
         [ "$gnu_tar" = true ] && quoting=(--quoting-style=escape)
+        { [ "$gnu_tar" = true ] || [ "$bsd_tar" = true ]; } && numeric=(--numeric-owner)
         local ctype="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
         tar_list() {
-            LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read "$1" "${quoting[@]}" 2>/dev/null
+            LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read "$@" "${quoting[@]}" 2>/dev/null
         }
-        if listing=$(tar_list -t) && long=$(tar_list -tv); then
+        if listing=$(tar_list -t) && long=$(tar_list -tv "${numeric[@]}"); then
             while { IFS= LC_ALL=C read -r name; } 2>/dev/null; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
