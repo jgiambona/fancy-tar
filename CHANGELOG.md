@@ -60,6 +60,7 @@
 - **A split archive named just `.7z` or `.zip`** is renamed to `_1.7z` or `_1.zip` when there is one already. It became `.7z_1` or `.zip_1` without `--7z` or `--zip`, and was then made as a tar. ([#161](https://github.com/jgiambona/fancy-tar/issues/161))
 - **The limit of 128 bytes for a password** with 7z also applies to a split archive named `.7z` without `--7z`: the run stops with exit 2. On macOS, p7zip used only the first 128 bytes of a longer one there, so the archive opens with those. ([#160](https://github.com/jgiambona/fancy-tar/issues/160))
 - **`Encryption:`** in the output says `7z AES-256` for `--7z --key-file`, and for a split archive named `.7z` with a password but without `--7z`. It said `none`, though the archive was encrypted. ([#161](https://github.com/jgiambona/fancy-tar/issues/161))
+- **p7zip and an output path that is not valid UTF-8**: when 7z makes the archive (`--7z`, split or not, or `--zip` with a password) and reads the output's full path as another, the run stops with exit 2 and nothing written, and shows the path. It failed without giving the reason, and left the archive or an empty `.fancy-tar.*` directory in the other directory (`cé` for `c\xe9`). A relative output in a working directory of such a name is refused too; with `--7z` that worked, but left the empty directory. 7-Zip versions that read such paths as they are still write there. ([#137](https://github.com/jgiambona/fancy-tar/issues/137))
 
 ## [1.9.0] - 2026-12-14
 
