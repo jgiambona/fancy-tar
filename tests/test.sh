@@ -2002,6 +2002,25 @@ mkdir -p "$list_dir/split"
 printf '#!/bin/bash\n%q "$@" || exit\nmkdir "${@: -1}parts.txt"\n' "$(command -v split)" > "$list_dir/split/split"
 chmod +x "$list_dir/split/split"
 [ -f "$list_dir/7z" ] && chmod +x "$list_dir/7z"
+# With a password the manifest's listing is 7z in the background, its status from wait: here
+# it prints the archive's one entry up to its size, then fails (without the password there is
+# no entry to print, and it does not). The listing before it is the empty-password check's,
+# which must pass (its other one, "7z l" with -p, is left alone too).
+if command -v 7z >/dev/null 2>&1; then
+  mkdir -p "$list_dir/partial"
+  cat > "$list_dir/partial/7z" <<EOF
+#!/bin/bash
+if [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; then
+  if [ -e "\$0.checked" ]; then
+    $(printf '%q' "$(command -v 7z)") "\$@" | awk '{ print } /^Size = /{ cut = 2; exit } END { exit cut }'
+    exit
+  fi
+  touch "\$0.checked"
+fi
+exec $(printf '%q' "$(command -v 7z)") "\$@"
+EOF
+  chmod +x "$list_dir/partial/7z"
+fi
 while IFS='|' read -r case_name tool case_path opts message; do
   command -v "$tool" >/dev/null 2>&1 || continue
   rm -rf "$TMP/check" && mkdir -p "$TMP/check"
@@ -2018,6 +2037,7 @@ while IFS='|' read -r case_name tool case_path opts message; do
 done <<EOF
 zip|zip|$(path_without unzip)|--zip --manifest txt|Could not list
 7z|7z|$list_dir:$PATH|--7z --manifest csv|Could not list
+7z-password|7z|$list_dir/partial:$PATH|--7z --password=pw --manifest csv|Could not list
 parts-list|split|$list_dir/split:$PATH|--split-size=50K|Could not write the split parts list
 EOF
 rm -rf "$TMP/check"
