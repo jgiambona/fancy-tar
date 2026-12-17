@@ -2308,10 +2308,10 @@ refuse_line_break() {
     printf 'Error: A name with a line break in it cannot be archived: %q\n' "$1" >&2
 }
 
-# Names and patterns that are not valid in the locale are matched by byte (LC_ALL=C), as bash on
-# Linux takes a character cut short before a backslash for a whole one: it gets such a name wrong,
-# and ? and [...] then count it wrong (#110). Valid ones are matched in the caller's locale, where
-# ? and [...] stand for a whole character. (2>/dev/null: see filter_files.)
+# --exclude and --include match names and patterns that are not valid in the locale by byte
+# (LC_ALL=C), as bash on Linux takes a character cut short before a backslash for a whole one: it
+# gets such a name wrong, and ? and [...] then count it wrong (#110). Valid ones are matched in the
+# caller's locale, where ? and [...] stand for a whole character. (2>/dev/null: see filter_files.)
 
 # Set name to the last part of path $1
 split_name() {
@@ -2350,8 +2350,13 @@ check_patterns() {
 
 # Set name and name_valid for the file $1, for name_matches
 check_name() {
-    split_name "$1" 2>/dev/null
     name_valid=true
+    # Without a backslash, bash gets it right, also when it is not valid (and this is faster)
+    if [[ $1 != *\\* ]]; then
+        name=${1##*/}
+        return
+    fi
+    split_name "$1" 2>/dev/null
     valid_in_locale "$name" || name_valid=false
 }
 
@@ -2362,113 +2367,6 @@ name_matches() {
     else
         matches_by_byte "$name" "$1" 2>/dev/null
     fi
-}
-
-# Set by_byte to the paths that pattern $2 matches by byte in directory $1
-expand_by_byte() {
-    local LC_ALL=C
-    by_byte=("$1"$2)
-}
-
-# Set part to the first part of the path pattern in rest, and take it off there. One with no
-# wildcard in it, or only quoted ones, is a name: take off the backslashes that quote.
-next_part() {
-    local LC_ALL=C quoted name="" unquoted=""
-    part=${rest%%/*}
-    rest=${rest#*/}
-    quoted=$part
-    while [[ $quoted == *\\* ]]; do
-        name+=${quoted%%\\*}
-        unquoted+=${quoted%%\\*}
-        quoted=${quoted#*\\}
-        name+=${quoted:0:1}
-        quoted=${quoted:1}
-    done
-    part_is_name=false
-    unquoted+=$quoted
-    [[ $unquoted != *[*?]* && $unquoted != *\[*\]* ]] || return 0
-    part_is_name=true
-    part=$name$quoted
-}
-
-# Whether the name check_name was given matches part $1 of a path pattern. (With case, as in
-# [[ ]] bash takes *(1) for an extended pattern, which it does not in a path.)
-part_matches() {
-    if [ "$name_valid" = true ] && [ "$patterns_valid" = true ]; then
-        case "$name" in $1) return 0 ;; esac
-        return 1
-    fi
-    part_matches_by_byte "$1" 2>/dev/null
-}
-part_matches_by_byte() {
-    local LC_ALL=C
-    case "$name" in $1) return 0 ;; esac
-    return 1
-}
-
-# Set found to the paths that --files-from pattern $1 matches (with IFS empty). bash matches each
-# part of a path by itself, and so does this, as a name may be valid and that of its directory
-# not. Where all are valid, what bash finds is taken.
-expand_paths() {
-    local rest="$1/" part part_is_name dir path paths by_byte odd=false
-    valid_in_locale "$1" || odd=true
-    found=("")
-    [[ $1 != /* ]] || found=(/)
-    while [ -n "$rest" ]; do
-        next_part 2>/dev/null
-        [ -n "$part" ] || continue
-        check_patterns "$part"
-        paths=("${found[@]}")
-        found=()
-        for dir in "${paths[@]}"; do
-            [[ -z $dir || $dir == / ]] || dir+=/
-            if [ "$part_is_name" = true ]; then
-                found+=("$dir$part")
-            elif [ ! -r "${dir:-.}" ]; then
-                continue # (nothing can be found there, also not a file named like the pattern)
-            elif [[ $part != *$'\001'* ]] && valid_in_locale "$dir"; then
-                # Valid names as bash finds them, and the others by byte. (bash gives a pattern
-                # that matches nothing as it is, which may be the name of something else.)
-                [ "$patterns_valid" = false ] || for path in "$dir"$part; do
-                    check_name "$path"
-                    if [ "$name_valid" = false ]; then
-                        odd=true
-                    elif [ "$path" != "$dir$part" ] || part_matches "$part"; then
-                        found+=("$path")
-                    fi
-                done
-                expand_by_byte "$dir" "$part" 2>/dev/null
-                for path in "${by_byte[@]}"; do
-                    check_name "$path"
-                    [ "$patterns_valid" = true ] && [ "$name_valid" = true ] && continue
-                    odd=true
-                    [ "$path" = "$dir$part" ] && ! part_matches "$part" || found+=("$path")
-                done
-            else
-                # bash 5.3 finds nothing in some of these directories, except by byte, and 5.1
-                # nothing by a pattern with a quoted \001
-                odd=true
-                path='*'
-                [[ $part != .* && $part != \\.* ]] || path='.*'
-                expand_by_byte "$dir" "$path" 2>/dev/null
-                for path in "${by_byte[@]}"; do
-                    check_name "$path"
-                    ! part_matches "$part" || found+=("$path")
-                done
-            fi
-        done
-    done
-    if [ "$odd" = false ]; then
-        found=($1)
-        return
-    fi
-    # Only what exists, and only directories when the pattern ends in a slash
-    paths=("${found[@]}")
-    found=()
-    for path in "${paths[@]}"; do
-        [[ $1 != */ ]] || path+=/
-        [ ! -e "$path" ] && [ ! -L "$path" ] || found+=("$path")
-    done
 }
 
 # Function to filter files based on --exclude, --include, and --files-from patterns
@@ -2601,7 +2499,7 @@ filter_files() {
         # Without the carriage returns of a list saved with CRLF line ends
         local names_list="$run_dir/files_from.txt"
         LC_ALL=C sed $'s/\r$//' < "$files_from" > "$names_list" || list_failed || return 1
-        local files_from_ifs file_matched found
+        local files_from_ifs file_matched
         # The last line counts even without a newline after it
         while { IFS= LC_ALL=C read -r line; } 2>/dev/null || [ -n "$line" ]; do
             # Skip blank lines and comments
@@ -2615,8 +2513,7 @@ filter_files() {
                 files_from_ifs=$IFS
                 IFS=
                 file_matched=false
-                expand_paths "$line"
-                for file in "${found[@]}"; do
+                for file in $line; do
                     # The list is one name per line: a name holding a newline would be
                     # read back as two other names
                     if [[ "$file" == *$'\n'* ]]; then

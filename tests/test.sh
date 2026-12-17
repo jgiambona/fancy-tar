@@ -3729,10 +3729,10 @@ ODD
 fi
 rm -rf "$ic"
 
-# Patterns match a name that is not valid in the locale by byte, and ? and [...] a whole character
-# of one that is valid, with --exclude, --include and --files-from (#110). Each file holds a letter
-# of its own, and a run is checked by the letters in its archive. (The names that are not UTF-8
-# are left out where the file system refuses them, as on macOS.)
+# --exclude and --include match a name that is not valid in the locale by byte, and ? and [...] a
+# whole character of one that is valid (#110). Each file holds a letter of its own, and a run is
+# checked by the letters in its archive. (The names that are not UTF-8 are left out where the file
+# system refuses them, as on macOS.)
 bp="$TMP/bp"
 rm -rf "$bp" && mkdir -p "$bp/in"
 bp_e=$(printf '\303\251')          # e with an acute accent
@@ -3751,19 +3751,17 @@ bp_utf8=""
 for bp_locale in C.UTF-8 en_US.UTF-8; do
   [ "$(LC_ALL=$bp_locale locale charmap 2>/dev/null)" != UTF-8 ] || { bp_utf8=$bp_locale; break; }
 done
-# bp_check <locale> <letters wanted, with y, x and d where those names can be> <arguments...>
+# bp_check <locale> <letters wanted, with y and x where those names can be> <arguments...>
 bp_check() {
-  local locale="$1" want="$2" status=0 got count
+  local locale="$1" want="$2" status=0 got
   shift 2
-  [ "$bp_odd" = true ] || want=$(printf '%s' "$want" | tr -d xyd)
+  [ "$bp_odd" = true ] || want=$(printf '%s' "$want" | tr -d xy)
   rm -f "$bp/o.tar"
   (cd "$bp" && LC_ALL=$locale "$script_path" "$@" -n -o o.tar </dev/null >/dev/null 2>&1) || status=$?
   got=$(tar -xOf "$bp/o.tar" 2>/dev/null | fold -w 1 | LC_ALL=C sort | tr -d '\n' || true)
-  # (GNU tar stores a file archived twice as a link to itself, which -O does not show)
-  count=$(tar -tf "$bp/o.tar" 2>/dev/null | wc -l | tr -d ' ' || true)
-  if [ "$status" -ne 0 ] || [ "$got" != "$want" ] || [ "$count" != "${#want}" ]; then
-    printf '❌ Pattern by byte or character test failed (%s, %q: status %s, archived "%s" in %s entries, not "%s")\n' \
-      "$locale" "$*" "$status" "$got" "$count" "$want"
+  if [ "$status" -ne 0 ] || [ "$got" != "$want" ]; then
+    printf '❌ Pattern by byte or character test failed (%s, %q: status %s, archived "%s", not "%s")\n' \
+      "$locale" "$*" "$status" "$got" "$want"
     FAILED=1
   fi
 }
@@ -3774,18 +3772,13 @@ for bp_locale in C $bp_utf8; do
   bp_check $bp_locale $bp_one in "--exclude=caf[${bp_e}z]"
   bp_check $bp_locale $bp_two in "--exclude=caf??"
   bp_check $bp_locale pxy in "--exclude=caf$bp_e"
-  if [ "$bp_locale" = C ]; then bp_one=p; else bp_one=ep; fi
-  bp_check $bp_locale $bp_one in "--include=caf?" "--include=p*"
-  printf '%s\n' 'in/caf?' in/p.txt > "$bp/list"
-  bp_check $bp_locale $bp_one --files-from list
   # A pattern that is not valid matches every name by byte, and leaves the others as they are
+  bp_check $bp_locale $bp_one in "--exclude=$(printf 'zz\342*')" "--exclude=caf?"
   bp_x=$(printf 'caf[\303\\\251]?')
   bp_check $bp_locale pxy in "--exclude=$bp_x"
   bp_check $bp_locale e in --include "$bp_x"
-  printf '%s\n' "in/$bp_x" > "$bp/list"
-  bp_check $bp_locale e --files-from list
-  if [ "$bp_locale" = C ]; then bp_one=epxy; else bp_one=pxy; fi
-  bp_check $bp_locale $bp_one in "--exclude=$(printf 'zz\342*')" "--exclude=caf?"
+  if [ "$bp_locale" = C ]; then bp_one=p; else bp_one=ep; fi
+  bp_check $bp_locale $bp_one in "--include=caf?" "--include=p*"
   [ "$bp_odd" = true ] || continue
   bp_x=$(printf 'x\177\342*')
   bp_check $bp_locale epy in "--exclude=$bp_x"
@@ -3799,59 +3792,10 @@ for bp_locale in C $bp_utf8; do
   bp_check $bp_locale epx in "--exclude=$bp_x"
   bp_check $bp_locale epx in --exclude "$bp_x"
   bp_check $bp_locale y in "--include=$bp_x"
-  printf '%s\n' 'in/y????' > "$bp/list"
-  bp_check $bp_locale y --files-from list
-  printf '%s\n' 'in/y??' in/p.txt > "$bp/list"
-  bp_check $bp_locale p --files-from list
-  # Each path is archived once
-  printf '%s\n' 'in/*' "d*/caf$bp_e" > "$bp/list"
-  bp_check $bp_locale depxy --files-from list
 done
-# The parts of a path that are matched by byte or not are found as bash finds them: a quoted
-# wildcard is a character, a pattern that matches nothing is not a name, *(1) is * and (1), a
-# slash at the end takes directories only, and a path that is not there is not refused for its name
-mkdir -p "$bp/wA" "$bp/wB" "$bp/$(printf 'w\nC')"
-printf a > "$bp/wA/a*b"
-printf b > "$bp/wB/a*b"
-printf c > "$bp/wA/[z]"
-printf f > "$bp/wA/f(1)"
-printf g > "$bp/wA/f"
-printf h > "$bp/wB/h["
-printf i > "$bp/wB/$(printf '\001i')"
-[ "$bp_odd" != true ] || { mkdir "$bp/w$bp_cut" && printf x > "$bp/w$bp_cut/f(1)" && printf y > "$bp/w$bp_cut/f"; }
-for bp_locale in C $bp_utf8; do
-  while IFS='|' read -r bp_want bp_x; do
-    printf '%s\n' "$(printf 'w[\377AB]')/$bp_x" in/p.txt > "$bp/list"
-    bp_check $bp_locale $bp_want --files-from list
-  done <<'PATTERNS'
-abp|a\*b
-p|[z]
-cp|\[z]
-fp|f*(1)
-p|*/
-hp|h[\
-PATTERNS
-  # (bash 3.2 finds nothing by a quoted \001)
-  printf '%s\n' "$(printf 'w[\377AB]/\\\001*')" > "$bp/list"
-  [ "$bp_odd" != true ] || bp_check $bp_locale i --files-from list
-  printf '%s\n' 'w*/f*(1)' > "$bp/list"
-  bp_check $bp_locale fx --files-from list
-  printf '%s\n' 'w[!_]*/a\*b' > "$bp/list"
-  bp_check $bp_locale ab --files-from list
-done
-if [ -n "$bp_utf8" ]; then
-  printf '%s\n' 'in/caf??' in/p.txt > "$bp/list"
-  bp_check $bp_utf8 p --files-from list
-fi
 # The name of a file is valid or not whatever its directory is
 if [ "$bp_odd" = true ] && [ -n "$bp_utf8" ]; then
   bp_check $bp_utf8 d "d$bp_cut" "--include=caf?"
-  for bp_x in 'd*/caf?' 'd????/caf?' "./d????//caf$bp_e" "$(printf 'd\342*')/caf?"; do
-    printf '%s\n' "$bp_x" > "$bp/list"
-    bp_check $bp_utf8 d --files-from list
-  done
-  printf '%s\n' 'd*/caf??' 'd??/caf?' in/p.txt > "$bp/list"
-  bp_check $bp_utf8 p --files-from list
 fi
 [ -n "$bp_utf8" ] || echo "ℹ️  Skipped the UTF-8 part of the pattern test (no UTF-8 locale)"
 [ "$bp_odd" = true ] || echo "ℹ️  Skipped the names that are not UTF-8 in the pattern test (this file system refuses them)"
