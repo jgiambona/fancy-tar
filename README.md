@@ -302,9 +302,9 @@ See the [Examples](#💡-examples) section below for usage patterns with each co
 | Create zip                           | [`fancy-tar --zip folder/ -o archive.zip`](#quickstart) |
 | Create 7z                            | [`fancy-tar --7z folder/ -o archive.7z`](#quickstart) |
 | Encrypt with GPG                     | [`fancy-tar --encrypt=gpg folder/ -o secret.tar.gz`](#quickstart) |
-| Encrypt with OpenSSL                 | [`fancy-tar --encrypt=openssl --password folder/ -o secret.tar.gz`](#quickstart) |
-| Encrypt ZIP with password            | [`fancy-tar --zip --password folder/ -o secure.zip`](#quickstart) |
-| Encrypt 7z with password             | [`fancy-tar --7z --password folder/ -o secure.7z`](#quickstart) |
+| Encrypt with OpenSSL (asks for a password) | [`fancy-tar --encrypt=openssl folder/ -o secret.tar.gz`](#quickstart) |
+| Encrypt ZIP with password from a file | [`fancy-tar --zip --key-file pass.txt folder/ -o secure.zip`](#quickstart) |
+| Encrypt 7z (asks for a password)     | [`fancy-tar --7z --encrypt folder/ -o secure.7z`](#quickstart) |
 | Split tar.gz archive                 | [`fancy-tar --split-size=100M folder/ -o split.tar.gz`](#quickstart) |
 | Split zip archive                    | [`fancy-tar --zip --split-size=500M folder/ -o split.zip`](#quickstart) |
 | Split 7z archive                     | [`fancy-tar --7z --split-size=1G folder/ -o split.7z`](#quickstart) |
@@ -344,8 +344,8 @@ some_other_command "$output_file"
 
 ### 7z Archives
 ```bash
-# Create a 7z archive with encryption and maximum compression
-fancy-tar sensitive/ --7z --password --compression=9 -o secure.7z
+# Create a 7z archive with encryption and maximum compression (asks for the password)
+fancy-tar sensitive/ --7z --encrypt --compression=9 -o secure.7z
 
 # Create a 7z archive with fast compression
 fancy-tar largefiles/ --7z --compression=1 -o fast.7z
@@ -363,22 +363,23 @@ fancy-tar important/ --7z --verify -o verified.7z
 fancy-tar secret/ --encrypt=gpg --recipient user1@example.com --recipient user2@example.com -o secret.tar.gz
 # (Both user1 and user2 can decrypt)
 
-# Create OpenSSL-encrypted archive with password
-fancy-tar private/ --encrypt=openssl --password -o private.tar.gz
+# Create OpenSSL-encrypted archive with password (asks for it on the terminal)
+fancy-tar private/ --encrypt=openssl -o private.tar.gz
 
 # Create encrypted archive using password from file
 fancy-tar secret/ --encrypt=openssl --key-file /path/to/password.txt -o secret.tar.gz
 
-# Create a ZIP archive with native password protection
-fancy-tar sensitive/ --zip --password -o secure.zip
+# Create a ZIP archive with native password protection (zip does not ask: give a key file
+# or --password VALUE)
+fancy-tar sensitive/ --zip --key-file /path/to/password.txt -o secure.zip
 
 # Create a ZIP archive, then encrypt with GPG (creates secure.zip.gpg)
 fancy-tar sensitive/ --zip --encrypt -o secure.zip
 
-# Create a 7z archive with built-in AES-256 encryption
-fancy-tar sensitive/ --7z --password -o secure.7z
+# Create a 7z archive with built-in AES-256 encryption, password from a file
+fancy-tar sensitive/ --7z --key-file /path/to/password.txt -o secure.7z
 
-# Create a 7z archive with built-in AES-256 encryption (same as --password)
+# Create a 7z archive with built-in AES-256 encryption (asks for the password)
 fancy-tar sensitive/ --7z --encrypt -o secure.7z
 ```
 
@@ -397,14 +398,14 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 
 **For 7z Archives:**
 - `--password` and `--encrypt` both use 7z's built-in AES-256 encryption
-  - Both options behave identically
+  - The encryption is the same: `--encrypt` asks for the password, and `--password VALUE` or `--key-file` gives it
   - Very secure encryption
   - Output: `archive.7z`
 
 **For tar/tar.gz Archives:**
 - `--encrypt=gpg`: Uses GPG encryption (symmetric or public key)
 - `--encrypt=openssl`: Uses OpenSSL AES-256 encryption
-- `--password`: Required for symmetric encryption with either method
+- `--password` or `--key-file`: the password for symmetric encryption with either method; without either, fancy-tar asks for it
 
 **Password Prompting:**
 - If no password is provided when encryption is requested, the script will prompt interactively
