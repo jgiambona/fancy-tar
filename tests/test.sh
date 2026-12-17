@@ -43,8 +43,10 @@ exfat_mount=""
 cleanup() {
     # A volume may be mounted in $TMP (on macOS), also when a Ctrl-C ended the command that
     # mounts it. Where it cannot be detached $TMP is left, as rm -rf would empty the volume.
+    # (/usr/bin/stat, as GNU's may come first on PATH; another Ctrl-C would end the detach)
+    [ -z "$exfat_mount" ] || trap '' INT
     [ -z "$exfat_mount" ] || hdiutil detach -force "$exfat_mount" >/dev/null 2>&1 || true
-    if [ -n "$exfat_mount" ] && [ "$(stat -f %d "$exfat_mount")" != "$(stat -f %d "$TMP")" ]; then
+    if [ -n "$exfat_mount" ] && [ "$(/usr/bin/stat -f %d "$exfat_mount")" != "$(/usr/bin/stat -f %d "$TMP")" ]; then
         echo "⚠️  Could not detach $exfat_mount"
     else
         rm -rf "$TMP"
@@ -3510,7 +3512,6 @@ EOF
     done
     hdiutil detach -force "$ex" >/dev/null 2>&1 && exfat_mount=""
   else
-    exfat_mount=""
     echo "ℹ️  Skipped exFAT test (no disk image could be made)"
   fi
 fi
