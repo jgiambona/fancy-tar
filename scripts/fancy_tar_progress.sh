@@ -49,8 +49,9 @@ show_help() {
   echo "  --recipient <id>      Recipient ID for GPG public key encryption (can be specified multiple times;"
   echo "                        needs --encrypt=gpg, not with --7z)"
   echo "  --password <pass>     Password to use for encryption (if supported); visible to other"
-  echo "                        users in ps, so prefer the prompt or --key-file"
-  echo "  --key-file <file>     Read encryption password from file (if supported)"
+  echo "                        users in ps, so prefer the prompt or --key-file. A tar also needs"
+  echo "                        --encrypt=gpg or --encrypt=openssl"
+  echo "  --key-file <file>     Read encryption password from file (if supported; as --password)"
   echo "  --verify              Verify the archive after creation"
   echo "  --split-size=<size>   Split the archive into smaller parts (e.g., 100M, 1G)"
   echo "  --zip                 Create a .zip archive (with optional password); the output"
@@ -2027,11 +2028,9 @@ if [ -n "$DEBUG" ] && [ "$use_zip" != true ] && [ "$use_7z" != true ]; then
     echo "Debug: Selected compression tool: $compression_tool" >&2
 fi
 
-# After argument parsing, if --7z is used and --encrypt or --password is set, set encrypt_method to 7z unless explicitly set
-if [ "$use_7z" = true ] && [ -n "$password" -o "$encrypt_method" = "gpg" -o "$encrypt_method" = "openssl" ]; then
-    if [ -z "$encrypt_method" ] || [ "$encrypt_method" = "gpg" ] || [ "$encrypt_method" = "openssl" ]; then
-        encrypt_method="7z"
-    fi
+# 7z encrypts a --7z archive itself, whether --encrypt, --password or --key-file asks for it
+if [ "$use_7z" = true ] && { [ -n "$encrypt_method" ] || [ -n "$password" ] || [ -n "$key_file" ]; }; then
+    encrypt_method="7z"
 fi
 
 # --recipient is gpg public-key encryption. Anywhere else it would be dropped without a
@@ -2233,6 +2232,22 @@ if [ "$use_zip" = true ] && [ "$use_7z" != true ] && [[ "$archive_name" != *.zip
     exit 2
 fi
 
+# Whether the archive is a 7z: --7z, or a split set named .7z, which create_split_archive builds
+# as one without --7z
+makes_7z() {
+    [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; }
+}
+
+# A tar is encrypted only with --encrypt: a password alone would be dropped without a word.
+# (A split set named .zip is not a tar either, and is refused below.)
+if { [ -n "$password" ] || [ -n "$key_file" ]; } && [ -z "$encrypt_method" ] \
+    && [ "$use_zip" != true ] && ! makes_7z \
+    && ! { [ -n "$split_size" ] && [[ "$output" == *.zip ]]; }; then
+    echo "Error: --password and --key-file encrypt a tar only together with --encrypt. Add"
+    echo "       --encrypt=gpg or --encrypt=openssl (or --zip or --7z for an archive of that kind)."
+    exit 2
+fi
+
 # Function to get next available filename
 get_next_filename() {
     local base="$1" dir="" file main_name ext=""
@@ -2250,10 +2265,11 @@ get_next_filename() {
     file="${base##*/}"
 
     # .tar.* counts as one extension, and so do .zip.gpg and .7z.gpg; a name with no dot after
-    # its first character (backup, .backup) has none, except .zip with --zip and .7z with
-    # --7z, which those take as a name ending in their extension (it becomes _1.zip, not
-    # .zip_1, which would not end in .zip)
-    if { [ "$file" = .zip ] && [ "$use_zip" = true ]; } || { [ "$file" = .7z ] && [ "$use_7z" = true ]; }; then
+    # its first character (backup, .backup) has none, except .zip with --zip, .7z with --7z,
+    # and both for a split set, which take it as a name ending in their extension (it becomes
+    # _1.zip, not .zip_1, which would not end in .zip: a split set would become a tar)
+    if { [ "$file" = .zip ] && { [ "$use_zip" = true ] || [ -n "$split_size" ]; }; } \
+        || { [ "$file" = .7z ] && { [ "$use_7z" = true ] || [ -n "$split_size" ]; }; }; then
         main_name=""
         ext="$file"
     elif [[ "$file" == ?*.zip.gpg || "$file" == ?*.7z.gpg ]]; then
@@ -3223,6 +3239,12 @@ needs_password_prompt() {
         || { [ "$encrypt_method" = gpg ] && [ ${#recipients[@]} -eq 0 ]; }
 }
 
+# Whether $1 holds an LF or a CR. (By byte: in an EUC locale on macOS, a byte before one that
+# is not a whole character takes it for its second half.)
+has_line_break() {
+    (LC_ALL=C; [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]])
+}
+
 # Print why password $1 cannot be used, or nothing when it can. The tools read it from a
 # pipe one line at a time, so a line break would cut it short. When $2 is true the password
 # goes to 7z, zip (made by 7z) or openssl: p7zip on macOS keeps only its first 128 bytes, and
@@ -3230,12 +3252,10 @@ needs_password_prompt() {
 # tracing is off: the body hides itself from the trace, but the call would show its argument.
 password_problem() {
     {
-        case "$1" in
-            *$'\n'*|*$'\r'*)
-                echo "Error: Passwords containing a line break are not supported."
-                return
-                ;;
-        esac
+        if has_line_break "$1"; then
+            echo "Error: Passwords containing a line break are not supported."
+            return
+        fi
         if [ "$2" = true ]; then
             if [ "$(LC_ALL=C; echo "${#1}")" -gt 128 ]; then
                 echo "Error: Passwords longer than 128 bytes are not supported with --7z, --zip or --encrypt=openssl."
@@ -3273,8 +3293,18 @@ read_key_file() {
         echo "Error: Key file '$file' is not readable"
         exit 2
     fi
-    # Read the first line and strip whitespace
-    password=$(head -n 1 "$file" | tr -d '\r\n\t ')
+    # Read the first line and strip whitespace, by byte: macOS's tr stops at a byte that is not
+    # valid in the locale. (With <, as head takes - for stdin.) A shell variable cannot hold a
+    # NUL byte, so a key with one is refused: it is made a CR, of which none is left by then.
+    if ! password=$(set -o pipefail; LC_ALL=C head -n 1 < "$file" | LC_ALL=C tr -d '\r\n\t ' | LC_ALL=C tr '\000' '\r'); then
+        echo "Error: Could not read key file '$file'"
+        exit 2
+    fi
+    if has_line_break "$password"; then
+        echo "Error: The key in '$file' holds a NUL byte, which a password cannot: the file may be"
+        echo "       binary or UTF-16 text. Use a key file in plain text (UTF-8)."
+        exit 2
+    fi
     if [ -z "$password" ]; then
         echo "Error: Key file '$file' is empty or contains only whitespace"
         exit 2
@@ -3291,7 +3321,7 @@ if [ -n "$key_file" ]; then
 fi
 
 password_limited=false
-if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
+if makes_7z || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
     password_limited=true
 fi
 if [ -n "$(password_problem "$password" "$password_limited")" ]; then
@@ -3339,9 +3369,16 @@ fi
 
 # Whether 7z writes the archive, and is installed
 seven_zip_writes() {
-    { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
+    { makes_7z \
         || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } \
         && command -v 7z >/dev/null 2>&1
+}
+
+# Print the lines of stdin that are not only ASCII and well-formed UTF-8 sequences (iconv may be
+# missing, and macOS's takes some that are not)
+not_utf8() {
+    LC_ALL=C awk '
+        !/^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/'
 }
 
 # p7zip 16.02, in a locale whose character set is ASCII (C, POSIX), says Utf16=off, stores a
@@ -3353,7 +3390,8 @@ seven_zip_writes() {
 # an ASCII locale it shows a name 7z marked as UTF-8 as caf#U00e9): seven_zip_env is
 # "env LC_ALL=<locale>", or empty, and is expanded unquoted before the command. Not when such
 # a name or password is not UTF-8, which 7z then refuses; that, or no UTF-8 locale, gets a
-# warning instead, and 7z runs as before.
+# warning instead, and 7z runs as before. A password for a 7z that is not valid UTF-8 gets a
+# warning in any locale: p7zip takes its bytes as Latin-1, and 7-Zip otherwise.
 seven_zip_env=""
 # It reads the password: shell tracing (--debug) is off while it runs, as in prompt_password.
 choose_seven_zip_locale() {
@@ -3365,6 +3403,11 @@ choose_seven_zip_locale() {
 choose_seven_zip_locale_untraced() {
     seven_zip_env=""
     seven_zip_writes || return 0
+    local odd_password=false
+    if makes_7z && feed_password | not_utf8 | LC_ALL=C grep '' >/dev/null; then
+        odd_password=true
+        echo "⚠️  The password is not valid UTF-8, and 7z versions read such a password in different ways: the archive opens with it in this 7z, but may not in another (p7zip or 7-Zip). A password in UTF-8 avoids it."
+    fi
     case "$(locale charmap 2>/dev/null)" in
         ANSI_X3.4-1968|US-ASCII|ASCII) ;;
         *) return 0 ;;
@@ -3402,7 +3445,7 @@ choose_seven_zip_locale_untraced() {
     if [ -n "$names" ]; then
         echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
     fi
-    if [ -n "$secret" ]; then
+    if [ -n "$secret" ] && [ "$odd_password" = false ]; then
         echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) reads a password that is not ASCII its own way, so other 7-Zip versions may not open the archive with it. Running fancy-tar under a UTF-8 locale, with a UTF-8 password, avoids it."
     fi
 }
@@ -3421,11 +3464,7 @@ fi
 refuse_misread_names() {
     local odd_names="$run_dir/odd_names.txt" probe="$run_dir/name_probe" tool count f
     seven_zip_writes || return 0
-    # The names that are not only ASCII and well-formed UTF-8 sequences (iconv may be missing,
-    # and macOS's takes some that are not)
-    if ! printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C awk '
-            !/^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/' \
-            > "$odd_names"; then
+    if ! printf '%s\n' "${FILTERED_FILES[@]}" | not_utf8 > "$odd_names"; then
         echo "Error: Could not check the names of the files to archive."
         return 1
     fi
@@ -3471,7 +3510,7 @@ fi
 # Without either, p7zip would ask on the terminal for a password nobody sees: refuse
 # (a password for --7z may still be prompted for below)
 if [ ${#no_terminal[@]} -eq 0 ] && { have_password || [ "$encrypt_method" = "7z" ]; } \
-    && { [ "$use_7z" = true ] || [ "$use_zip" = true ]; } \
+    && { makes_7z || [ "$use_zip" = true ]; } \
     && command -v 7z >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
     echo "Error: Passing a password to 7z needs setsid or perl, and neither was found."
     exit 2
@@ -3579,7 +3618,7 @@ refuse_if_empty_password() {
 # Replace all interactive password prompts with prompt_password
 # For GPG/OpenSSL/7z interactive password entry, use prompt_password
 # In the summary, display the correct encryption method
-if [ "$use_7z" = true ] && [ "$encrypt_method" = "7z" ]; then
+if makes_7z && { have_password || [ "$encrypt_method" = "7z" ]; }; then
     encryption_display="7z AES-256"
 elif [ "$use_zip" = true ] && [ -n "$password" ]; then
     encryption_display="zip password"
@@ -4622,6 +4661,10 @@ elif [ "$use_zip" = true ]; then
     wait_job "Compressing with zip..."
     archive_status=$?
     [ "$archive_status" -eq 0 ] || archiver_errors "$zip_tool" "$archive_status" "$zip_log"
+    if [ "$archive_status" -ne 0 ] && [ "$zip_tool" = 7z ] \
+        && feed_password | LC_ALL=C grep "$(printf '[\200-\377]')" >/dev/null; then
+        echo "   7z makes no zip with a password that is not ASCII. Use another password, or --7z."
+    fi
     end_time=$(date +%s.%N)
 else
     create_archive "$output" "$compression_tool" "$no_recurse" "${FILTERED_FILES[@]}"

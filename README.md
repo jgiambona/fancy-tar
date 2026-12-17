@@ -276,9 +276,9 @@ Some options are only available with certain compression methods. The table belo
 
 ✅ = Supported  ❌ = Not Supported
 
-¹ <kbd>--password</kbd> for tar/tar.gz is only used with <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>.
+¹ <kbd>--password</kbd> for tar/tar.gz needs <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>: without it, the run stops with exit 2.
 
-² <kbd>--key-file</kbd> reads the first line of the specified file as the encryption password.
+² <kbd>--key-file</kbd> reads the first line of the specified file as the encryption password, without any spaces and tabs in it. For tar/tar.gz it needs <kbd>--encrypt</kbd> too.
 
 ³ <kbd>--encrypt</kbd> behavior varies by format:
    • For tar/tar.gz: Uses GPG or OpenSSL as specified
@@ -286,7 +286,7 @@ Some options are only available with certain compression methods. The table belo
    • For zip: Creates unencrypted zip, then encrypts with GPG (output becomes .zip.gpg)
    
    <kbd>--password</kbd> behavior:
-   • For tar/tar.gz: Only used with <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>
+   • For tar/tar.gz: Needs <kbd>--encrypt=gpg</kbd> or <kbd>--encrypt=openssl</kbd>
    • For 7z: Uses 7z's built-in AES-256 encryption
    • For zip: Uses zip's native password protection (built into the zip file)
 
@@ -411,6 +411,7 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 - Use <kbd>--key-file</kbd> to read passwords from files (useful for automation)
 - fancy-tar passes the password to gpg, openssl and 7z through a pipe, never as a command-line argument
 - Passwords cannot contain line breaks, and are limited to 128 bytes with `--7z`, `--zip` and `--encrypt=openssl` (the longest that p7zip on macOS accepts from a pipe; openssl's own limit is 1023, and one limit keeps the rule simple)
+- A password or key that is not valid UTF-8 is used by byte; one with a NUL byte (as in many binary and UTF-16 files) is refused. Two limits come from 7z: it makes no zip with a password that is not ASCII (the run stops with exit 2), and p7zip and 7-Zip read a password that is not valid UTF-8 in different ways, so a 7z made with one may not open in the other (the run says so)
 - A password given with <kbd>--password</kbd> is itself on fancy-tar's command line, where other local users can see it (for example with `ps`) while it runs; prefer the prompt or <kbd>--key-file</kbd>
 
 ### Split Archives
