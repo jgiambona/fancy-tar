@@ -93,7 +93,7 @@ Password for encryption. The value is visible to other local users (for example 
   • zip: Uses native password protection (built into zip file)
 .TP
 .B \-\-key-file <file>
-Read encryption password from the first line of the specified file. Behavior varies by format:
+Read encryption password from the first line of the specified file, without any spaces and tabs in it. A key that is not valid UTF-8 is used by byte, but 7z makes no zip with a password that is not ASCII, and a 7z made by p7zip with such a key may not open in 7-Zip, or the reverse. Behavior varies by format:
   • tar/tar.gz: Used with --encrypt=gpg or --encrypt=openssl
   • 7z: Uses built-in AES-256 encryption
   • zip: Uses native password protection (built into zip file)

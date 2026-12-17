@@ -2233,6 +2233,12 @@ if [ "$use_zip" = true ] && [ "$use_7z" != true ] && [[ "$archive_name" != *.zip
     exit 2
 fi
 
+# Whether the archive is a 7z: --7z, or a split set named .7z, which create_split_archive builds
+# as one without --7z
+makes_7z() {
+    [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; }
+}
+
 # Function to get next available filename
 get_next_filename() {
     local base="$1" dir="" file main_name ext=""
@@ -3273,8 +3279,12 @@ read_key_file() {
         echo "Error: Key file '$file' is not readable"
         exit 2
     fi
-    # Read the first line and strip whitespace
-    password=$(head -n 1 "$file" | tr -d '\r\n\t ')
+    # Read the first line and strip whitespace, by byte: macOS's tr stops at a byte that is not
+    # valid in the locale
+    if ! password=$(set -o pipefail; LC_ALL=C head -n 1 "$file" | LC_ALL=C tr -d '\r\n\t '); then
+        echo "Error: Could not read key file '$file'"
+        exit 2
+    fi
     if [ -z "$password" ]; then
         echo "Error: Key file '$file' is empty or contains only whitespace"
         exit 2
@@ -3291,7 +3301,7 @@ if [ -n "$key_file" ]; then
 fi
 
 password_limited=false
-if [ "$use_7z" = true ] || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
+if makes_7z || [ "$use_zip" = true ] || [ "$encrypt_method" = "openssl" ]; then
     password_limited=true
 fi
 if [ -n "$(password_problem "$password" "$password_limited")" ]; then
@@ -3339,9 +3349,16 @@ fi
 
 # Whether 7z writes the archive, and is installed
 seven_zip_writes() {
-    { [ "$use_7z" = true ] || { [ -n "$split_size" ] && [[ "$output" == *.7z ]]; } \
+    { makes_7z \
         || { [ "$use_zip" = true ] && [ -z "$split_size" ] && have_password; }; } \
         && command -v 7z >/dev/null 2>&1
+}
+
+# Print the lines of stdin that are not only ASCII and well-formed UTF-8 sequences (iconv may be
+# missing, and macOS's takes some that are not)
+not_utf8() {
+    LC_ALL=C awk '
+        !/^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/'
 }
 
 # p7zip 16.02, in a locale whose character set is ASCII (C, POSIX), says Utf16=off, stores a
@@ -3353,7 +3370,8 @@ seven_zip_writes() {
 # an ASCII locale it shows a name 7z marked as UTF-8 as caf#U00e9): seven_zip_env is
 # "env LC_ALL=<locale>", or empty, and is expanded unquoted before the command. Not when such
 # a name or password is not UTF-8, which 7z then refuses; that, or no UTF-8 locale, gets a
-# warning instead, and 7z runs as before.
+# warning instead, and 7z runs as before. A password for a 7z that is not valid UTF-8 gets a
+# warning in any locale: p7zip takes its bytes as Latin-1, and 7-Zip otherwise.
 seven_zip_env=""
 # It reads the password: shell tracing (--debug) is off while it runs, as in prompt_password.
 choose_seven_zip_locale() {
@@ -3365,6 +3383,11 @@ choose_seven_zip_locale() {
 choose_seven_zip_locale_untraced() {
     seven_zip_env=""
     seven_zip_writes || return 0
+    local odd_password=false
+    if makes_7z && feed_password | not_utf8 | LC_ALL=C grep '' >/dev/null; then
+        odd_password=true
+        echo "⚠️  The password is not valid UTF-8, and 7z versions read such a password in different ways: the archive opens with it in this 7z, but may not in another (p7zip or 7-Zip). A password in UTF-8 avoids it."
+    fi
     case "$(locale charmap 2>/dev/null)" in
         ANSI_X3.4-1968|US-ASCII|ASCII) ;;
         *) return 0 ;;
@@ -3402,7 +3425,7 @@ choose_seven_zip_locale_untraced() {
     if [ -n "$names" ]; then
         echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) stores a name that is not ASCII garbled, so it will not be extracted as given. Running fancy-tar under a UTF-8 locale, with names in UTF-8, avoids it."
     fi
-    if [ -n "$secret" ]; then
+    if [ -n "$secret" ] && [ "$odd_password" = false ]; then
         echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) reads a password that is not ASCII its own way, so other 7-Zip versions may not open the archive with it. Running fancy-tar under a UTF-8 locale, with a UTF-8 password, avoids it."
     fi
 }
@@ -3421,11 +3444,7 @@ fi
 refuse_misread_names() {
     local odd_names="$run_dir/odd_names.txt" probe="$run_dir/name_probe" tool count f
     seven_zip_writes || return 0
-    # The names that are not only ASCII and well-formed UTF-8 sequences (iconv may be missing,
-    # and macOS's takes some that are not)
-    if ! printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C awk '
-            !/^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$/' \
-            > "$odd_names"; then
+    if ! printf '%s\n' "${FILTERED_FILES[@]}" | not_utf8 > "$odd_names"; then
         echo "Error: Could not check the names of the files to archive."
         return 1
     fi

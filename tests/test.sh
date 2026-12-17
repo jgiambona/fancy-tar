@@ -3239,9 +3239,10 @@ long=$(printf 'x%.0s' $(seq 1 129))
 while IFS='|' read -r opts pw expected; do
   bad_status=0
   out=bad.out
-  case "$opts" in *--7z*) out=bad.7z ;; esac
+  # (a split set named .7z is made by 7z without --7z too)
+  case "$opts" in *--7z*|*--split-size*) out=bad.7z ;; esac
   bad_out=$($SCRIPT "$TMP/sample.txt" $opts --password "$(printf "$pw")" -o "$TMP/$out" 2>&1 </dev/null) || bad_status=$?
-  if [ "$bad_status" -ne 2 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/$out" ]; then
+  if [ "$bad_status" -ne 2 ] || ! echo "$bad_out" | grep -q "$expected" || [ -e "$TMP/$out" ] || [ -e "$TMP/$out.001" ]; then
     echo "❌ Refused password test failed ($opts, $expected)"
     echo "$bad_out"
     FAILED=1
@@ -3250,7 +3251,95 @@ done <<EOF
 --encrypt=openssl|a\nb|line break
 --encrypt=openssl|a\rb|line break
 --7z|$long|longer than 128 bytes
+--split-size=1M|$long|longer than 128 bytes
 EOF
+
+# The first line of a key file is the password, by byte, also where it is not valid in the
+# locale (#160): the archive opens with it, and not with a part of it. Only spaces, tabs and
+# line ends are left out of it. Each run gets a directory of its own.
+kb="$PWD/$TMP/key-bytes"
+mkdir "$kb"
+kb_count=0
+kb_utf8=""
+for kb_locale in C.UTF-8 en_US.UTF-8; do
+  [ "$(LC_ALL=$kb_locale locale charmap 2>/dev/null)" != UTF-8 ] || { kb_utf8=$kb_locale; break; }
+done
+[ -n "$kb_utf8" ] || echo "ℹ️  Skipped the UTF-8 part of the key file test (no UTF-8 locale)"
+kb_no7z=$(path_without 7z)
+# tools needed|fancy-tar options|file written|command that must open it with $PW, and only with $PW
+while IFS='|' read -r kb_tools opts written check; do
+  missing=""
+  for tool in $kb_tools; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  if [ -n "$missing" ]; then
+    echo "ℹ️  Skipped key file test with $opts (not installed:$missing)"
+    continue
+  fi
+  # (a zip with such a password is made by zip: 7z takes only ASCII for one)
+  kb_path=$PATH
+  [ "$opts" != --zip ] || kb_path=$kb_no7z
+  for kb_locale in C $kb_utf8; do
+    # key file|password|a part of it|whether it is valid UTF-8
+    while IFS='|' read -r kb_file kb_pw kb_part kb_valid; do
+      kb_count=$((kb_count + 1))
+      mkdir "$kb/$kb_count"
+      printf "$kb_file" > "$kb/$kb_count/key"
+      kb_pw=$(printf "$kb_pw")
+      kb_status=0
+      kb_out=$(LC_ALL=$kb_locale PATH="$kb_path" GNUPGHOME="$gnupg_enc" $SCRIPT "$TMP/sample.txt" $opts \
+        --key-file "$kb/$kb_count/key" -o "$kb/$kb_count/${written%%+*}" 2>&1 </dev/null) || kb_status=$?
+      archive="key-bytes/$kb_count/$(echo "$written" | tr -d +)"
+      kb_bad=""
+      [ "$kb_status" -eq 0 ] || kb_bad=" status $kb_status"
+      # (in a UTF-8 locale, as p7zip 16.02 reads a password in UTF-8 its own way in C)
+      ! LC_ALL=${kb_utf8:-C} opens_with "$check" "$archive" "$kb_part" || kb_bad="$kb_bad, opens with a part"
+      LC_ALL=${kb_utf8:-C} opens_with "$check" "$archive" "$kb_pw" || kb_bad="$kb_bad, does not open"
+      # 7z versions read a password that is not UTF-8 in different ways, which a warning says
+      kb_warn=false
+      [[ "$written" != *.7z* ]] || [ "$kb_valid" = valid ] || kb_warn=true
+      case "$kb_out" in *"password is not valid UTF-8"*) kb_warned=true ;; *) kb_warned=false ;; esac
+      [ "$kb_warned" = "$kb_warn" ] || kb_bad="$kb_bad, warned: $kb_warned"
+      if [ -n "$kb_bad" ]; then
+        printf '❌ Key file by byte test failed (%s, %s, %s:%s)\n' "$opts" "$kb_locale" "$kb_file" "$kb_bad"
+        FAILED=1
+      fi
+    done <<'KEYS'
+ab\351cd-long\nsecond|ab\351cd-long|ab|odd
+\351cd-long|\351cd-long|cd-long|odd
+ a\303\251 b\t\342\202\254c\r\n|a\303\251b\342\202\254c|a|valid
+KEYS
+  done
+done <<'EOF'
+openssl|--encrypt=openssl|k.tar.gz|openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q sample.txt
+gpg|--encrypt=gpg|k.tar.gz+.gpg|printf '%s\n' "$PW" | gpg --batch $(gpg --dump-options | grep -qx -- --pinentry-mode && echo --pinentry-mode loopback) --passphrase-fd 0 -d "$ARCHIVE" | tar -tzf - | grep -q sample.txt
+7z|--7z|k.7z|7z t -p"$PW" "$ARCHIVE"
+7z|--split-size=1M|k.7z+.001|7z t -p"$PW" "$ARCHIVE"
+zip unzip|--zip|k.zip|unzip -P "$PW" -t "$ARCHIVE"
+EOF
+# 7z makes no zip with a password that is not ASCII: the run fails, and writes nothing
+mkdir "$kb/zip" "$kb/zip/out"
+printf 'ab\351cd-long\n' > "$kb/zip/key"
+if [ -z "$(missing_for zip)" ]; then
+  kb_status=0
+  $SCRIPT "$TMP/sample.txt" --zip --key-file "$kb/zip/key" -o "$kb/zip/out/k.zip" </dev/null >/dev/null 2>&1 || kb_status=$?
+  if [ "$kb_status" -ne 2 ] || [ -n "$(ls -A "$kb/zip/out")" ]; then
+    echo "❌ Password zip with a key that is not valid UTF-8 test failed (status $kb_status)"
+    FAILED=1
+  fi
+fi
+# A key file that cannot be read whole fails the run
+mkdir "$kb/tr" "$kb/tr/bin" "$kb/tr/out"
+echo key-secret > "$kb/tr/key"
+printf '#!/bin/sh\necho ke\nexit 1\n' > "$kb/tr/bin/tr"
+chmod +x "$kb/tr/bin/tr"
+kb_status=0
+kb_out=$(PATH="$kb/tr/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$kb/tr/key" \
+  -o "$kb/tr/out/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
+if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "Could not read key file" || [ -n "$(ls -A "$kb/tr/out")" ]; then
+  echo "❌ Key file that cannot be read whole test failed (status $kb_status)"
+  FAILED=1
+fi
 fi
 
 if section publish; then
