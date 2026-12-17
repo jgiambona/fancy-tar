@@ -5209,7 +5209,7 @@ p7zip|.|cé/../C/../cé/o.7z||refused|--7z
 p7zip|cé/C|../o.7z||refused|--7z
 p7zip|C|PWD/../o.7z|o.7z|written|--7z
 p7zip|C/d|../../o.7z|o.7z|written|--7z
-p7zip|.|C//../o.7z|o.7z|written|--7z
+p7zip|.|C//../o.7z||refused|--7z
 broken|.|X.7z||refused|--7z
 installed|.|C/o.7z|C/o.7z|installed|--7z
 installed|.|C/o.zip|C/o.zip|installed|--zip --password=pw

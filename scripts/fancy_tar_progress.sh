@@ -3463,8 +3463,9 @@ fi
 # would take the path of output $1 for another. Returns 1 if not, and 2 if that cannot be told.
 # 7z puts a relative path below the working directory (its real path) and takes out each NAME/..,
 # but first reads the two, each as a whole: one bad byte changes every character in its part that
-# is not ASCII. So those of a valid part are made _, and any other that is left is misread. (A
-# working directory that cannot be found is left out: 7z cannot find it either.)
+# is not ASCII. So those of a valid part are made _, and any other that is left is misread. (NAME
+# can be empty: in c\xe9//../o.7z, p7zip 16.02 leaves c\xe9. A working directory that cannot be
+# found is left out: 7z cannot find it either.)
 misreads_output() {
     local part odd path=""
     [[ "$1" == /* ]] || set -- "$(pwd -P 2>/dev/null)" "$1"
@@ -3475,7 +3476,7 @@ misreads_output() {
         fi
         path+="$part/"
     done
-    path=$(set -o pipefail; printf '%s' "$path" | LC_ALL=C tr '\n' '_' | LC_ALL=C sed -e 's|//*|/|g' \
+    path=$(set -o pipefail; printf '%s' "$path" | LC_ALL=C tr '\n' '_' | LC_ALL=C sed \
         -e ':a' -e 's|/\./|/|' -e 'ta' -e ':b' -e 's|/[^/]*/\.\./|/|' -e 'tb') || return 2
     printf '%s\n' "$path" | LC_ALL=C grep "$(printf '[\200-\377]')" >/dev/null
 }
