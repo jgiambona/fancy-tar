@@ -645,9 +645,8 @@ report_zip_skipped() {
 
 # Check that zip archive $1, as zip made it, has an entry for every file to archive. zip looks
 # at a file again after -MM has matched it, and leaves one that went away in between out
-# without a word. It also leaves out a FIFO or a device, which is a warning. A file given
-# twice is stored once, also when given as - and ./- (other names given with and without ./
-# zip refuses).
+# without a word. A file given twice is stored once, also when given as - and ./- (other names
+# given with and without ./ zip refuses).
 zip_is_complete() {
     local expected stored status=0
     sort_zip_files
@@ -2610,7 +2609,7 @@ listed_name() {
 # Say on one line how many symbolic links, sockets and the like the listing found in the input
 # directories, as they are not archived (#129). Those that --exclude or --include leaves out do
 # not count, nor those given as inputs too: they are archived, or there is a message for them
-# later on (from tar for a socket, from zip_is_complete for a FIFO or device in a zip).
+# later on (from tar for a socket, from report_zip_skipped for a FIFO or device in a zip).
 # $1: the NUL-separated list of them; $2: current_dir of filter_files
 report_left_out() {
     [ -s "$1" ] || return 0
@@ -3467,6 +3466,17 @@ choose_seven_zip_locale_untraced() {
         echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) reads a password that is not ASCII its own way, so other 7-Zip versions may not open the archive with it. Running fancy-tar under a UTF-8 locale, with a UTF-8 password, avoids it."
     fi
 }
+# When 7z makes a zip, leave out what zip does: 7z would wait for a writer to a FIFO, and read a
+# device (#139). Before the checks of the names 7z gets.
+if seven_zip_writes && ! makes_7z; then
+    sort_zip_files
+    if [ ${#zip_files[@]} -eq 0 ]; then
+        report_zip_skipped
+        echo "❌ There is nothing else to archive; nothing was written to $output."
+        exit 2
+    fi
+    FILTERED_FILES=("${zip_files[@]}")
+fi
 # A password still to be typed is asked for just before the archive is made, and the locale
 # is chosen then
 if have_password || ! needs_password_prompt; then
@@ -4689,15 +4699,6 @@ elif [ "$use_zip" = true ]; then
     # split zip (see create_split_archive).
     zip_tool=zip
     have_password && command -v 7z >/dev/null 2>&1 && zip_tool=7z
-    if [ "$zip_tool" = 7z ]; then
-        # 7z would wait for a writer to a FIFO, and read a device (#139): leave out what zip does
-        sort_zip_files
-        if [ ${#zip_files[@]} -eq 0 ]; then
-            report_zip_skipped
-            fail_before_publish "There is nothing else to archive"
-        fi
-        FILTERED_FILES=("${zip_files[@]}")
-    fi
     names_list="$run_dir/names.lst"
     if ! seven_zip_names "$zip_tool" "$names_list" "${FILTERED_FILES[@]}"; then
         echo "Error: Could not write the list of files to archive."

@@ -490,7 +490,7 @@ fancy-tar project project/current.log -o project.tar.gz
 
 For a link to a directory given as an input, the files of that directory are archived, not the link, and a link that points to nothing is refused. To keep every link of a directory as a link, use tar itself: `tar -czf project.tar.gz project`.
 
-`--zip` leaves out a FIFO or a device given as an input, or a link to one, with a warning that names it, also with a password. When nothing else is given, the run stops with exit 2.
+`--zip`, with or without a password, leaves out a FIFO or a device given as an input, or a link to one, and names it in a warning. When nothing else is given, the run stops with exit 2.
 
 **Format for --files-from:**
 - Each line should contain a file path or glob pattern (e.g., `src/*.c`)
