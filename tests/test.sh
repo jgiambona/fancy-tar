@@ -3922,9 +3922,8 @@ if section names; then
 # locale is UTF-8 or named C or POSIX and 7z does not say Utf16=off. 7z runs in a UTF-8
 # locale when there is one, in C, and in Latin-1, where 7z would encode a UTF-8 café from a
 # list as caf\xe9, the other file (which macOS cannot make, so that check bites on Linux).
-# p7zip 16.02 in a UTF-8 locale reads caf\xe9 as café. Here café is selected too, so the run
-# must fail and write nothing, and then goes without caf\xe9 (#88). (With café on disk but not
-# selected, it stores café in place of caf\xe9: a known bug, not tested here.)
+# p7zip 16.02 in a UTF-8 locale reads caf\xe9 as café, so the run must be refused and write
+# nothing, and then goes without caf\xe9 (#88, #102). The test after this one gives caf\xe9 alone.
 # --include keeps the .txt files only. The run archives . from inside the directory, so
 # that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
@@ -3961,7 +3960,7 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
       && LC_ALL=$le_locale 7z a -spf2 ../probe.7z $'caf\xe9.txt') </dev/null >/dev/null 2>&1; then
     echo "ℹ️  List edge name test leaves out caf\\xe9.txt ($le_opts in $le_locale: this 7z reads it as café.txt)"
     if (cd "$le/in" && LC_ALL=$le_locale "$script_path" . $le_opts --include='*.txt' -o ../refused.7z \
-      </dev/null >../refused.log 2>&1) || ! grep -q 'nothing was written to' "$le/refused.log" \
+      </dev/null >../refused.log 2>&1) || ! grep -q 'not valid UTF-8 as another name' "$le/refused.log" \
       || ls "$le"/refused.7z* >/dev/null 2>&1; then
       le_bad+=" (not refused: caf\\xe9.txt)"
     fi
@@ -4004,6 +4003,82 @@ zip|--zip --password=pw-le|C
 7z|--7z --split-size=1K|utf8
 EOF
 rm -rf "$le"
+# A name that is not valid UTF-8, with the file p7zip reads it as beside it (caf\xe9.txt and
+# café.txt), is archived itself or, when 7z reads it as the other, refused with exit 2, named, and
+# nothing written (#102). Shims play a 7z that reads Latin-1 names as p7zip does, so that this
+# runs with any 7z, and one whose check of a name fails. A run of only café.txt is not refused.
+mn="$PWD/$TMP/misread"
+rm -rf "$mn" && mkdir -p "$mn/in/d" "$mn/p7zip" "$mn/broken"
+mn_name=$'caf\xe9.txt'
+if [ -z "$le_utf8" ] || ! command -v 7z >/dev/null 2>&1 \
+  || ! { printf right > "$mn/in/$mn_name"; } 2>/dev/null || [ "$(LC_ALL=C ls "$mn/in")" != "$mn_name"$'\nd' ]; then
+  echo "ℹ️  Skipped misread name test (no 7z or UTF-8 locale, or a name cannot be made here)"
+else
+  printf right > "$mn/in/d/$mn_name"
+  printf wrong | tee "$mn/in/café.txt" > "$mn/in/d/café.txt"
+  mn_7z=$(printf %q "$(command -v 7z)")
+  cat > "$mn/p7zip/7z" <<EOF
+#!/bin/bash
+args=( )
+for arg; do
+  args+=("\$(printf '%s' "\$arg" | LC_ALL=C sed \$'s/\\xe9/\\xc3\\xa9/g')")
+done
+exec $mn_7z "\${args[@]}"
+EOF
+  printf '#!/bin/bash\n[ "${1-}" != h ] || exit 7\nexec %s "$@"\n' "$mn_7z" > "$mn/broken/7z"
+  chmod +x "$mn/p7zip/7z" "$mn/broken/7z"
+  # What the installed 7z archives for the name
+  (cd "$mn/in" && LC_ALL=$le_utf8 7z a -spf2 -spd ../real.7z "$mn_name") </dev/null >/dev/null 2>&1 || true
+  mn_real=$(LC_ALL=$le_utf8 7z e -so "$mn/real.7z" </dev/null 2>/dev/null) || true
+  while IFS='|' read -r mn_tool mn_out mn_opts; do
+    if [[ "$mn_opts" == *--zip* ]] && ! command -v zip >/dev/null 2>&1; then
+      echo "ℹ️  Skipped misread name test ($mn_opts: zip not installed)"
+      continue
+    fi
+    mn_want=""
+    case "$mn_tool" in
+      p7zip) mn_want="not valid UTF-8 as another name" ;;
+      broken) mn_want="Could not find out how" ;;
+      installed) [ "$mn_real" = right ] || mn_want="not valid UTF-8 as another name" ;;
+    esac
+    [ "$mn_opts" = --zip ] && mn_want=""
+    for mn_src in "$mn_name" d café.txt; do
+      rm -rf "$mn/out" && mkdir "$mn/out"
+      mn_args=("$mn_src") mn_bad="" mn_status=0
+      [ "$mn_src" = d ] && mn_args+=(--exclude=café.txt)
+      (cd "$mn/in" && PATH="$mn/$mn_tool:$PATH" LC_ALL=$le_utf8 "$script_path" "${mn_args[@]}" $mn_opts \
+        --verify --manifest csv -o "../out/$mn_out" </dev/null >../run.log 2>&1) || mn_status=$?
+      if [ -n "$mn_want" ] && [ "$mn_src" != café.txt ]; then
+        [ "$mn_status" -eq 2 ] || mn_bad+=" (status $mn_status)"
+        [ -z "$(ls -A "$mn/out")" ] || mn_bad+=" (wrote a file)"
+        grep -q "$mn_want" "$mn/run.log" && LC_ALL=C grep -aq '351\.txt' "$mn/run.log" || mn_bad+=" (message)"
+      else
+        mn_first="$mn/out/$mn_out"
+        [ -e "$mn_first" ] || mn_first+=.001
+        mn_got=$(LC_ALL=$le_utf8 7z e -so -ppw "$mn_first" </dev/null 2>/dev/null) || true
+        [ "$mn_status" -eq 0 ] || mn_bad+=" (status $mn_status)"
+        [ "$mn_got" = "$([ "$mn_src" = café.txt ] && echo wrong || echo right)" ] || mn_bad+=" (archived '$mn_got')"
+      fi
+      if [ -n "$mn_bad" ]; then
+        echo "❌ Misread name test failed ($mn_tool 7z, $mn_opts, $(printf %q "$mn_src"):$mn_bad)"
+        FAILED=1
+      fi
+    done
+  done <<'EOF'
+installed|o.7z|--7z
+installed|o.7z|--7z --split-size=1K
+installed|o.zip|--zip --password=pw
+p7zip|o.7z|--7z
+p7zip|o.7z|--7z --password=pw
+p7zip|o.7z|--7z --split-size=1K
+p7zip|o.7z|--7z --split-size=1K --password=pw
+p7zip|o.7z|--split-size=1K
+p7zip|o.zip|--zip --password=pw
+p7zip|o.zip|--zip
+broken|o.7z|--7z
+EOF
+fi
+rm -rf "$mn"
 # A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
 # would match beside it, one left out with --exclude and a symlink (which a directory's
 # listing leaves out), are not archived (#108). The name ending in a space is one
