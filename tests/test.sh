@@ -947,10 +947,11 @@ if command -v zip >/dev/null 2>&1 && command -v 7z >/dev/null 2>&1; then
   ez_note='p7zip 16.02 (Ubuntu 22.04) cannot open this set'
   while IFS='|' read -r ez_set ez_opts ez_says; do
     mkdir "$ez/out"
-    ez_path=$PATH
-    [ -n "$ez_says" ] && ez_path="$ez/shim:$PATH"
+    ez_env=( )
+    # (with pipefail inherited, which the check of what 7z says must not depend on)
+    [ -n "$ez_says" ] && ez_env=(SHELLOPTS=braceexpand:hashall:interactive-comments:pipefail "PATH=$ez/shim:$PATH" "EZ_SAYS=$ez_says")
     ez_status=0
-    ez_out=$(cd "$ez" && PATH="$ez_path" EZ_SAYS="$ez_says" "$script_path" $ez_set --zip --split-size=64K $ez_opts -o out/e.zip 2>&1 </dev/null) || ez_status=$?
+    ez_out=$(cd "$ez" && env "${ez_env[@]}" "$script_path" $ez_set --zip --split-size=64K $ez_opts -o out/e.zip 2>&1 </dev/null) || ez_status=$?
     # (the first case of a set, without a manifest, says whether 7z here opens it)
     if [ -z "$ez_opts" ]; then
       ez_opens=true

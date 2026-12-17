@@ -1385,7 +1385,7 @@ write_manifest() {
         # Any 7z can fail here (too few open files, say): p7zip 16.02 says one of these two
         # when it cannot open such a set
         if [ "$kind" = 7z ] && [[ "$archive" == *.zip ]] && old_note=$(old_7z_note "$archive") \
-            && $seven_zip_env 7z l -spd "$read" </dev/null 2>&1 | LC_ALL=C grep -E \
+            && { $seven_zip_env 7z l -spd "$read" </dev/null 2>&1 || true; } | LC_ALL=C grep -E \
                 '^(Unexpected end of archive|Open ERROR: Can not open the file as \[zip\] archive)$' >/dev/null; then
             echo "   $old_note"
             echo "   Or leave out --manifest, or use --7z instead of --zip."
