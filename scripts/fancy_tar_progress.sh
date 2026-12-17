@@ -2028,8 +2028,16 @@ if [ ${#recipients[@]} -gt 0 ]; then
     fi
 fi
 
-# Status messages go to stdout and pv's progress to stderr, so neither can carry the archive
+# Status messages go to stdout and pv's progress to stderr, so neither can carry the archive.
+# Nor can stdin: each command that opens its name gets its own stdin, which is the pipe it
+# reads from or /dev/null, not the one this run was given.
 refuse_status_output() {
+    # (a name for stdin, also a symlink to it, is the same file as a pipe made just for this
+    # test; macOS has no /proc)
+    if [ "$output" = /proc/self/fd/0 ] || : | [ "$output" -ef /dev/stdin ]; then
+        echo "Error: Cannot write the archive to '$output': it is fancy-tar's standard input."
+        exit 2
+    fi
     case "$output" in
         /dev/stdout|/dev/stderr|/dev/fd/1|/dev/fd/2|/proc/self/fd/1|/proc/self/fd/2)
             echo "Error: Cannot write the archive to '$output': fancy-tar prints its status there."
