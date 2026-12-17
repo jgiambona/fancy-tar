@@ -2562,7 +2562,8 @@ listed_name() {
 
 # Say on one line how many symbolic links, sockets and the like the listing found in the input
 # directories, as they are not archived (#129). Those that --exclude or --include leaves out do
-# not count, nor those given as inputs too, which are archived.
+# not count, nor those given as inputs too: they are archived, or there is a message for them
+# later on (from tar for a socket, from zip_is_complete for a FIFO or device in a zip).
 # $1: the NUL-separated list of them; $2: current_dir of filter_files
 report_left_out() {
     [ -s "$1" ] || return 0
