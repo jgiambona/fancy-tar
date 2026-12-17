@@ -4380,6 +4380,13 @@ case "\$*" in
     echo "\$made"
     exit 0
     ;;
+  *.fancy-tar.XXXXXX)
+    # The staging directory, beside the output
+    made=\$($(printf '%q' "$tf_mktemp") "\$@") || exit 1
+    [ "\$STALL" = staging ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
+    echo "\$made"
+    exit 0
+    ;;
 esac
 exec $(printf '%q' "$tf_mktemp") "\$@"
 EOF
@@ -4476,13 +4483,14 @@ for tf_case in progress.log:tar.gz split.out:tar.gz zip.log:zip 7z.log:7z; do
   fi
   tf_check "unwritable ${tf_case%:*}" "$tf_status" 2
 done
-# Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM only
-# fancy-tar. It stops at once, though the tool is stalled for 20 seconds. (mktemp is stalled
-# with the directory made but its name not printed yet, find while the files are listed.)
+# Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM and SIGHUP
+# only fancy-tar. It stops at once, though the tool is stalled for 20 seconds. (mktemp is
+# stalled with the directory made but its name not printed yet, for the staging directory in
+# the staging cases (#107), find while the files are listed.)
 if command -v perl >/dev/null 2>&1; then
-  for tf_case in mktemp:TERM find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
+  for tf_case in mktemp:INT mktemp:TERM staging:INT staging:TERM staging:HUP find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
     tf_tool=${tf_case%:*}
-    if ! command -v "$tf_tool" >/dev/null 2>&1; then
+    if [ "$tf_tool" != staging ] && ! command -v "$tf_tool" >/dev/null 2>&1; then
       echo "ℹ️  Skipped interrupted $tf_tool temporary files test (needs $tf_tool)"
       continue
     fi
@@ -4491,9 +4499,9 @@ if command -v perl >/dev/null 2>&1; then
       split) tf_opts="--split-size=100K -o $TMP/temp-files/o/a.tar.gz" ;;
       *) tf_opts="-o $TMP/temp-files/o/a.tar.gz" ;;
     esac
-    rm -f "$tf/mark"
+    rm -f "$tf/mark" "$tf/go"
     STALL="$tf_tool" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" \
-      perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" $tf_opts \
+      perl -e '$SIG{INT} = $SIG{HUP} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" $tf_opts \
       </dev/null >/dev/null 2>&1 &
     tf_pid=$!
     wait_for "$tf/mark" 10
@@ -4503,14 +4511,14 @@ if command -v perl >/dev/null 2>&1; then
       FAILED=1
     fi
     tf_start=$SECONDS
-    if [ "${tf_case#*:}" = INT ]; then
-      tf_want=130
-      kill -INT -"$tf_pid" 2>/dev/null || true
-    else
-      tf_want=143
-      kill -TERM "$tf_pid" 2>/dev/null || true
-    fi
-    [ "$tf_tool" = mktemp ] && : > "$tf/go"
+    case "${tf_case#*:}" in
+      INT) tf_want=130; kill -INT -"$tf_pid" 2>/dev/null || true ;;
+      HUP) tf_want=129; kill -HUP "$tf_pid" 2>/dev/null || true ;;
+      *) tf_want=143; kill -TERM "$tf_pid" 2>/dev/null || true ;;
+    esac
+    case "$tf_tool" in
+      mktemp|staging) : > "$tf/go" ;;
+    esac
     tf_status=0
     wait "$tf_pid" 2>/dev/null || tf_status=$?
     if [ $((SECONDS - tf_start)) -ge 10 ]; then
@@ -4519,6 +4527,10 @@ if command -v perl >/dev/null 2>&1; then
     fi
     # The stalled tool, which SIGTERM to fancy-tar alone leaves running
     kill -KILL -"$tf_pid" 2>/dev/null || true
+    if [ -n "$(ls -A "$tf/o")" ]; then
+      echo "❌ Temporary files test failed (interrupted $tf_case: left $(ls -A "$tf/o" | tr '\n' ' ')beside the output)"
+      FAILED=1
+    fi
     tf_check "interrupted $tf_case" "$tf_status" "$tf_want"
   done
 else
