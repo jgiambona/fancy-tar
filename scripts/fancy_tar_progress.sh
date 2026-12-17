@@ -3153,9 +3153,9 @@ refuse_misread_names() {
         echo "Error: Could not check how 7z reads names that are not valid UTF-8."
         return 1
     fi
-    # (PATH may find 7z from this directory only)
+    # (PATH may find 7z from this directory only; a function has no path)
     tool=$(command -v 7z)
-    [[ "$tool" == /* ]] || tool="$PWD/$tool"
+    [[ "$tool" != [!/]*/* ]] || tool="$PWD/$tool"
     (cd "$probe" || exit 2; $seven_zip_env "$tool" h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
     case $? in
         1) return 0 ;; # (not found)
