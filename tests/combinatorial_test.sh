@@ -38,6 +38,10 @@ for archive in "${ARCHIVES[@]}"; do
               [ -n "$encrypt" ] && continue
               split="--split-size=64K"
             fi
+            # A tar takes a password only with --encrypt
+            if [ -z "$archive" ] && [ -n "$encrypt" ]; then
+              encrypt="--encrypt=openssl --password testpass"
+            fi
             # Build output/log file names
             outbase="combo_${count}"
             logfile="$LOGDIR/${outbase}.log"

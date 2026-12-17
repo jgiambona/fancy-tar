@@ -3266,12 +3266,10 @@ for kb_locale in C.UTF-8 en_US.UTF-8; do
 done
 [ -n "$kb_utf8" ] || echo "ℹ️  Skipped the UTF-8 part of the key file test (no UTF-8 locale)"
 kb_no7z=$(path_without 7z)
-# tools needed|fancy-tar options|file written|command that must open it with $PW, and only with $PW
+# tools needed|fancy-tar options|file written (+ ends the name given to -o)|command that must open
+# it with $PW, and only with $PW
 while IFS='|' read -r kb_tools opts written check; do
-  missing=""
-  for tool in $kb_tools; do
-    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
-  done
+  missing=$(missing_for "$kb_tools")
   if [ -n "$missing" ]; then
     echo "ℹ️  Skipped key file test with $opts (not installed:$missing)"
     continue
@@ -3322,23 +3320,51 @@ mkdir "$kb/zip" "$kb/zip/out"
 printf 'ab\351cd-long\n' > "$kb/zip/key"
 if [ -z "$(missing_for zip)" ]; then
   kb_status=0
-  $SCRIPT "$TMP/sample.txt" --zip --key-file "$kb/zip/key" -o "$kb/zip/out/k.zip" </dev/null >/dev/null 2>&1 || kb_status=$?
-  if [ "$kb_status" -ne 2 ] || [ -n "$(ls -A "$kb/zip/out")" ]; then
+  kb_out=$(LC_ALL=${kb_utf8:-C} $SCRIPT "$TMP/sample.txt" --zip --key-file "$kb/zip/key" -o "$kb/zip/out/k.zip" 2>&1 </dev/null) \
+    || kb_status=$?
+  if [ "$kb_status" -ne 2 ] || [ -n "$(ls -A "$kb/zip/out")" ] || ! echo "$kb_out" | grep -q "7z makes no zip with a password" \
+    || echo "$kb_out" | grep -q "password is not valid UTF-8"; then
     echo "❌ Password zip with a key that is not valid UTF-8 test failed (status $kb_status)"
     FAILED=1
   fi
 fi
 # A key file that cannot be read whole fails the run
-mkdir "$kb/tr" "$kb/tr/bin" "$kb/tr/out"
-echo key-secret > "$kb/tr/key"
-printf '#!/bin/sh\necho ke\nexit 1\n' > "$kb/tr/bin/tr"
-chmod +x "$kb/tr/bin/tr"
-kb_status=0
-kb_out=$(PATH="$kb/tr/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$kb/tr/key" \
-  -o "$kb/tr/out/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
-if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "Could not read key file" || [ -n "$(ls -A "$kb/tr/out")" ]; then
-  echo "❌ Key file that cannot be read whole test failed (status $kb_status)"
-  FAILED=1
+for tool in head tr; do
+  mkdir "$kb/$tool" "$kb/$tool/bin" "$kb/$tool/out"
+  echo key-secret > "$kb/$tool/key"
+  printf '#!/bin/sh\necho ke\nexit 1\n' > "$kb/$tool/bin/$tool"
+  chmod +x "$kb/$tool/bin/$tool"
+  kb_status=0
+  kb_out=$(PATH="$kb/$tool/bin:$PATH" $SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$kb/$tool/key" \
+    -o "$kb/$tool/out/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
+  if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "Could not read key file" || [ -n "$(ls -A "$kb/$tool/out")" ]; then
+    echo "❌ Key file that cannot be read whole test failed ($tool: status $kb_status)"
+    FAILED=1
+  fi
+done
+# Nor can a password hold a NUL byte (a binary key, or text in UTF-16)
+for kb_file in 'ab\000cd\n' '\377\376a\000b\000\n\000'; do
+  kb_count=$((kb_count + 1))
+  mkdir "$kb/$kb_count" "$kb/$kb_count/out"
+  printf "$kb_file" > "$kb/$kb_count/key"
+  kb_status=0
+  kb_out=$($SCRIPT "$TMP/sample.txt" --encrypt=openssl --key-file "$kb/$kb_count/key" \
+    -o "$kb/$kb_count/out/k.tar.gz" 2>&1 </dev/null) || kb_status=$?
+  if [ "$kb_status" -ne 2 ] || ! echo "$kb_out" | grep -q "holds a NUL byte" || [ -n "$(ls -A "$kb/$kb_count/out")" ]; then
+    echo "❌ Key file with a NUL byte test failed ($kb_file: status $kb_status)"
+    FAILED=1
+  fi
+done
+# A key file named - is that file, not stdin
+if command -v openssl >/dev/null 2>&1; then
+  mkdir "$kb/dash"
+  echo key-secret > "$kb/dash/-"
+  echo in > "$kb/dash/in.txt"
+  (cd "$kb/dash" && echo stdin-secret | "$script_path" in.txt --encrypt=openssl --key-file=- -o k.tar.gz) >/dev/null 2>&1 || true
+  if ! opens_with 'openssl enc -d -aes-256-cbc -pbkdf2 -in "$ARCHIVE" -pass env:PW | tar -tzf - | grep -q in.txt' key-bytes/dash/k.tar.gz key-secret; then
+    echo "❌ Key file named - test failed"
+    FAILED=1
+  fi
 fi
 
 # A tar is encrypted only with --encrypt: a password without it is refused before anything is
@@ -3365,20 +3391,32 @@ done <<'EOF'
 |o.zip
 |o.7z
 EOF
-# A 7z needs no --encrypt, and the summary says that it is encrypted
+# A 7z needs no --encrypt, and the summary says whether it is encrypted
 if [ -z "$(missing_for 7z)" ]; then
   for opts in --7z --split-size=1M "--7z --split-size=1M"; do
-    for pw_opts in --password=pw --password== "--key-file $TMP/key.txt"; do
+    for pw_opts in "" --password=pw --password== "--key-file $TMP/key.txt"; do
       ne_count=$((ne_count + 1))
       mkdir "$ne/$ne_count"
       ne_status=0
+      ne_shown="7z AES-256"
+      [ -n "$pw_opts" ] || ne_shown=none
       ne_out=$($SCRIPT "$TMP/sample.txt" $opts $pw_opts -o "$ne/$ne_count/o.7z" 2>&1 </dev/null) || ne_status=$?
-      if [ "$ne_status" -ne 0 ] || ! echo "$ne_out" | grep -q "Encryption: 7z AES-256"; then
+      if [ "$ne_status" -ne 0 ] || ! echo "$ne_out" | grep -q "Encryption: $ne_shown"; then
         echo "❌ Encryption shown for a 7z test failed ($opts $pw_opts: status $ne_status)"
         FAILED=1
       fi
     done
   done
+  # A split set named only .7z that is renamed, as there is one already, is still a 7z
+  mkdir "$ne/renamed"
+  echo old > "$ne/renamed/.7z.001"
+  ne_status=0
+  $SCRIPT "$TMP/sample.txt" --split-size=1M --password=pw --no-prompt -o "$ne/renamed/.7z" </dev/null >/dev/null 2>&1 || ne_status=$?
+  if [ "$ne_status" -ne 0 ] || opens_with '7z t -pwrong "$ARCHIVE"' no-encrypt/renamed/_1.7z.001 - \
+    || ! opens_with '7z t -ppw "$ARCHIVE"' no-encrypt/renamed/_1.7z.001 -; then
+    echo "❌ Renamed split 7z test failed (status $ne_status: $(ls -A "$ne/renamed" | tr '\n' ' '))"
+    FAILED=1
+  fi
 fi
 fi
 

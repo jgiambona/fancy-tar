@@ -2265,10 +2265,11 @@ get_next_filename() {
     file="${base##*/}"
 
     # .tar.* counts as one extension, and so do .zip.gpg and .7z.gpg; a name with no dot after
-    # its first character (backup, .backup) has none, except .zip with --zip and .7z with
-    # --7z, which those take as a name ending in their extension (it becomes _1.zip, not
-    # .zip_1, which would not end in .zip)
-    if { [ "$file" = .zip ] && [ "$use_zip" = true ]; } || { [ "$file" = .7z ] && [ "$use_7z" = true ]; }; then
+    # its first character (backup, .backup) has none, except .zip with --zip, .7z with --7z,
+    # and both for a split set, which take it as a name ending in their extension (it becomes
+    # _1.zip, not .zip_1, which would not end in .zip: a split set would become a tar)
+    if { [ "$file" = .zip ] && { [ "$use_zip" = true ] || [ -n "$split_size" ]; }; } \
+        || { [ "$file" = .7z ] && { [ "$use_7z" = true ] || [ -n "$split_size" ]; }; }; then
         main_name=""
         ext="$file"
     elif [[ "$file" == ?*.zip.gpg || "$file" == ?*.7z.gpg ]]; then
@@ -3289,9 +3290,17 @@ read_key_file() {
         exit 2
     fi
     # Read the first line and strip whitespace, by byte: macOS's tr stops at a byte that is not
-    # valid in the locale
-    if ! password=$(set -o pipefail; LC_ALL=C head -n 1 "$file" | LC_ALL=C tr -d '\r\n\t '); then
+    # valid in the locale. (With <, as head takes - for stdin.) A shell variable cannot hold a
+    # NUL byte, so a key with one is refused.
+    local nuls
+    if ! nuls=$(set -o pipefail; LC_ALL=C head -n 1 < "$file" | LC_ALL=C tr -dc '\000' | wc -c) \
+        || ! password=$(set -o pipefail; LC_ALL=C head -n 1 < "$file" | LC_ALL=C tr -d '\000\r\n\t '); then
         echo "Error: Could not read key file '$file'"
+        exit 2
+    fi
+    if [ "$nuls" -ne 0 ]; then
+        echo "Error: The key in '$file' holds a NUL byte, which a password cannot: the file may be"
+        echo "       binary or UTF-16 text. Use a key file in plain text (UTF-8)."
         exit 2
     fi
     if [ -z "$password" ]; then
@@ -3499,7 +3508,7 @@ fi
 # Without either, p7zip would ask on the terminal for a password nobody sees: refuse
 # (a password for --7z may still be prompted for below)
 if [ ${#no_terminal[@]} -eq 0 ] && { have_password || [ "$encrypt_method" = "7z" ]; } \
-    && { [ "$use_7z" = true ] || [ "$use_zip" = true ]; } \
+    && { makes_7z || [ "$use_zip" = true ]; } \
     && command -v 7z >/dev/null 2>&1 && { : </dev/tty; } 2>/dev/null; then
     echo "Error: Passing a password to 7z needs setsid or perl, and neither was found."
     exit 2
@@ -4650,6 +4659,10 @@ elif [ "$use_zip" = true ]; then
     wait_job "Compressing with zip..."
     archive_status=$?
     [ "$archive_status" -eq 0 ] || archiver_errors "$zip_tool" "$archive_status" "$zip_log"
+    if [ "$archive_status" -ne 0 ] && [ "$zip_tool" = 7z ] \
+        && feed_password | LC_ALL=C grep "$(printf '[\200-\377]')" >/dev/null; then
+        echo "   7z makes no zip with a password that is not ASCII. Use another password, or --7z."
+    fi
     end_time=$(date +%s.%N)
 else
     create_archive "$output" "$compression_tool" "$no_recurse" "${FILTERED_FILES[@]}"
