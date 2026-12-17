@@ -2003,16 +2003,17 @@ printf '#!/bin/bash\n%q "$@" || exit\nmkdir "${@: -1}parts.txt"\n' "$(command -v
 chmod +x "$list_dir/split/split"
 [ -f "$list_dir/7z" ] && chmod +x "$list_dir/7z"
 # With a password the manifest's listing is 7z in the background, its status from wait: here
-# it prints the archive's one entry up to its size, then fails. The listing before it is the
-# empty-password check's, which must pass (its other one, "7z l" with -p, is left alone too).
+# it prints the archive's one entry up to its size, then fails (without the password there is
+# no entry to print, and it does not). The listing before it is the empty-password check's,
+# which must pass (its other one, "7z l" with -p, is left alone too).
 if command -v 7z >/dev/null 2>&1; then
   mkdir -p "$list_dir/partial"
   cat > "$list_dir/partial/7z" <<EOF
 #!/bin/bash
 if [ "\$1" = l ] && [[ " \$* " != *" -p "* ]]; then
   if [ -e "\$0.checked" ]; then
-    $(printf '%q' "$(command -v 7z)") "\$@" | sed '/^Size = /q'
-    exit 2
+    $(printf '%q' "$(command -v 7z)") "\$@" | awk '{ print } /^Size = /{ cut = 2; exit } END { exit cut }'
+    exit
   fi
   touch "\$0.checked"
 fi
