@@ -1233,12 +1233,13 @@ write_manifest() {
 
     # One listing of the archive gives every row: m_path, m_csize (compressed size),
     # m_usize, m_type, m_attr and m_stamp, one entry per member, in archive order, and
-    # m_link, the member a tar hard link names. m_mark says how far the name of a zip's member
+    # m_link, the member a tar hard link names, and m_holds, the type of that member (a link to
+    # a link: of the first). m_mark says how far the name of a zip's member
     # can be trusted: = exact, ? not exact (it gets no hash), ~ perhaps not exact (no hash only
     # if no member is found by it). inexact counts the ? and ~ ones, for the notice every
     # format gets, and name_note is the reason csvhash gives. The listings are kept in memory,
     # not written out.
-    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_mark=( )
+    local m_path=( ) m_csize=( ) m_usize=( ) m_type=( ) m_attr=( ) m_stamp=( ) m_link=( ) m_mark=( ) m_holds=( )
     local inexact=0 no_name=0 name_note="name not exactly readable" mark
     local gnu_tar=false bsd_tar=false
     tar --version 2>/dev/null | grep -q 'GNU tar' && gnu_tar=true
@@ -1422,14 +1423,17 @@ write_manifest() {
         # bsdtar always escapes a backslash (\\) and unprintable bytes (\ooo), in names and in
         # the targets of links. GNU tar is asked to do the same: unescaped, a target with a
         # line break would take more than one line. Both listings are made in the same locale, as
-        # it decides what is escaped, and in English ("link to", month names).
-        local quoting=( )
+        # it decides what is escaped, and in English ("link to", month names). The owner and
+        # group are listed as numbers, as a name may hold spaces (domain users), which would
+        # move the columns after it; the manifest does not show them.
+        local quoting=( ) numeric=( )
         [ "$gnu_tar" = true ] && quoting=(--quoting-style=escape)
+        { [ "$gnu_tar" = true ] || [ "$bsd_tar" = true ]; } && numeric=(--numeric-owner)
         local ctype="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
         tar_list() {
-            LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read "$1" "${quoting[@]}" 2>/dev/null
+            LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read "$@" "${quoting[@]}" 2>/dev/null
         }
-        if listing=$(tar_list -t) && long=$(tar_list -tv); then
+        if listing=$(tar_list -t) && long=$(tar_list -tv "${numeric[@]}"); then
             while { IFS= LC_ALL=C read -r name; } 2>/dev/null; do
                 m_path+=("$name")
             done < <(printf '%s\n' "$listing")
@@ -1462,6 +1466,10 @@ write_manifest() {
                         for ((j = 0; j < i; j++)); do
                             if [ "${m_path[$j]}" = "$target" ]; then
                                 m_usize[$i]=${m_usize[$j]}
+                                # (tar names the first member with these contents, but an
+                                # archive may hold a link to a link: it is read through the first)
+                                m_holds[$i]=${m_holds[$j]:-${m_type[$j]}}
+                                [ -z "${m_link[$j]}" ] || m_link[$i]=${m_link[$j]}
                                 break
                             fi
                         done
@@ -1623,6 +1631,9 @@ write_manifest() {
                     sha256="N/A (encrypted)"
                 elif [ "$type" = directory ] || [ "$type" = symlink ]; then
                     sha256="N/A ($type)"
+                elif [ "${m_holds[$i]:-}" = symlink ]; then
+                    # (a hard link to a symbolic link)
+                    sha256="N/A (symlink)"
                 elif [ "${m_mark[$i]:-}" = "?" ]; then
                     sha256="N/A ($name_note)"
                     no_name=$((no_name + 1))

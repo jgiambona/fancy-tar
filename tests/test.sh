@@ -43,7 +43,14 @@ gnupg_dec=""
 gnupg_own=""
 gnupg_other=""
 exfat_mount=""
+# (where a test keeps copies of /etc/passwd and /etc/group, to put back however the run ends)
+user_db=""
 cleanup() {
+    if [ -n "$user_db" ]; then
+        cat "$user_db/passwd" > /etc/passwd || true
+        cat "$user_db/group" > /etc/group || true
+        user_db=""
+    fi
     # A volume may be mounted in $TMP (on macOS), also when a Ctrl-C ended the command that
     # mounts it. Where it cannot be detached $TMP is left, as rm -rf would empty the volume.
     # (/usr/bin/stat, as GNU's may come first on PATH; another Ctrl-C would end the detach)
@@ -2244,6 +2251,140 @@ if [ "$hl_rows" != "6,file,$hello_hash|6,hardlink,$hello_hash|" ]; then
   FAILED=1
 fi
 rm -rf "$TMP/check" "$TMP/hl-in"
+# A hard link to a symbolic link has no contents, as the link it names: N/A (symlink), size 0
+# (#157). A hard link to a file keeps its hash. tar names the first member with the contents,
+# but an archive may hold a link to a link (here a tar wrapper lists sh2 and fh2 so): it is read
+# through the first, plain and split.
+rm -rf "$TMP/hs" && mkdir -p "$TMP/hs/in" "$TMP/hs/bin"
+(cd "$TMP/hs/in" && echo hello > f && ln -s f sl && ln -P sl sh && ln -P sl sh2 && ln f fh && ln f fh2)
+cat > "$TMP/hs/bin/tar" <<EOF
+#!/bin/bash
+case " \$* " in
+  *" -tv "*)
+    set -o pipefail
+    : > $(printf '%q' "$PWD/$TMP/hs/listed")
+    $(printf '%q' "$(type -P tar)") "\$@" | sed -e 's/ sh2 link to sl\$/ sh2 link to sh/' -e 's/ fh2 link to f\$/ fh2 link to fh/'
+    ;;
+  *) exec $(printf '%q' "$(type -P tar)") "\$@" ;;
+esac
+EOF
+chmod +x "$TMP/hs/bin/tar"
+# (the wrapper cases mean nothing unless it lists the links so, and the run lists through it)
+hs_listed=$(cd "$TMP/hs/in" && tar -cf ../w.tar sl sh sh2 f fh fh2 && PATH="$PWD/../bin:$PATH" LC_ALL=C tar -tv -f ../w.tar 2>&1 || true)
+if [[ "$hs_listed" != *" sh2 link to sh"* ]] || [[ "$hs_listed" != *" fh2 link to fh"* ]]; then
+  echo "❌ csvhash hard link to a symbolic link test failed (the tar wrapper lists '$hs_listed')"
+  FAILED=1
+fi
+while IFS='|' read -r hs_case hs_wrap hs_opts hs_file; do
+  hs_status=0
+  rm -f "$TMP/hs/listed"
+  # shellcheck disable=SC2086
+  hs_out=$(cd "$TMP/hs/in" && PATH="${hs_wrap:+$PWD/../bin:}$PATH" "$script_path" sl sh sh2 f fh fh2 $hs_opts --manifest csvhash \
+    -o "../$hs_file" </dev/null 2>&1) || hs_status=$?
+  hs_rows=$(awk -F, 'NR > 1 && NF > 8 { print $1 " " $3 " " $5 " " $NF }' "$TMP/hs/$hs_file.csv" 2>/dev/null | tr '\n' '|')
+  hs_want="sl 0 symlink N/A (symlink)|sh 0 hardlink N/A (symlink)|sh2 0 hardlink N/A (symlink)|f 6 file $hello_hash"
+  hs_want="$hs_want|fh 6 hardlink $hello_hash|fh2 6 hardlink $hello_hash|"
+  [ -z "$hs_wrap" ] || [ -e "$TMP/hs/listed" ] || hs_status="$hs_status, not listed through the wrapper"
+  if [ "$hs_status" != 0 ] || [ "$hs_rows" != "$hs_want" ]; then
+    echo "❌ csvhash hard link to a symbolic link test failed ($hs_case: status $hs_status, rows '$hs_rows')"
+    echo "$hs_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+plain||-n|a.tar
+split||--split-size=1K|b.tar.gz
+link to a link|wrap|-n|c.tar
+split link to a link|wrap|--split-size=1K|d.tar.gz
+EOF
+rm -rf "$TMP/hs"
+# An owner or group name with spaces (domain users) leaves the size and date in their columns
+# (#156): stored by a tar wrapper here, plain and split, for each tar's own columns
+rm -rf "$TMP/os" && mkdir -p "$TMP/os/in" "$TMP/os/bin"
+echo hello > "$TMP/os/in/f" && touch -t 200203040506 "$TMP/os/in/f"
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  os_names="--owner=fancy\ tar\ user:54321 --group=fancy\ tar\ group:54321"
+  os_date="2002-03-04 05:06"
+else
+  os_names="--uname fancy\ tar\ user --gname fancy\ tar\ group"
+  os_date="Mar 4 2002"
+fi
+cat > "$TMP/os/bin/tar" <<EOF
+#!/bin/bash
+case " \$* " in
+  *" -c "*|*" -cf "*) exec $(printf '%q' "$(type -P tar)") $os_names "\$@" ;;
+  *) exec $(printf '%q' "$(type -P tar)") "\$@" ;;
+esac
+EOF
+chmod +x "$TMP/os/bin/tar"
+while IFS='|' read -r os_case os_opts os_file; do
+  os_status=0
+  # shellcheck disable=SC2086
+  os_out=$(cd "$TMP/os/in" && PATH="$PWD/../bin:$PATH" "$script_path" f $os_opts --manifest csv -o "../$os_file" </dev/null 2>&1) \
+    || os_status=$?
+  os_row=$(awk -F, 'NR == 2 { print $1 " " $3 " " $8 }' "$TMP/os/$os_file.csv" 2>/dev/null || true)
+  # (the test means nothing unless the archive made holds the names; the split set has one part)
+  os_listed=$(LC_ALL=C tar -tvf "$TMP/os/$os_file" 2>&1 || true)
+  if [ "$os_status" -ne 0 ] || [ "$os_row" != "f 6 $os_date" ] || [[ "$os_listed" != *"fancy tar user"*"fancy tar group"* ]]; then
+    echo "❌ Owner name with spaces manifest test failed ($os_case: status $os_status, row '$os_row', listed as '$os_listed')"
+    echo "$os_out" | tail -3
+    FAILED=1
+  fi
+done <<'EOF'
+plain|-n|a.tar
+split|--split-size=1K|b.tar.gz
+EOF
+rm -rf "$TMP/os"
+# The same with the names found by tar in /etc/passwd and /etc/group, and an owner with no
+# name. As root in a Linux container only, as the test adds the names to those files and then
+# puts them back.
+if [ "$(id -u)" -ne 0 ] || [ "$(uname)" != Linux ] || { [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; }; then
+  echo "ℹ️  Skipped owner name in /etc/group with spaces manifest test (needs root in a Linux container)"
+else
+  rm -rf "$TMP/on" && mkdir -p "$TMP/on/in"
+  # (the files are put back from these copies, also by cleanup if the run ends before that)
+  if ! cp /etc/passwd "$TMP/on/passwd" || ! cp /etc/group "$TMP/on/group"; then
+    echo "❌ Owner name in /etc/group with spaces manifest test failed (could not copy /etc/passwd and /etc/group)"
+    FAILED=1
+  else
+    user_db="$TMP/on"
+    # (ids no user or group has, as NSS gives them: one for the names, the next for a file whose
+    # owner has none)
+    on_id=54321
+    while getent passwd "$on_id" >/dev/null || getent passwd "$((on_id + 1))" >/dev/null \
+      || getent group "$on_id" >/dev/null || getent group "$((on_id + 1))" >/dev/null; do
+      on_id=$((on_id + 2))
+    done
+    echo "fancy tar user:x:$on_id:$on_id::/:/sbin/nologin" >> /etc/passwd
+    echo "fancy tar group:x:$on_id:" >> /etc/group
+    (cd "$TMP/on/in" && echo hello > named && echo hello > unnamed && chown "$on_id:$on_id" named \
+      && chown "$((on_id + 1)):$((on_id + 1))" unnamed && touch -t 200203040506 named unnamed) || true
+    # (the test means nothing unless tar lists the names with their spaces)
+    on_names=$(cd "$TMP/on/in" && LC_ALL=C tar -cf - named | LC_ALL=C tar -tvf - 2>&1 || true)
+    while IFS='|' read -r on_case on_opts on_file; do
+      on_status=0
+      # shellcheck disable=SC2086
+      on_out=$(cd "$TMP/on/in" && "$script_path" named unnamed $on_opts --manifest csv -o "../$on_file" </dev/null 2>&1) \
+        || on_status=$?
+      on_rows=$(awk -F, 'NR > 1 && NF > 7 { print $1 " " $3 " " $8 }' "$TMP/on/$on_file.csv" 2>/dev/null | tr '\n' '|')
+      if [ "$on_status" -ne 0 ] || [ "$on_rows" != "named 6 2002-03-04 05:06|unnamed 6 2002-03-04 05:06|" ] \
+        || [[ "$on_names" != *" fancy tar user/fancy tar group "* ]]; then
+        echo "❌ Owner name in /etc/group with spaces manifest test failed ($on_case: status $on_status, rows '$on_rows', listed as '$on_names')"
+        echo "$on_out" | tail -3
+        FAILED=1
+      fi
+    done <<'EOF'
+plain|-n|a.tar
+split|--split-size=1K|b.tar.gz
+EOF
+    if cat "$TMP/on/passwd" > /etc/passwd && cat "$TMP/on/group" > /etc/group; then
+      user_db=""
+      rm -rf "$TMP/on"
+    else
+      echo "❌ Owner name in /etc/group with spaces manifest test failed (could not put /etc/passwd and /etc/group back)"
+      FAILED=1
+    fi
+  fi
+fi
 # A file given twice, as a and ./a, is archived twice; each row has its hash, not the hash
 # of both copies (bsdtar matches ./a for a)
 rm -rf "$TMP/check" "$TMP/dup-in" && mkdir -p "$TMP/check" "$TMP/dup-in"
