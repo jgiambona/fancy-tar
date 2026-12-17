@@ -2537,6 +2537,76 @@ name_matches() {
     fi
 }
 
+# Whether the name check_name was given matches one of the patterns given
+matches_any() {
+    local pattern
+    for pattern in "$@"; do
+        ! name_matches "$pattern" || return 0
+    done
+    return 1
+}
+
+# Set file to the name the listing has for the link $1, given as an input. $2: current_dir of
+# filter_files. last_dir and resolved_dir keep the last directory resolved.
+listed_name() {
+    local LC_ALL=C dir=.
+    [[ "$1" != */* ]] || dir=${1%/*}/
+    if [ "$dir" != "$last_dir" ]; then
+        last_dir=$dir
+        resolved_dir=$({ CDPATH='' cd -P -- "$dir" && pwd -P && echo x; } 2>/dev/null)
+        resolved_dir=${resolved_dir%$'\n'x}
+    fi
+    file="${resolved_dir%/}/${1##*/}"
+    file=${file#"${2%$'\n'x}"/}
+}
+
+# Say on one line how many symbolic links, sockets and the like the listing found in the input
+# directories, as they are not archived (#129). Those that --exclude or --include leaves out do
+# not count, nor those given as inputs too: they are archived, or there is a message for them
+# later on (from tar for a socket, from zip_is_complete for a FIFO or device in a zip).
+# $1: the NUL-separated list of them; $2: current_dir of filter_files
+report_left_out() {
+    [ -s "$1" ] || return 0
+    local file kind last_dir="" resolved_dir=""
+    # awk writes the line itself, and its failure does not count: when nobody can be told, the
+    # archive is made all the same. (A printf here could be ended by SIGPIPE, and bash 3.2 would
+    # add what it could not write to a later command substitution.)
+    {
+        for file in "${input_files[@]}"; do
+            [ ! -f "$file" ] || [ -L "$file" ] || continue
+            listed_name "$file" "$2" 2>/dev/null
+            printf 'given %q\n' "$file"
+        done
+        check_patterns "${exclude_patterns[@]}" "${include_patterns[@]}"
+        while { IFS= LC_ALL=C read -r -d '' file; } 2>/dev/null; do
+            check_name "$file"
+            ! matches_any "${exclude_patterns[@]}" || continue
+            [ ${#include_patterns[@]} -eq 0 ] || matches_any "${include_patterns[@]}" || continue
+            kind=other
+            [ ! -L "$file" ] || kind=link
+            printf '%s %q\n' "$kind" "$file"
+        done < "$1"
+    } | LC_ALL=C awk '
+        {
+            kind = $1
+            name = substr($0, length(kind) + 2)
+            # (overlapping inputs list a name twice)
+            if (seen[name]++ || kind == "given") next
+            count[kind]++
+            if (++total <= 3) names = names (total > 1 ? ", " : "") name
+        }
+        END {
+            if (!total) exit
+            if (count["link"]) text = count["link"] " symbolic link" (count["link"] > 1 ? "s" : "")
+            if (count["other"]) {
+                text = text (text ? " and " : "") count["other"]
+                text = text (count["other"] > 1 ? " sockets, FIFOs or devices" : " socket, FIFO or device")
+            }
+            if (total > 3) names = names " and " total - 3 " more"
+            print "⚠️  Left out of the archive: " text " in the input directories (" names ")"
+        }' >&2 || :
+}
+
 # Function to filter files based on --exclude, --include, and --files-from patterns
 # Names are handled by byte (LC_ALL=C), here and in write_manifest, as bash gets some names
 # wrong that are not valid in a UTF-8 locale: read in bash 5.0 to 5.2 one that ends in an
@@ -2553,6 +2623,9 @@ filter_files() {
     # Create a temporary file to store all candidate files
     local all_files_list="$run_dir/all_files.txt"
     : > "$all_files_list" || list_failed || return 1
+    # And one for the links and the like in the input directories, for report_left_out (made
+    # below, so that a --files-from pattern never finds it)
+    local left_out_list="$run_dir/left_out.txt"
     
     # find gives physical paths (the sources are resolved with realpath), so they are made
     # relative to the physical working directory: from a directory reached through a
@@ -2561,6 +2634,15 @@ filter_files() {
     # drop). Where it has no path to be found, the names stay absolute, as they do from /.
     local current_dir
     current_dir=$(pwd -P 2>/dev/null && echo x) || current_dir=/
+    # What find runs for what is neither a file nor a directory, many names at a time
+    local note_left_out='
+        LC_ALL=C
+        for file; do
+            printf "%s\0" "${file#"$list_dir"/}" && continue
+            # (not by the shell itself: bash 3.2 would add the name it could not write)
+            env echo "The list of links could not be written." >&2
+            exit 1
+        done >&7'
     
     # Collect all files from input sources, unless --files-from replaces them (below). This
     # shell opens the list, once: a listing still running when a signal ends the run must not
@@ -2608,13 +2690,15 @@ filter_files() {
                 if [ "$no_recurse" = true ]; then
                     # Only files in current directory
                     sh -c "$check_dirs" sh "$resolved_source" || exit 4
-                    find_args+=(-maxdepth 1 -type f -print0)
+                    find_args+=(-maxdepth 1 -type f -print0 -o ! -type d -exec sh -c "$note_left_out" sh {} +)
                 else
-                    find_args+=(-type f -print0 -o -type d -exec sh -c "$check_dirs" sh {} +)
+                    find_args+=(-type f -print0 -o -type d -exec sh -c "$check_dirs" sh {} +
+                        -o -exec sh -c "$note_left_out" sh {} +)
                 fi
-                find "${find_args[@]}" | while IFS= read -r -d '' file; do
-                    # Not this list itself, when the temporary directory is in the source
+                list_dir=$current_dir find "${find_args[@]}" | while IFS= read -r -d '' file; do
+                    # Not these lists themselves, when the temporary directory is in the source
                     [ "$file" -ef "$all_files_list" ] && continue
+                    [[ "$file" == */left_out.txt && "$file" -ef "$left_out_list" ]] && continue
                     # (the whole path, so also the working directory's own name)
                     if [[ "$file" == *$'\n'* ]]; then
                         refuse_line_break "$file"
@@ -2647,7 +2731,7 @@ filter_files() {
                 ;;
             *) list_failed || return 1 ;;
         esac
-    done 8>> "$all_files_list" || list_failed || return 1
+    done 8>> "$all_files_list" 7> "$left_out_list" || list_failed || return 1
     
     # If --files-from is specified, use that instead of input files
     if [ -n "$files_from" ]; then
@@ -2775,6 +2859,8 @@ filter_files() {
             filtered_files+=("$file")
         fi
     done < "$all_files_list" || list_failed || return 1
+    
+    report_left_out "$left_out_list" "$current_dir"
     
     # Return filtered files via global variable
     FILTERED_FILES=("${filtered_files[@]}")
