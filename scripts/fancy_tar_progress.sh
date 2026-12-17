@@ -2371,22 +2371,38 @@ expand_by_byte() {
 }
 
 # Set part to the first part of the path pattern in rest, and take it off there. One with no
-# wildcard in it is a name: take the backslashes off that quote a character in it.
+# wildcard in it, or only quoted ones, is a name: take off the backslashes that quote.
 next_part() {
-    local LC_ALL=C quoted
+    local LC_ALL=C quoted name="" unquoted=""
     part=${rest%%/*}
     rest=${rest#*/}
-    part_is_name=false
-    [[ $part != *[*?[]* ]] || return 0
-    part_is_name=true
-    quoted=$part part=""
+    quoted=$part
     while [[ $quoted == *\\* ]]; do
-        part+=${quoted%%\\*}
+        name+=${quoted%%\\*}
+        unquoted+=${quoted%%\\*}
         quoted=${quoted#*\\}
-        part+=${quoted:0:1}
+        name+=${quoted:0:1}
         quoted=${quoted:1}
     done
-    part+=$quoted
+    part_is_name=false
+    [[ $unquoted$quoted != *[*?[]* ]] || return 0
+    part_is_name=true
+    part=$name$quoted
+}
+
+# Whether the name check_name was given matches part $1 of a path pattern. (With case, as in
+# [[ ]] bash takes *(1) for an extended pattern, which it does not in a path.)
+part_matches() {
+    if [ "$name_valid" = true ] && [ "$patterns_valid" = true ]; then
+        case "$name" in $1) return 0 ;; esac
+        return 1
+    fi
+    part_matches_by_byte "$1" 2>/dev/null
+}
+part_matches_by_byte() {
+    local LC_ALL=C
+    case "$name" in $1) return 0 ;; esac
+    return 1
 }
 
 # Set found to the paths that --files-from pattern $1 matches (with IFS empty). bash matches each
@@ -2408,17 +2424,22 @@ expand_paths() {
             if [ "$part_is_name" = true ]; then
                 found+=("$dir$part")
             elif valid_in_locale "$dir"; then
-                # Valid names as bash finds them, and the others by byte
+                # Valid names as bash finds them, and the others by byte. (bash gives a pattern
+                # that matches nothing as it is, which may be the name of something else.)
                 [ "$patterns_valid" = false ] || for path in "$dir"$part; do
                     check_name "$path"
-                    if [ "$name_valid" = true ]; then found+=("$path"); else odd=true; fi
+                    if [ "$name_valid" = false ]; then
+                        odd=true
+                    elif [ "$path" != "$dir$part" ] || part_matches "$part"; then
+                        found+=("$path")
+                    fi
                 done
                 expand_by_byte "$dir" "$part" 2>/dev/null
                 for path in "${by_byte[@]}"; do
                     check_name "$path"
                     [ "$patterns_valid" = true ] && [ "$name_valid" = true ] && continue
-                    found+=("$path")
                     odd=true
+                    [ "$path" = "$dir$part" ] && ! part_matches "$part" || found+=("$path")
                 done
             else
                 # bash 5.3 finds nothing in some of these directories, except by byte
@@ -2428,12 +2449,22 @@ expand_paths() {
                 expand_by_byte "$dir" "$path" 2>/dev/null
                 for path in "${by_byte[@]}"; do
                     check_name "$path"
-                    ! name_matches "$part" || found+=("$path")
+                    ! part_matches "$part" || found+=("$path")
                 done
             fi
         done
     done
-    [ "$odd" = true ] || found=($1)
+    if [ "$odd" = false ]; then
+        found=($1)
+        return
+    fi
+    # Only what exists, and only directories when the pattern ends in a slash
+    paths=("${found[@]}")
+    found=()
+    for path in "${paths[@]}"; do
+        [[ $1 != */ ]] || path+=/
+        [ ! -e "$path" ] && [ ! -L "$path" ] || found+=("$path")
+    done
 }
 
 # Function to filter files based on --exclude, --include, and --files-from patterns

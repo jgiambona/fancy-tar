@@ -3807,6 +3807,32 @@ for bp_locale in C $bp_utf8; do
   printf '%s\n' 'in/*' "d*/caf$bp_e" > "$bp/list"
   bp_check $bp_locale depxy --files-from list
 done
+# The parts of a path that are matched by byte or not are found as bash finds them: a quoted
+# wildcard is a character, a pattern that matches nothing is not a name, *(1) is * and (1), a
+# slash at the end takes directories only, and a path that is not there is not refused for its name
+mkdir -p "$bp/wA" "$bp/wB" "$bp/$(printf 'w\nC')"
+printf a > "$bp/wA/a*b"
+printf b > "$bp/wB/a*b"
+printf c > "$bp/wA/[z]"
+printf f > "$bp/wA/f(1)"
+printf g > "$bp/wA/f"
+[ "$bp_odd" != true ] || { mkdir "$bp/w$bp_cut" && printf x > "$bp/w$bp_cut/f(1)" && printf y > "$bp/w$bp_cut/f"; }
+for bp_locale in C $bp_utf8; do
+  while IFS='|' read -r bp_want bp_x; do
+    printf '%s\n' "$(printf 'w[\377AB]')/$bp_x" in/p.txt > "$bp/list"
+    bp_check $bp_locale $bp_want --files-from list
+  done <<'PATTERNS'
+abp|a\*b
+p|[z]
+cp|\[z]
+fp|f*(1)
+p|*/
+PATTERNS
+  printf '%s\n' 'w*/f*(1)' > "$bp/list"
+  bp_check $bp_locale fx --files-from list
+  printf '%s\n' 'w[!_]*/a\*b' > "$bp/list"
+  bp_check $bp_locale ab --files-from list
+done
 if [ -n "$bp_utf8" ]; then
   printf '%s\n' 'in/caf??' in/p.txt > "$bp/list"
   bp_check $bp_utf8 p --files-from list
