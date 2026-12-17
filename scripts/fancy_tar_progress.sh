@@ -2102,6 +2102,8 @@ output_is_terminal() {
             [ "/sys/dev/char/$major:$minor/subsystem" -ef /sys/class/tty ]
             ;;
         Darwin)
+            # A serial port, where opening can wait until something is connected
+            [[ "$output" != /dev/tty.* ]] || return 0
             # For reading if possible: macOS looks for volumes on a disk that was open for
             # writing. But it opens /dev/fd/N only the way descriptor N is open. (In a subshell,
             # so that the terminal cannot become this shell's controlling one.)
