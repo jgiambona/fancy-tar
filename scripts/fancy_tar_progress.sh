@@ -165,18 +165,24 @@ verify_kind() {
     fi
 }
 
-# Test archive $1 with the test verify_kind names ($2)
+# Run the test verify_kind names ($2) on archive $1
+test_archive() {
+  case "$2" in
+    zip) unzip -t "$1" ;;
+    7z) $seven_zip_env 7z t "$1" ;;
+    gzip) gzip -t "$1" ;;
+    bzip2) bzip2 -t "$1" ;;
+    xz) xz -t "$1" ;;
+    *) tar -tf "$1" ;;
+  esac >/dev/null 2>&1
+}
+
+# Test archive $1 with the test verify_kind names ($2), as a job (see start_job)
 verify_archive() {
   local archive="$1" kind="$2"
   echo "🔍 Verifying archive..."
-  case "$kind" in
-    zip) unzip -t "$archive" ;;
-    7z) $seven_zip_env 7z t "$archive" ;;
-    gzip) gzip -t "$archive" ;;
-    bzip2) bzip2 -t "$archive" ;;
-    xz) xz -t "$archive" ;;
-    *) tar -tf "$archive" ;;
-  esac >/dev/null 2>&1 || {
+  start_job /dev/null test_archive "$archive" "$kind"
+  wait_job || {
     echo "❌ Archive verification failed ($kind)"
     return 1
   }
@@ -1085,7 +1091,7 @@ fi
 # Store terminal settings for password prompts
 stty_settings=""
 
-# Manifest generation function and helpers
+# Write the manifest of archive $1 in format $2 to file $3 (in a job, see start_job)
 write_manifest() {
     local archive="$1"
     local format="$2"
@@ -1206,37 +1212,8 @@ write_manifest() {
         # A 7z with a password has encrypted headers (-mhe=on): 7z reads the password from
         # stdin, kept off the terminal
         if have_password; then
-            # Read into memory, not a file (a file-size limit would cut a file short while 7z
-            # still exits 0), and in this shell, not a command substitution (whose wait holds
-            # back a signal's trap until 7z finishes): 7z is a job that writes to a FIFO, which
-            # read takes whole. read takes a pipe a byte at a time, about 7s for a listing of
-            # 100,000 files.
-            local fifo="$tempdir/listing.fifo"
-            list_with_password() {
-                exec 6<&- 7>&-
-                feed_password | run_untied $seven_zip_env 7z l -slt -spd "$read" 2>/dev/null
-            }
-            if mkfifo "$fifo"; then
-                # Opening one end of a FIFO waits for the other, and bash 3.2 does not retry an
-                # open that a child's exit (SIGCHLD) interrupts: the other end then waits for
-                # good. Opened read-write first (7), neither end (6 to read, 8 to write) has to
-                # wait. 7z gets the write end alone (with a read end too, it would not stop if
-                # this shell were killed), and this shell closes its own, so that read sees the
-                # end of the listing.
-                {
-                    start_job "$fifo" list_with_password
-                    exec 7>&-
-                    # (Ctrl-Z stops this shell at once, and then 7z has nobody to write to)
-                    end_pausing
-                    IFS= read -r -d '' listing <&6
-                    wait_job || listed=false
-                } 7<> "$fifo" 6< "$fifo" || listed=false
-                while [[ "$listing" == *$'\n' ]]; do
-                    listing=${listing%$'\n'}
-                done
-            else
-                listed=false
-            fi
+            # (into memory: a file-size limit would cut a file short while 7z still exits 0)
+            listing=$(feed_password | run_untied $seven_zip_env 7z l -slt -spd "$read" 2>/dev/null) || listed=false
         else
             listing=$($seven_zip_env 7z l -slt -spd "$read" </dev/null 2>/dev/null) || listed=false
         fi
@@ -3329,6 +3306,18 @@ fi
 password_via_7z=false
 zip_tool=""
 
+# In a job: whether a file in zip $1 is not empty. Returns 3 if all are, and 2 if 7z cannot
+# list it. (The listing is read whole, not piped to grep -q, which could stop it early under
+# pipefail.)
+zip_has_contents() {
+    local listing
+    listing=$($seven_zip_env 7z l -slt -spd "$1" 2>/dev/null) || return 2
+    case "$listing" in
+        *$'\n'"Size = "[1-9]*) return 0 ;;
+        *) return 3 ;;
+    esac
+}
+
 # 7z writes an archive with an empty password, and exits 0, when the pipe gives it none.
 # Fail if the archive opens with an empty password. An archive whose files are all empty
 # has nothing encrypted to test, so it is not checked.
@@ -3337,9 +3326,8 @@ refuse_if_empty_password() {
         echo "Error: 7z did not write '$(shown "$1")', so it cannot be checked."
         return 1
     fi
-    # Listings are read whole, not piped to grep -q, which could stop them early under
-    # pipefail. A bare -p gives 7z an empty password (stdin is empty), off the terminal.
-    local listing errors status
+    # A bare -p gives 7z an empty password (stdin is empty), off the terminal.
+    local errors status
     # A 7z: --7z (which wins over --zip), or a split set named .7z, which
     # create_split_archive builds as 7z without --7z (a password zip is always named .zip)
     if [ "$use_7z" = true ] || [[ "$1" == *.7z.001 ]]; then
@@ -3384,7 +3372,11 @@ refuse_if_empty_password() {
     # A zip's names are never encrypted (ZipCrypto): fail if its files open with an empty
     # password. A zip whose files are all empty has nothing encrypted to test, so it is not
     # checked.
-    if ! listing=$($seven_zip_env 7z l -slt -spd "$1" </dev/null 2>/dev/null); then
+    start_job /dev/null zip_has_contents "$1"
+    wait_job
+    status=$?
+    [ "$status" -ne 3 ] || return 0
+    if [ "$status" -ne 0 ]; then
         echo "Error: 7z could not list '$(shown "$1")', so it cannot be checked."
         # p7zip 17.05 exits 0 when the disk has no room for the end of the zip, which it writes
         # in blocks of up to 4 MB: less than that is then still free. (-P: the free space is
@@ -3397,10 +3389,6 @@ refuse_if_empty_password() {
             }'
         return 1
     fi
-    case "$listing" in
-        *$'\n'"Size = "[1-9]*) ;;
-        *) return 0 ;;
-    esac
     # Only 7z's refusal to open its files (status 2, which other errors have too, and "Wrong
     # password", before the name of a file) shows they are protected
     start_job "$run_dir/check.out" seven_zip_fed 0 t -spd -p "$1"
@@ -3998,8 +3986,8 @@ stop_group() {
         done
     done
 }
-# The commands that make, encrypt, list and test an archive run as a job, one at a time, so that
-# a signal can stop them (stop_job) before the directories they use are removed:
+# The commands that make, encrypt, list, test and hash an archive run as a job, one at a time,
+# so that a signal can stop them (stop_job) before the directories they use are removed:
 #     start_job FILE COMMAND...; wait_job || ...
 # COMMAND, a function or a program, runs in the background with an empty stdin, and its stdout
 # goes to FILE, or stays this run's own when that is "".
@@ -4420,8 +4408,10 @@ else
 fi
 
 # (zip_tool is empty for a split zip, which create_split_archive has checked)
-if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ] && ! zip_is_complete "$output"; then
-    archive_status=1
+if [ "$zip_tool" = zip ] && [ "${archive_status:-1}" -eq 0 ]; then
+    start_job "$run_dir/count.out" zip_is_complete "$output"
+    wait_job || archive_status=1
+    cat "$run_dir/count.out"
 fi
 seven_zip_output=""
 seven_zip_incomplete=false
@@ -4473,6 +4463,11 @@ finish_encryption() {
         mv -f "$1" "$2" && [ -s "$2" ] || fail_before_publish "Could not finish the encryption"
     fi
     output="$2"
+}
+
+# In a job: write the .sha256 of the staged archive
+hash_archive() {
+    sha256_line "$output" > "$output.sha256"
 }
 
 # Test the staged archive with 7z, which gets the password on its stdin
@@ -4533,7 +4528,12 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     # Generate manifest if requested (before encryption)
     if [ -n "$manifest_format" ]; then
         manifest_file="${output}.$(manifest_extension)"
-        if ! write_manifest "$output" "$manifest_format" "$manifest_file"; then
+        # (as one job with all the tools it runs, one or more for each file with csvhash)
+        manifest_status=0
+        start_job "$run_dir/manifest.out" write_manifest "$output" "$manifest_format" "$manifest_file"
+        wait_job || manifest_status=$?
+        cat "$run_dir/manifest.out"
+        if [ "$manifest_status" -ne 0 ]; then
             fail_before_publish "Could not write the manifest $(shown "$manifest_file")"
         fi
         echo "Manifest written to $(shown "$manifest_file")"
@@ -4656,7 +4656,8 @@ if [ "${archive_status:-1}" -eq 0 ]; then
         :
     elif [ "$hash_output" = true ]; then
         show_command "Generating SHA256 hash" "$(sha256_command || true)" "$(shown "$output")" ">" "$(shown "$output").sha256"
-        sha256_line "$output" > "$output.sha256" || fail_before_publish "Could not hash the archive"
+        start_job /dev/null hash_archive
+        wait_job || fail_before_publish "Could not hash the archive"
         echo "🔒 SHA256 hash saved to: $(shown "$output").sha256"
     fi
 
