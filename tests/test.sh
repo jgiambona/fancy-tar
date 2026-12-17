@@ -929,6 +929,72 @@ for opts in --zip --7z; do
 done
 rm -rf "$TMP/wide"
 
+# p7zip 16.02 cannot open a split zip whose list of files starts before its last part (#103):
+# the run says so for such a set, and only then, and its manifest does too. Where 7z cannot
+# open the set, the manifest cannot be made: the run fails, says why, and writes nothing. When
+# 7z fails for another reason, p7zip 16.02 is not blamed. Long names make the list of "early"
+# longer than a part. The third field is what a 7z that fails to list says ("": the installed 7z).
+if command -v zip >/dev/null 2>&1 && command -v 7z >/dev/null 2>&1; then
+  ez="$PWD/$TMP/early-zip"
+  rm -rf "$ez" && mkdir -p "$ez/early" "$ez/late" "$ez/shim"
+  head -c 100000 /dev/urandom > "$ez/late/big"
+  cp "$ez/late/big" "$ez/early/big"
+  for ez_i in {1000..1319}; do
+    : > "$ez/early/$ez_i$(printf 'x%.0s' {1..196})"
+  done
+  printf '#!/bin/bash\n[ "$1" = l ] || exec %q "$@"\nprintf "\\n%%s\\n" "$EZ_SAYS"\nexit 2\n' "$(command -v 7z)" > "$ez/shim/7z"
+  chmod +x "$ez/shim/7z"
+  ez_note='p7zip 16.02 (Ubuntu 22.04) cannot open this set'
+  while IFS='|' read -r ez_set ez_opts ez_says; do
+    mkdir "$ez/out"
+    ez_env=( )
+    # (with pipefail inherited, which the check of what 7z says must not depend on)
+    [ -n "$ez_says" ] && ez_env=(SHELLOPTS=braceexpand:hashall:interactive-comments:pipefail "PATH=$ez/shim:$PATH" "EZ_SAYS=$ez_says")
+    ez_status=0
+    ez_out=$(cd "$ez" && env "${ez_env[@]}" "$script_path" $ez_set --zip --split-size=64K $ez_opts -o out/e.zip 2>&1 </dev/null) || ez_status=$?
+    # (the first case of a set, without a manifest, says whether 7z here opens it)
+    if [ -z "$ez_opts" ]; then
+      ez_opens=true
+      (cd "$ez/out" && 7z l -spd e.zip </dev/null >/dev/null 2>&1) || ez_opens=false
+    fi
+    ez_want=0
+    [ $ez_set = early ] && ez_want=1
+    ez_ok=true
+    if [ -n "$ez_opts" ] && { [ -n "$ez_says" ] || [ "$ez_opens" = false ]; }; then
+      [ "$ez_status" -eq 2 ] && [ -z "$(ls -A "$ez/out")" ] || ez_ok=false
+      if [[ "$ez_says" != *unknown* ]]; then
+        ez_want=$((ez_want + 1))
+        [[ "$ez_out" == *"for the manifest."$'\n'"   $ez_note"*$'\n'"   Or leave out --manifest"* ]] || ez_ok=false
+      fi
+    else
+      [ "$ez_status" -eq 0 ] || ez_ok=false
+      [ "$ez_opens" = true ] || [ $ez_set = early ] || ez_ok=false
+      if [ -n "$ez_opts" ]; then
+        [ "$(grep -cF "$ez_note" "$ez/out/e.zip.csv")" = "$ez_want" ] || ez_ok=false
+        [ "$(grep -c "^$ez_set/" "$ez/out/e.zip.csv")" = "$(ls "$ez/$ez_set" | wc -l | tr -d ' ')" ] || ez_ok=false
+      fi
+    fi
+    [ "$(printf '%s\n' "$ez_out" | grep -cF "$ez_note")" = "$ez_want" ] || ez_ok=false
+    if [ "$ez_ok" != true ]; then
+      echo "❌ Split zip for p7zip 16.02 test failed ($ez_set|$ez_opts|$ez_says: status $ez_status, 7z opens it: $ez_opens)"
+      printf '%s\n' "$ez_out" | tail -8
+      FAILED=1
+    fi
+    rm -rf "$ez/out"
+  done <<'EOF'
+early||
+early|--manifest csv|
+early|--manifest csv|Unexpected end of archive
+early|--manifest csv|Open ERROR: Can not open the file as [zip] archive
+early|--manifest csv|ERROR: e.zip : opening : unknown error
+late||
+late|--manifest csv|
+EOF
+  rm -rf "$ez"
+else
+  echo "ℹ️  Skipped split zip for p7zip 16.02 test (zip or 7z not installed)"
+fi
+
 # 11c3b. Test parts_total: the total and count of a parts list, n/a for a line without a size
 eval "$(sed -n '/^parts_total() {/,/^}/p' "$SCRIPT")"
 printf '' > "$TMP/parts-empty"
