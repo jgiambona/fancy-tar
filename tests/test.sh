@@ -576,6 +576,9 @@ EOF
       [ "$(cat "$u16/typed.status" 2>/dev/null)" = 2 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
       grep -q 'another place than the output path' "$u16/typed.out" 2>/dev/null || u16_bad+=" (message)"
       grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null && u16_bad+=" (7z a was run)"
+      grep -qF "/typed/x\\351.7z'" "$u16/typed.out" 2>/dev/null || u16_bad+=" (path)"
+      # The check before the password was typed let it pass, and the one after it did not
+      [ "$(sed -n 's/^7z|\(.*\)|h$/\1/p' "$u16/log" | sed 's/.*[uU][tT][fF].*/UTF-8/' | tr '\n' ' ')" = "C UTF-8 " ] || u16_bad+=" (checks)"
       [ -z "$(ls -A "$u16/typed")" ] || u16_bad+=" (something was left)"
       if [ -n "$u16_bad" ]; then
         echo "❌ p7zip Utf16=off test failed (typed password, $u16_opts, output not UTF-8:$u16_bad)"
@@ -5009,6 +5012,18 @@ zip|--zip --password=pw-le|C
 7z|--7z --split-size=1K|utf8
 EOF
 rm -rf "$le"
+# Make $1/7z, which plays p7zip: it reads \xe9 as é
+misreading_7z() {
+  cat > "$1/7z" <<EOF
+#!/bin/bash
+args=( )
+for arg; do
+  args+=("\$(printf '%s' "\$arg" | LC_ALL=C sed \$'s/\\xe9/\\xc3\\xa9/g')")
+done
+exec $(printf %q "$(command -v 7z)") "\${args[@]}"
+EOF
+  chmod +x "$1/7z"
+}
 # A name that is not valid UTF-8, with the file p7zip reads it as beside it (caf\xe9.txt and
 # café.txt), is archived itself or, when 7z reads it as the other, refused with exit 2, named, and
 # nothing written (#102). Shims play a 7z that reads Latin-1 names as p7zip does, so that this
@@ -5024,16 +5039,9 @@ else
   printf right > "$mn/in/d/$mn_name"
   printf wrong | tee "$mn/in/café.txt" > "$mn/in/d/café.txt"
   mn_7z=$(printf %q "$(command -v 7z)")
-  cat > "$mn/p7zip/7z" <<EOF
-#!/bin/bash
-args=( )
-for arg; do
-  args+=("\$(printf '%s' "\$arg" | LC_ALL=C sed \$'s/\\xe9/\\xc3\\xa9/g')")
-done
-exec $mn_7z "\${args[@]}"
-EOF
+  misreading_7z "$mn/p7zip"
   printf '#!/bin/bash\n[ "${1-}" != h ] || exit 7\nexec %s "$@"\n' "$mn_7z" > "$mn/broken/7z"
-  chmod +x "$mn/p7zip/7z" "$mn/broken/7z"
+  chmod +x "$mn/broken/7z"
   # What the installed 7z archives for the name
   (cd "$mn/in" && LC_ALL=$le_utf8 7z a -spf2 -spd ../real.7z "$mn_name") </dev/null >/dev/null 2>&1 || true
   mn_real=$(LC_ALL=$le_utf8 7z e -so "$mn/real.7z" </dev/null 2>/dev/null) || true
@@ -5122,24 +5130,19 @@ rm -rf "$mn"
 # An output path that is not valid UTF-8, with the directory p7zip reads it as beside it (c\xe9 and
 # cé): the archive is written there or, when 7z reads the path as the other, refused with exit 2,
 # the path shown, and nothing left anywhere (#137). Likewise for a relative output in such a
-# working directory, but not for one that leads out of it. A shim plays p7zip, as above.
+# working directory, but not for one that leads out of it. Shims play p7zip, as
+# above, and a 7z whose check of a name fails.
 # (macOS can make no such directory, but the cases without one run there.)
 mo="$PWD/$TMP/misread-output"
 mo_dir=$'c\xe9'
 if [ -z "$le_utf8" ] || ! command -v 7z >/dev/null 2>&1; then
   echo "ℹ️  Skipped misread output path test (no 7z or UTF-8 locale)"
 else
-  rm -rf "$mo" && mkdir -p "$mo/p7zip" "$mo/probe"
+  rm -rf "$mo" && mkdir -p "$mo/p7zip" "$mo/broken" "$mo/probe"
   mo_7z=$(printf %q "$(command -v 7z)")
-  cat > "$mo/p7zip/7z" <<EOF
-#!/bin/bash
-args=( )
-for arg; do
-  args+=("\$(printf '%s' "\$arg" | LC_ALL=C sed \$'s/\\xe9/\\xc3\\xa9/g')")
-done
-exec $mo_7z "\${args[@]}"
-EOF
-  chmod +x "$mo/p7zip/7z"
+  misreading_7z "$mo/p7zip"
+  printf '#!/bin/bash\n[ "${1-}" != h ] || exit 7\nexec %s "$@"\n' "$mo_7z" > "$mo/broken/7z"
+  chmod +x "$mo/broken/7z"
   mo_has_dir=false
   { mkdir "$mo/probe/$mo_dir" && [ "$(LC_ALL=C ls "$mo/probe")" = "$mo_dir" ]; } 2>/dev/null && mo_has_dir=true
   [ "$mo_has_dir" = true ] || echo "ℹ️  Misread output path test leaves out the cases with a directory (it cannot be made here)"
@@ -5148,13 +5151,14 @@ EOF
   (cd "$mo/probe" && LC_ALL=$le_utf8 7z a $'x\xe9.7z' f) </dev/null >/dev/null 2>&1 || true
   mo_installed=refused
   [ "$(LC_ALL=C ls "$mo/probe" | LC_ALL=C grep -ax $'x\xe9.7z')" != $'x\xe9.7z' ] || mo_installed=written
+  [ "$mo_installed" = written ] || echo "ℹ️  Misread output path test: no 7z here reads such a path right, so that it still writes there is not tested"
   while IFS='|' read -r mo_tool mo_cwd mo_out mo_file mo_want mo_opts; do
     [[ "$mo_opts" != *--zip* ]] || command -v zip >/dev/null 2>&1 || continue
     # C stands for the directory, X for a file name, PWD for the working directory
     mo_cwd=${mo_cwd/C/$mo_dir} mo_out=${mo_out/C/$mo_dir} mo_file=${mo_file/C/$mo_dir}
     mo_out=${mo_out/X/$'x\xe9'} mo_file=${mo_file/X/$'x\xe9'}
     if [ "$mo_has_dir" = true ]; then
-      rm -rf "$mo/work" && mkdir -p "$mo/work/$mo_dir" "$mo/work/cé/$mo_dir"
+      rm -rf "$mo/work" && mkdir -p "$mo/work/$mo_dir/d" "$mo/work/cé/$mo_dir"
       ln -s "$mo_dir" "$mo/work/link"
     else
       [[ "$mo_cwd$mo_out" != *"$mo_dir"* && "$mo_cwd$mo_out" != *link* ]] || continue
@@ -5172,7 +5176,8 @@ EOF
     if [ "$mo_want" = refused ]; then
       [ "$mo_status" -eq 2 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$mo_before" ] || mo_bad+=" (something was left)"
-      grep -q 'another place than the output path' "$mo/run.log" && grep -qF '   $' "$mo/run.log" && grep -qF '\351' "$mo/run.log" || mo_bad+=" (message)"
+      grep -q 'another place than the output path' "$mo/run.log" \
+        && grep -v fancy-tar. "$mo/run.log" | grep '^   \$.*\\351' | grep -qE "/(o|x\\\\351)\.(7z|zip)'\$" || mo_bad+=" (message)"
     else
       [ "$mo_status" -eq 0 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$(printf '%s\n' "$mo_before" "./$mo_file" | LC_ALL=C sort)" ] || mo_bad+=" (not just the archive was written)"
@@ -5201,6 +5206,11 @@ p7zip|C|././../o.7z|o.7z.001|written|--7z --split-size=1M
 p7zip|.|link/o.7z|C/o.7z|written|--7z
 p7zip|C|../cé/o.7z|cé/o.7z|written|--7z
 p7zip|.|cé/../C/../cé/o.7z||refused|--7z
+p7zip|cé/C|../o.7z||refused|--7z
+p7zip|C|PWD/../o.7z|o.7z|written|--7z
+p7zip|C/d|../../o.7z|o.7z|written|--7z
+p7zip|.|C//../o.7z|o.7z|written|--7z
+broken|.|X.7z||refused|--7z
 installed|.|C/o.7z|C/o.7z|installed|--7z
 installed|.|C/o.zip|C/o.zip|installed|--zip --password=pw
 installed|C|o.7z|C/o.7z|installed|--7z

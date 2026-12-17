@@ -3467,11 +3467,7 @@ fi
 # working directory that cannot be found is left out: 7z cannot find it either.)
 misreads_output() {
     local part odd path=""
-    if [[ "$1" == /* ]]; then
-        set -- "$1"
-    else
-        set -- "$(pwd -P 2>/dev/null)" "$1"
-    fi
+    [[ "$1" == /* ]] || set -- "$(pwd -P 2>/dev/null)" "$1"
     for part; do
         odd=$(printf '%s\n' "$part" | not_utf8) || return 2
         if [ -z "$odd" ]; then
