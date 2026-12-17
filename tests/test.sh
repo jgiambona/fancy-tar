@@ -5514,8 +5514,8 @@ if ! grep -q "error line 1\." "$kept" 2>/dev/null; then
   echo "❌ Archiver error test failed (the log --debug names is missing)"
   FAILED=1
 fi
-# The tools themselves, on an unreadable file (root reads it anyway). Not a zip with a
-# password: p7zip never returns from one.
+# The tools themselves, on an unreadable file (root reads it anyway). A zip with a password is
+# below.
 if [ "$(id -u)" -ne 0 ]; then
   echo locked > "$ae/in/locked.txt"
   chmod 000 "$ae/in/locked.txt"
@@ -5537,6 +5537,44 @@ Scanning
 will not be echoed
 Sekret77"
   done
+  # p7zip never returns from making a zip with such a file (#99), so fancy-tar does not start 7z
+  # then, with any version of it. A FIFO is not opened, which would block.
+  if ! command -v 7z >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
+    echo "ℹ️  Skipped unreadable input test for a zip with a password (needs 7z and perl)"
+  else
+    mkdir "$ae/pw-bin" "$ae/pw-out"
+    printf '#!/bin/bash\ncase "$1" in a) echo started >> %q ;; esac\nexec %q "$@"\n' \
+      "$ae/pw-started" "$(command -v 7z)" > "$ae/pw-bin/7z"
+    chmod +x "$ae/pw-bin/7z"
+    echo locked > "$ae/in/-locked 2.txt"
+    chmod 000 "$ae/in/-locked 2.txt"
+    mkfifo "$ae/pw-fifo"
+    for extra in "" "$ae/pw-fifo"; do
+      case_status=0
+      case_out=$(PATH="$ae/pw-bin:$PATH" with_watchdog 30 $SCRIPT "$ae/in" ${extra:+"$extra"} --zip --password Sekret77 \
+        -o "$ae/pw-out/a.zip" 2>&1) || case_status=$?
+      ae_check "unreadable, --zip with a password${extra:+, and a FIFO}" "Error: Some files to archive cannot be found .* or read:
+/in/locked\.txt'
+/in/-locked 2\.txt'
+nothing was written to" "Compressing with
+pw-fifo'
+Sekret77"
+      if [ -e "$ae/pw-started" ] || [ -n "$(ls -A "$ae/pw-out")" ]; then
+        echo "❌ Unreadable file test failed for a zip with a password${extra:+ and a FIFO} (7z was started, or a file was left)"
+        FAILED=1
+      fi
+    done
+    # The same run with those files left out makes the zip, with 7z
+    case_status=0
+    case_out=$(PATH="$ae/pw-bin:$PATH" with_watchdog 60 $SCRIPT "$ae/in" --exclude '*locked*' --zip --password Sekret77 \
+      -o "$ae/pw-out/a.zip" 2>&1) || case_status=$?
+    if [ "$case_status" -ne 0 ] || [ ! -s "$ae/pw-out/a.zip" ] || [ ! -e "$ae/pw-started" ]; then
+      echo "❌ Zip with a password without its unreadable files test failed (status $case_status)"
+      echo "$case_out" | tail -5
+      FAILED=1
+    fi
+    chmod 600 "$ae/in/-locked 2.txt"
+  fi
   chmod 600 "$ae/in/locked.txt"
 else
   echo "ℹ️  Skipped unreadable input test for zip and 7z (root reads every file)"

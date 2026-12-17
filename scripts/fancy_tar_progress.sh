@@ -4133,6 +4133,28 @@ gpg_never_asks() {
     printf 'x' | "${check[@]}" 2>&1
 }
 
+# Name the files to archive that cannot be found any more, or read, and fail if there are any:
+# zip -MM stops at the first, 7z can leave one out without a word, and p7zip never returns from
+# making a zip with one (else 7z and tar name each one). Each file is opened, as a file on a
+# network volume can look readable and not open (not a FIFO, which would block).
+report_unusable_files() {
+    local f max=20 unusable=( )
+    for f in "${FILTERED_FILES[@]}"; do
+        if [ -f "$f" ]; then
+            { true < "$f"; } 2>/dev/null || unusable+=("$f")
+        else
+            [ -r "$f" ] || unusable+=("$f")
+        fi
+    done
+    [ ${#unusable[@]} -gt 0 ] || return 0
+    echo "Error: Some files to archive cannot be found (deleted since this run listed them?) or read:"
+    for f in "${unusable[@]:0:$max}"; do
+        printf '   %s\n' "$(paste_quote "$f")"
+    done
+    [ ${#unusable[@]} -le "$max" ] || echo "   and $((${#unusable[@]} - max)) more"
+    return 1
+}
+
 # Enable shell tracing if debug is set
 if [ -n "$DEBUG" ]; then
     set -x
@@ -4214,6 +4236,11 @@ elif [ "$use_zip" = true ]; then
         exit 2
     fi
     if [ "$zip_tool" = 7z ]; then
+        # p7zip would hang (#99)
+        if ! report_unusable_files; then
+            echo "❌ Archive creation failed; nothing was written to $(shown "$output")."
+            exit 2
+        fi
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
@@ -4350,21 +4377,6 @@ seven_zip_path_hint() {
     echo "   A directory to archive has * or ? in its name, and a file is given with ./ or ../ in its"
     echo "   path, which some 7z versions cannot always combine. Give the path without ./ or ../"
     echo "   (q/file or /full/path/file, not ./q/file), or rename the directory."
-}
-
-# Name the files to archive that cannot be found any more, or read, as zip -MM stops at the
-# first, and 7z can leave one out without a word (else 7z and tar name each one)
-report_unusable_files() {
-    local f max=20 unusable=( )
-    for f in "${FILTERED_FILES[@]}"; do
-        [ -r "$f" ] || unusable+=("$f")
-    done
-    [ ${#unusable[@]} -gt 0 ] || return 0
-    echo "Error: Some files to archive cannot be found (deleted since this run listed them?) or read:"
-    for f in "${unusable[@]:0:$max}"; do
-        printf '   %s\n' "$(paste_quote "$f")"
-    done
-    [ ${#unusable[@]} -le "$max" ] || echo "   and $((${#unusable[@]} - max)) more"
 }
 
 # Move manifest generation to after archive creation but before encryption
