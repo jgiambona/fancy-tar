@@ -3599,14 +3599,22 @@ refuse_misread_names() {
 # The directory the working directory is made in, beside the output (see the staging below).
 # 7z takes each NAME/.. out of a path as text, where the system follows NAME when it is a
 # symbolic link, so where the output path has a .. 7z gets the full path of that directory
-# (#166). (bash 3.2's pwd -P can print another path, also a relative one, when a directory above
-# cannot be read.)
+# (#166): with realpath, or with cd and pwd -P where that fails or is not installed, as in
+# filter_files. (bash 3.2's pwd -P can print another path, also a relative one, when a directory
+# above cannot be read. In C, as an EUC locale can take the last byte of a name and the line
+# break after it for one character.)
+resolve_stage_parent() {
+    local LC_ALL=C
+    resolved_parent=$(realpath -- "$stage_parent" 2>/dev/null && echo x) \
+        || resolved_parent=$(CDPATH='' cd -P -- "$stage_parent" && { pwd -P && echo x; } 2>/dev/null)
+    resolved_parent=${resolved_parent%$'\n'x}
+    [[ "$resolved_parent" == /* && "$resolved_parent" -ef "$stage_parent" ]]
+}
 stage_parent=$(dirname -- "$output")
 if seven_zip_writes && [[ "/$stage_parent/" == */../* ]]; then
-    resolved_parent=$({ CDPATH='' cd -P -- "$stage_parent" && pwd -P && echo x; } 2>/dev/null)
-    resolved_parent=${resolved_parent%$'\n'x}
-    if [[ "$resolved_parent" != /* ]] || ! [ "$resolved_parent" -ef "$stage_parent" ]; then
-        echo "Error: Cannot find the full path of '$stage_parent', which 7z needs as the output path has a '..' in it."
+    # (cd says why it fails, such as a directory that does not exist)
+    if ! resolve_stage_parent; then
+        echo "Error: Cannot find the full path of '$stage_parent', which 7z gets for an output path with '..'."
         exit 2
     fi
     stage_parent=$resolved_parent
@@ -4677,7 +4685,7 @@ if [ -n "$split_size" ]; then
         prompt_password
         choose_seven_zip_locale
         # (7z may read the output path differently in that locale)
-        refuse_misread_names "$final_output" || exit 2
+        refuse_misread_names "$stage_parent/$(basename -- "$final_output")" || exit 2
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
@@ -4708,7 +4716,7 @@ elif [ "$use_7z" = true ]; then
         prompt_password
         choose_seven_zip_locale
         # (7z may read the output path differently in that locale)
-        refuse_misread_names "$final_output" || exit 2
+        refuse_misread_names "$stage_parent/$(basename -- "$final_output")" || exit 2
     fi
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"

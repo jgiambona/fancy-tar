@@ -592,6 +592,20 @@ EOF
         FAILED=1
       fi
     done
+    # After the prompt too, a path with .. is checked as 7z gets it, by its full path (#166):
+    # l\351/s/.. is the ASCII real/sub. (Not where such a name cannot be made, as on macOS.)
+    mkdir -p "$u16/real/sub/s"
+    if ln -s "$u16/real/sub" "$u16/typed/$(printf 'l\351')" 2>/dev/null; then
+      U16_MISREAD=1 u16_typed "$u16/typed/$(printf 'l\351')/s/../o.7z" --no-recurse
+      u16_bad=""
+      [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
+      [ "$(ls -A "$u16/real/sub")" = "$(printf 'o.7z\ns')" ] || u16_bad+=" (not just the archive was written)"
+      [ "$(ls -A "$u16/typed")" = "$(printf 'l\351')" ] || u16_bad+=" (something was left)"
+      if [ -n "$u16_bad" ]; then
+        echo "❌ p7zip Utf16=off test failed (typed password, output path with ..:$u16_bad)"
+        FAILED=1
+      fi
+    fi
   else
     echo "ℹ️  Skipped p7zip Utf16=off typed password test (needs perl and script)"
   fi
@@ -5515,6 +5529,18 @@ link/o.7z|outside/sub/o.7z|--7z
 ../o.7z|o.7z|--7z
 link/../o.zip|outside/o.zip|--zip
 EOF
+  # One whose directory cannot be found stops the run with exit 2, and nothing is left
+  dt="$PWD/$TMP/dotdot-output-missing"
+  mkdir -p "$dt/work"
+  echo hi > "$dt/f"
+  dt_before=$(cd "$dt" && find . | LC_ALL=C sort)
+  dt_status=0
+  (cd "$dt/work" && "$script_path" "$dt/f" --7z -o nosuch/../o.7z </dev/null >"$dt.log" 2>&1) || dt_status=$?
+  if [ "$dt_status" -ne 2 ] || [ "$(cd "$dt" && find . | LC_ALL=C sort)" != "$dt_before" ] \
+    || ! grep -q "Cannot find the full path of 'nosuch/..'" "$dt.log" || ! grep -q 'cd: nosuch/\.\.: ' "$dt.log"; then
+    echo "❌ .. output path test failed (a directory that does not exist: status $dt_status)"
+    FAILED=1
+  fi
 fi
 # A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
 # would match beside it, one left out with --exclude and a symlink (which a directory's
