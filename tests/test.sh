@@ -5177,7 +5177,7 @@ else
       [ "$mo_status" -eq 2 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$mo_before" ] || mo_bad+=" (something was left)"
       grep -q 'another place than the output path' "$mo/run.log" \
-        && grep -v fancy-tar. "$mo/run.log" | grep '^   \$.*\\351' | grep -qE "/(o|x\\\\351)\.(7z|zip)'\$" || mo_bad+=" (message)"
+        && grep -vF /.fancy-tar. "$mo/run.log" | grep '^   \$.*\\351' | grep -qE "/(o|x\\\\351)\.(7z|zip)'\$" || mo_bad+=" (message)"
     else
       [ "$mo_status" -eq 0 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$(printf '%s\n' "$mo_before" "./$mo_file" | LC_ALL=C sort)" ] || mo_bad+=" (not just the archive was written)"
