@@ -3459,21 +3459,36 @@ if have_password || ! needs_password_prompt; then
     choose_seven_zip_locale
 fi
 
+# Print the full path 7z makes of output $1: a relative one goes below the working directory (its
+# real path), and each NAME/.. is taken out
+seven_zip_path() {
+    local path="$1"
+    [[ "$path" == /* ]] || path="$(pwd -P 2>/dev/null)/$path"
+    printf '%s\n' "$path" | LC_ALL=C sed -e 's|//*|/|g' \
+        -e ':a' -e 's|/\./|/|' -e 'ta' -e ':b' -e 's|/[^/]*/\.\./|/|' -e 'tb'
+}
+
 # p7zip (16.02 in a UTF-8 locale, 17.05 on macOS in any) reads a name that is not valid UTF-8 as
 # if it were Latin-1: given caf\xe9.txt it archives café.txt, if there is one, and exits 0 (#102).
 # In the C locale 16.02 finds the right file, but stores it as café.txt all the same. So when 7z
 # is to get such a name, ask it for caf\xe9.txt where there is only café.txt: if it finds a file,
 # the run is refused. (Not by its version: Debian 12's 7-Zip 26.02, which reads these names
 # right, says p7zip 16.02 too.)
+# The same goes for output path $1: given c\xe9/o.7z, p7zip writes in cé, and it makes directories
+# there also when c\xe9 is the working directory and the path is relative (#137).
 refuse_misread_names() {
-    local odd_names="$run_dir/odd_names.txt" probe="$run_dir/name_probe" tool count f
+    local odd_names="$run_dir/odd_names.txt" probe="$run_dir/name_probe" tool count f output_path odd_output problem
     seven_zip_writes || return 0
+    if ! output_path=$(seven_zip_path "$1") || ! odd_output=$(printf '%s\n' "$output_path" | not_utf8); then
+        echo "Error: Could not check the path of the output."
+        return 1
+    fi
     if ! printf '%s\n' "${FILTERED_FILES[@]}" | not_utf8 > "$odd_names"; then
         echo "Error: Could not check the names of the files to archive."
         return 1
     fi
-    [ -s "$odd_names" ] || return 0
-    if ! mkdir "$probe" || ! echo x > "$probe/"$'caf\xc3\xa9.txt'; then
+    [ -s "$odd_names" ] || [ -n "$odd_output" ] || return 0
+    if ! mkdir -p "$probe" || ! echo x > "$probe/"$'caf\xc3\xa9.txt'; then
         echo "Error: Could not check how 7z reads names that are not valid UTF-8."
         return 1
     fi
@@ -3484,11 +3499,18 @@ refuse_misread_names() {
     (cd "$probe" && [[ "$tool" == /* ]] || exit 2; $seven_zip_env "$tool" h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
     case $? in
         1) return 0 ;; # (not found)
-        0) echo "Error: This 7z reads a name that is not valid UTF-8 as another name, so it could archive the wrong file:" ;;
-        *) echo "Error: Could not find out how this 7z reads a name that is not valid UTF-8:" ;;
+        0) problem="This 7z reads a name that is not valid UTF-8 as another name" ;;
+        *) problem="Could not find out how this 7z reads a name that is not valid UTF-8" ;;
     esac
-    count=0
     # (%q, as a terminal does not show the bytes that are not UTF-8)
+    if [ -n "$odd_output" ]; then
+        echo "Error: $problem, so it could write the archive to another place than the output path:"
+        printf '   %q\n' "$output_path"
+        echo "   Choose an output whose full path is valid UTF-8, or use tar or a current 7-Zip (not p7zip)."
+    fi
+    [ -s "$odd_names" ] || return 1
+    echo "Error: $problem, so it could archive the wrong file:"
+    count=0
     while { IFS= LC_ALL=C read -r f; } 2>/dev/null; do
         count=$((count + 1))
         [ "$count" -gt 20 ] || printf '   %q\n' "$f"
@@ -3498,7 +3520,7 @@ refuse_misread_names() {
     echo "   --exclude leaves out a file by its own name, not by its directory's."
     return 1
 }
-refuse_misread_names || exit 2
+refuse_misread_names "$output" || exit 2
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
@@ -4565,6 +4587,8 @@ if [ -n "$split_size" ]; then
     if ! have_password && needs_password_prompt; then
         prompt_password
         choose_seven_zip_locale
+        # (7z may read the output path differently in that locale)
+        refuse_misread_names "$final_output" || exit 2
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
@@ -4594,6 +4618,8 @@ elif [ "$use_7z" = true ]; then
     if [ "$encrypt_method" = "7z" ] && ! have_password; then
         prompt_password
         choose_seven_zip_locale
+        # (7z may read the output path differently in that locale)
+        refuse_misread_names "$final_output" || exit 2
     fi
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"

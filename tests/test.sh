@@ -473,6 +473,10 @@ if [ \$# -eq 0 ]; then
   echo "p7zip Version 16.02 (locale=C,Utf16=\$utf16,HugeFiles=on,64 bits)"
   exit 0
 fi
+# With U16_MISREAD=1, a name that is not UTF-8 is read as another under a UTF-8 locale only
+if [ "\${U16_MISREAD-}" = 1 ] && [ "\$1" = h ]; then
+  case "\${LC_ALL-}" in *.UTF-8|*.utf8) exit 0 ;; *) exit 1 ;; esac
+fi
 exec $(printf %q "$(command -v 7z)") "\$@"
 EOF
   if command -v unzip >/dev/null 2>&1; then
@@ -534,16 +538,25 @@ EOF
   # and --debug's trace must not show the password it reads. script gives the run a terminal
   # and repeats the answer until the run ends.
   if command -v script >/dev/null 2>&1 && command -v perl >/dev/null 2>&1; then
-    rm -f "$u16/log" "$u16"/o.* "$u16/typed.out" "$u16/typed.status"
     u16_secret="u16-$$-caf$(printf '\303\251')"
-    run="cd $(printf %q "$u16/ascii") && env LC_ALL=C U16_NEVER=0 PATH=$(printf %q "$u16/bin:$PATH") $(printf '%q ' "$script_path" plain.txt --7z --encrypt --debug -o "$u16/o.7z") > $(printf %q "$u16/typed.out") 2>&1; echo \$? > $(printf %q "$u16/typed.status")"
-    if script --version 2>/dev/null | grep -q util-linux; then
-      pty=(script -qec "$run" /dev/null)
-    else
-      pty=(script -q /dev/null bash -c "$run")
-    fi
-    U16_SECRET="$u16_secret" perl -e '$| = 1; $SIG{PIPE} = sub { exit }; for (1..120) { select(undef, undef, undef, 0.5); print "$ENV{U16_SECRET}\n" }' \
-      | perl -e 'alarm 60; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    # Run with options $2 and so on, output $1 and that password
+    u16_typed() {
+      local run pty out="$1"
+      shift
+      rm -f "$u16/log" "$u16"/o.* "$u16/typed.out" "$u16/typed.status"
+      run="cd $(printf %q "$u16/ascii") && env LC_ALL=C U16_NEVER=0 U16_MISREAD=${U16_MISREAD-} PATH=$(printf %q "$u16/bin:$PATH") $(printf '%q ' "$script_path" plain.txt --7z --encrypt "$@" -o "$out") > $(printf %q "$u16/typed.out") 2>&1; echo \$? > $(printf %q "$u16/typed.status")"
+      # (In bash: script may run sh, which does not know the $'...' of printf %q)
+      printf '%s\n' "$run" > "$u16/typed.sh"
+      run="bash $(printf %q "$u16/typed.sh")"
+      if script --version 2>/dev/null | grep -q util-linux; then
+        pty=(script -qec "$run" /dev/null)
+      else
+        pty=(script -q /dev/null bash -c "$run")
+      fi
+      U16_SECRET="$u16_secret" perl -e '$| = 1; $SIG{PIPE} = sub { exit }; for (1..120) { select(undef, undef, undef, 0.5); print "$ENV{U16_SECRET}\n" }' \
+        | perl -e 'alarm 60; exec @ARGV' "${pty[@]}" >/dev/null 2>&1 || true
+    }
+    u16_typed "$u16/o.7z" --debug
     u16_bad=""
     [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
     grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null || u16_bad+=" (no 7z a)"
@@ -555,6 +568,20 @@ EOF
       echo "❌ p7zip Utf16=off test failed (typed password: $(printf %q "$u16_bad"))"
       FAILED=1
     fi
+    # An output path 7z reads as another name only in the locale chosen then is refused (#137)
+    mkdir "$u16/typed"
+    for u16_opts in --no-recurse --split-size=1K; do
+      U16_MISREAD=1 u16_typed "$u16/typed/$(printf 'x\351.7z')" "$u16_opts"
+      u16_bad=""
+      [ "$(cat "$u16/typed.status" 2>/dev/null)" = 2 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
+      grep -q 'another place than the output path' "$u16/typed.out" 2>/dev/null || u16_bad+=" (message)"
+      grep -q '^7z|[^|]*|a$' "$u16/log" 2>/dev/null && u16_bad+=" (7z a was run)"
+      [ -z "$(ls -A "$u16/typed")" ] || u16_bad+=" (something was left)"
+      if [ -n "$u16_bad" ]; then
+        echo "❌ p7zip Utf16=off test failed (typed password, $u16_opts, output not UTF-8:$u16_bad)"
+        FAILED=1
+      fi
+    done
   else
     echo "ℹ️  Skipped p7zip Utf16=off typed password test (needs perl and script)"
   fi
@@ -5092,6 +5119,92 @@ EOF
   fi
 fi
 rm -rf "$mn"
+# An output path that is not valid UTF-8, with the directory p7zip reads it as beside it (c\xe9 and
+# cé): the archive is written there or, when 7z reads the path as the other, refused with exit 2,
+# the path shown, and nothing left anywhere (#137). Likewise for a relative output in such a
+# working directory, but not for one that leads out of it. A shim plays p7zip, as above.
+# (macOS can make no such directory, but the cases without one run there.)
+mo="$PWD/$TMP/misread-output"
+mo_dir=$'c\xe9'
+if [ -z "$le_utf8" ] || ! command -v 7z >/dev/null 2>&1; then
+  echo "ℹ️  Skipped misread output path test (no 7z or UTF-8 locale)"
+else
+  rm -rf "$mo" && mkdir -p "$mo/p7zip" "$mo/probe"
+  mo_7z=$(printf %q "$(command -v 7z)")
+  cat > "$mo/p7zip/7z" <<EOF
+#!/bin/bash
+args=( )
+for arg; do
+  args+=("\$(printf '%s' "\$arg" | LC_ALL=C sed \$'s/\\xe9/\\xc3\\xa9/g')")
+done
+exec $mo_7z "\${args[@]}"
+EOF
+  chmod +x "$mo/p7zip/7z"
+  mo_has_dir=false
+  { mkdir "$mo/probe/$mo_dir" && [ "$(LC_ALL=C ls "$mo/probe")" = "$mo_dir" ]; } 2>/dev/null && mo_has_dir=true
+  [ "$mo_has_dir" = true ] || echo "ℹ️  Misread output path test leaves out the cases with a directory (it cannot be made here)"
+  # Whether the installed 7z writes where it is told
+  echo hi > "$mo/probe/f"
+  (cd "$mo/probe" && LC_ALL=$le_utf8 7z a $'x\xe9.7z' f) </dev/null >/dev/null 2>&1 || true
+  mo_installed=refused
+  [ "$(LC_ALL=C ls "$mo/probe" | LC_ALL=C grep -ax $'x\xe9.7z')" != $'x\xe9.7z' ] || mo_installed=written
+  while IFS='|' read -r mo_tool mo_cwd mo_out mo_file mo_want mo_opts; do
+    [[ "$mo_opts" != *--zip* ]] || command -v zip >/dev/null 2>&1 || continue
+    # C stands for the directory, X for a file name
+    mo_cwd=${mo_cwd/C/$mo_dir} mo_out=${mo_out/C/$mo_dir} mo_file=${mo_file/C/$mo_dir}
+    mo_out=${mo_out/X/$'x\xe9'} mo_file=${mo_file/X/$'x\xe9'}
+    if [ "$mo_has_dir" = true ]; then
+      rm -rf "$mo/work" && mkdir -p "$mo/work/$mo_dir" "$mo/work/cé"
+      ln -s "$mo_dir" "$mo/work/link"
+    else
+      [[ "$mo_cwd$mo_out" != *"$mo_dir"* && "$mo_cwd$mo_out" != *link* ]] || continue
+      rm -rf "$mo/work" && mkdir -p "$mo/work/cé"
+    fi
+    echo hi > "$mo/f"
+    [ "$mo_want" != installed ] || mo_want=$mo_installed
+    mo_path=$PATH mo_status=0 mo_bad=""
+    [ "$mo_tool" = installed ] || mo_path="$mo/$mo_tool:$PATH"
+    mo_before=$(cd "$mo/work" && find . | LC_ALL=C sort)
+    (cd "$mo/work/$mo_cwd" && PATH="$mo_path" LC_ALL=$le_utf8 "$script_path" "$mo/f" $mo_opts \
+      -o "${mo_out/PWD/$PWD}" </dev/null >"$mo/run.log" 2>&1) || mo_status=$?
+    mo_after=$(cd "$mo/work" && find . ! -name '*.parts.txt' | LC_ALL=C sort)
+    if [ "$mo_want" = refused ]; then
+      [ "$mo_status" -eq 2 ] || mo_bad+=" (status $mo_status)"
+      [ "$mo_after" = "$mo_before" ] || mo_bad+=" (something was left)"
+      grep -q 'another place than the output path' "$mo/run.log" && LC_ALL=C grep -aqE $'(351|\xe9)' "$mo/run.log" || mo_bad+=" (message)"
+    else
+      [ "$mo_status" -eq 0 ] || mo_bad+=" (status $mo_status)"
+      [ "$mo_after" = "$(printf '%s\n' "$mo_before" "./$mo_file" | LC_ALL=C sort)" ] || mo_bad+=" (not just the archive was written)"
+    fi
+    if [ -n "$mo_bad" ]; then
+      echo "❌ Misread output path test failed ($mo_tool 7z, $mo_opts, in $(printf %q "$mo_cwd"), -o $(printf %q "$mo_out"):$mo_bad)"
+      FAILED=1
+    fi
+  done <<'EOF'
+p7zip|.|X.7z||refused|--7z
+p7zip|.|X.7z||refused|--7z --password=pw
+p7zip|.|X.7z||refused|--7z --split-size=1K
+p7zip|.|X.7z||refused|--split-size=1K
+p7zip|.|X.zip||refused|--zip --password=pw
+p7zip|.|o.7z|o.7z|written|--7z
+p7zip|.|C/o.7z||refused|--7z
+p7zip|.|PWD/C/o.7z||refused|--7z
+p7zip|.|C/o.7z||refused|--7z --split-size=1K
+p7zip|.|C/o.zip||refused|--zip --password=pw
+p7zip|.|C/o.zip|C/o.zip|written|--zip
+p7zip|.|C/o.tar.gz|C/o.tar.gz|written|--use=gzip
+p7zip|C|o.7z||refused|--7z
+p7zip|link|o.7z||refused|--7z
+p7zip|C|../o.7z|o.7z|written|--7z
+p7zip|C|././../o.7z|o.7z.001|written|--7z --split-size=1M
+p7zip|.|link/o.7z|C/o.7z|written|--7z
+installed|.|C/o.7z|C/o.7z|installed|--7z
+installed|.|C/o.zip|C/o.zip|installed|--zip --password=pw
+installed|C|o.7z|C/o.7z|installed|--7z
+installed|C|PWD/../o.7z|o.7z|written|--7z
+EOF
+fi
+rm -rf "$mo"
 # A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
 # would match beside it, one left out with --exclude and a symlink (which a directory's
 # listing leaves out), are not archived (#108). The name ending in a space is one
