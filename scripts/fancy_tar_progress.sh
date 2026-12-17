@@ -3719,6 +3719,21 @@ copied=()
 replaced=()
 backup=""
 
+# On a volume that cannot hold extended attributes (exFAT, say), macOS keeps those of NAME in
+# a second file, ._NAME, which it makes, moves and removes along with NAME. Set when the
+# staging directory holds such files.
+sidecars=false
+
+# On such a volume, fail if ._NAME exists beside new name $1: macOS would write over it when
+# NAME is created, and it may be a file of the user's
+check_sidecar() {
+    local side="${1%"${1##*/}"}._${1##*/}"
+    if [ "$sidecars" = true ] && { [ -e "$side" ] || [ -L "$side" ]; }; then
+        echo "Error: '$side' exists, and macOS would replace it along with '$1'; move it away first."
+        return 1
+    fi
+}
+
 # Create $2 as a copy of $1, never writing to an existing name of any kind: perl creates it
 # exclusively (O_EXCL), which neither follows a symlink nor opens anything already there.
 # Without perl, the shell's noclobber does the same for a new name, and the descriptor is
@@ -3769,7 +3784,7 @@ rename_exact() {
 
 # Move existing name $1 aside, to be put back if publishing does not complete
 move_aside() {
-    local dest="$1"
+    local dest="$1" side
     if [ -d "$dest" ] && [ ! -L "$dest" ]; then
         echo "Error: '$dest' is a directory."
         return 1
@@ -3777,6 +3792,13 @@ move_aside() {
     replaced+=("$dest")
     if ! rename_exact "$dest" "$backup/${dest##*/}" 2>/dev/null || [ -e "$dest" ] || [ -L "$dest" ]; then
         echo "Error: Could not move '$dest' out of the way; not writing over it."
+        return 1
+    fi
+    # macOS may have taken ._NAME along (see sidecars). It is macOS's own if it starts as
+    # those files do (AppleDouble); any other is the user's, and goes back with NAME.
+    side="$backup/._${dest##*/}"
+    if [ -f "$side" ] && [ "$(od -An -N4 -tx1 2>/dev/null < "$side" | tr -d ' \n')" != 00051607 ]; then
+        echo "Error: '${dest%"${dest##*/}"}._${dest##*/}' exists, and macOS would replace it along with '$dest'; move it away first."
         return 1
     fi
 }
@@ -3798,6 +3820,8 @@ publish_file() {
             return 1
         fi
         move_aside "$dest" || return 1
+    else
+        check_sidecar "$dest" || return 1
     fi
     linked+=("$dest")
     if ln -n "$src" "$dest" 2>/dev/null; then
@@ -3862,6 +3886,7 @@ publish_through_link() {
     target=$(readlink -n "$link" && echo x) || return 1
     target="${target%x}"
     [[ "$target" == /* ]] || target="$(dirname -- "$link")/$target"
+    check_sidecar "$target" || return 1
     copy_new "$output" "$target"
     case $? in
         0) ;;
@@ -3877,8 +3902,11 @@ publish_through_link() {
 # the run that this one does not replace (with --force or Overwrite, such as split parts
 # beyond the new last one) are moved aside as well. If any step fails, the names already
 # published are taken back, the files moved aside put back, and the staged files kept.
+# A ._NAME that macOS made beside a staged NAME is left out: macOS makes it again beside the
+# published one. (The archive itself may be named ._NAME.)
 publish_staged() {
-    local f dest
+    local f dest base
+    local -a files=( )
     # Someone able to rename entries in the target directory could have swapped it
     if ! own_stage; then
         echo "Error: The working directory '$stage' was replaced during the run."
@@ -3893,9 +3921,17 @@ publish_staged() {
     shopt -u nullglob
     backup=$(mktemp -d "$stage/.replaced.XXXXXX") || return 1
     for f in "${staged[@]}"; do
-        if [ "$f" != "$output" ]; then
-            publish_file "$f" "$(shown "$f")" || { unpublish; return 1; }
+        base="${f##*/}"
+        if [ "$f" = "$output" ]; then
+            continue
+        elif [[ "$base" == ._* ]] && in_list "$stage/${base#._}" "${staged[@]}"; then
+            sidecars=true
+        else
+            files+=("$f")
         fi
+    done
+    for f in "${files[@]}"; do
+        publish_file "$f" "$(shown "$f")" || { unpublish; return 1; }
     done
     if [ -e "$output" ]; then
         dest=$(shown "$output")
