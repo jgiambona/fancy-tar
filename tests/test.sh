@@ -604,7 +604,7 @@ EOF
         u16_bad=""
         [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
         [ "$(ls -A "$(cd "$u16/typed/$u16_link" && pwd -P)" | tr '\n' ' ')" = "$u16_want s " ] || u16_bad+=" (not just the archive was written)"
-        [ "$(ls -A "$u16/typed" | LC_ALL=C sort | tr '\n' ' ')" = "$(printf 'l\351 s\351 ')" ] || u16_bad+=" (something was left)"
+        [ "$(ls -A "$u16/typed" | LC_ALL=C sort | LC_ALL=C tr '\n' ' ')" = "$(printf 'l\351 s\351 ')" ] || u16_bad+=" (something was left)"
         if [ -n "$u16_bad" ]; then
           echo "❌ p7zip Utf16=off test failed (typed password, $u16_opts, output path with ..:$u16_bad)"
           FAILED=1
