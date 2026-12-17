@@ -1350,7 +1350,7 @@ fi
 count_status=0
 count_out=$(eval "$(sed -n '/^zip_is_complete() {/,/^}/p' "$SCRIPT")"; FILTERED_FILES=(a.txt b.txt)
   zip() { echo "Total 1 entries (1 bytes)"; }
-  wc() { echo "some text 2"; }
+  wc() { cat >/dev/null; echo "some text 2"; }
   zip_is_complete a.zip 2>&1) || count_status=$?
 if [ "$count_status" -ne 1 ] || [[ "$count_out" != *"Could not count the files"* ]]; then
   echo "❌ Zip count that is not a number test failed (status $count_status: $count_out)"
