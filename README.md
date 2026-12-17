@@ -398,7 +398,7 @@ fancy-tar sensitive/ --7z --encrypt -o secure.7z
 
 **For 7z Archives:**
 - `--password` and `--encrypt` both use 7z's built-in AES-256 encryption
-  - Both options behave identically
+  - The encryption is the same: `--encrypt` asks for the password, and `--password VALUE` or `--key-file` gives it
   - Very secure encryption
   - Output: `archive.7z`
 
