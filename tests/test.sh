@@ -6769,7 +6769,8 @@ EOF
   # A run that ends at its password prompt, where read has turned echo off, leaves the settings of
   # the terminal as they were (#148), and so does one that gets its password. The key, or the
   # signal to fancy-tar alone, comes once echo is off. A run that is ended after Ctrl-Z leaves
-  # alone the settings of what is in front then: here, those of a shell's line editor.
+  # alone the settings of what is in front then: here, those of a shell's line editor. (Only with
+  # bash 3.2: bash 5 sets the terminal back itself as read ends, and so is stopped again there.)
   if command -v openssl >/dev/null 2>&1; then
     tf_type() {
       wait_for "$tf/noecho" 60
@@ -6783,7 +6784,7 @@ trap : INT QUIT
 stty -g > before
 {
   for ((i = 0; i < 600; i++)); do
-    case " $(stty -a </dev/tty | tr '\n' ' ') " in *" -echo "*) echo x > noecho; break ;; esac
+    if stty -a </dev/tty | grep -qw -- -echo; then echo x > noecho; break; fi
     sleep 0.1
   done
   case "$1" in TERM|HUP) sleep 0.5; kill -s "$1" "$(cat run-pid)" ;; esac
@@ -6811,6 +6812,10 @@ echo "$status" > tty-status
 EOF
     for tf_case in 'INT:130:\003' 'QUIT:131:\034' TERM:143: HUP:129: 'paused:143:\032' 'typed:0:secret\nsecret\n'; do
       IFS=: read -r tf_case tf_want tf_keys <<< "$tf_case"
+      if [ "$tf_case" = paused ] && [ "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ]; then
+        echo "ℹ️  Skipped password prompt after Ctrl-Z test (bash 5 sets the terminal back itself)"
+        continue
+      fi
       rm -f "$tf/noecho" "$tf/run-pid" "$tf/before" "$tf/after"
       tf_on_terminal "cd $(printf '%q' "$tf"); PATH=$(printf '%q' "$tf/shim"):\$PATH exec bash prompt.sh $tf_case $(printf '%q' "$script_path")" tf_type
       tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
@@ -6818,6 +6823,11 @@ EOF
       [ -n "$tf_status" ] || kill -KILL "$(cat "$tf/run-pid" 2>/dev/null)" 2>/dev/null || true
       [ -s "$tf/noecho" ] || tf_status="$tf_status, it did not come to the prompt"
       { [ -s "$tf/before" ] && cmp -s "$tf/before" "$tf/after"; } || tf_status="$tf_status, the terminal's settings changed"
+      if [ "$tf_case" = typed ]; then
+        [ "$(ls -A "$tf/o")" = a.tar.gz ] || tf_status="$tf_status, in o: $(ls -A "$tf/o" | tr '\n' ' ')"
+      else
+        [ -z "$(ls -A "$tf/o")" ] || tf_status="$tf_status, left beside the output: $(ls -A "$tf/o" | tr '\n' ' ')"
+      fi
       tf_check "password prompt, $tf_case" "${tf_status:-did not end}" "$tf_want"
     done
   else

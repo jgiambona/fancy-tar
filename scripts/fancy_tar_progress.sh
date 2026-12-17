@@ -1118,7 +1118,8 @@ else
     no_prompt=false
 fi
 
-# The terminal's settings while a password prompt has echo off (see restore_terminal)
+# The terminal's settings from before a password prompt turned echo off, to put back if the run
+# ends there (see restore_terminal)
 stty_settings=""
 
 # Write the manifest of archive $1 in format $2 to file $3 (in a job, see start_job)
@@ -3136,7 +3137,8 @@ make_run_directory() {
 # takes over below. Each ignores a second signal, which could end the cleanup early. (The INT
 # trap stays: without it, bash 3.2 can skip the EXIT trap on Ctrl-C. The TERM and HUP traps go
 # once run_dir is set: without them bash runs the EXIT trap at once, where with them it would
-# wait for find to finish.)
+# wait for find to finish. The QUIT trap stays, as without it bash runs no EXIT trap; Ctrl-\
+# ends find too.)
 run_dir=""
 trap 'trap "" INT TERM HUP QUIT; rm -rf -- "$run_dir"' EXIT
 # The absolute path, which never starts with a dash, as one under a relative TMPDIR could
