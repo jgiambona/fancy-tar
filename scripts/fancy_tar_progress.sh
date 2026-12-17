@@ -3605,8 +3605,10 @@ refuse_misread_names() {
 # break after it for one character.)
 resolve_stage_parent() {
     local LC_ALL=C
-    resolved_parent=$(realpath -- "$stage_parent" 2>/dev/null && echo x) \
-        || resolved_parent=$(CDPATH='' cd -P -- "$stage_parent" && { pwd -P && echo x; } 2>/dev/null)
+    resolved_parent=$(realpath -- "$stage_parent" 2>/dev/null && echo x)
+    resolved_parent=${resolved_parent%$'\n'x}
+    [[ "$resolved_parent" == /* && "$resolved_parent" -ef "$stage_parent" ]] && return 0
+    resolved_parent=$(CDPATH='' cd -P -- "$stage_parent" && { pwd -P && echo x; } 2>/dev/null)
     resolved_parent=${resolved_parent%$'\n'x}
     [[ "$resolved_parent" == /* && "$resolved_parent" -ef "$stage_parent" ]]
 }

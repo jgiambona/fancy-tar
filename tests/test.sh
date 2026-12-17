@@ -594,17 +594,22 @@ EOF
     done
     # After the prompt too, a path with .. is checked as 7z gets it, by its full path (#166):
     # l\351/s/.. is the ASCII real/sub. (Not where such a name cannot be made, as on macOS.)
-    mkdir -p "$u16/real/sub/s"
-    if ln -s "$u16/real/sub" "$u16/typed/$(printf 'l\351')" 2>/dev/null; then
-      U16_MISREAD=1 u16_typed "$u16/typed/$(printf 'l\351')/s/../o.7z" --no-recurse
-      u16_bad=""
-      [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
-      [ "$(ls -A "$u16/real/sub")" = "$(printf 'o.7z\ns')" ] || u16_bad+=" (not just the archive was written)"
-      [ "$(ls -A "$u16/typed")" = "$(printf 'l\351')" ] || u16_bad+=" (something was left)"
-      if [ -n "$u16_bad" ]; then
-        echo "❌ p7zip Utf16=off test failed (typed password, output path with ..:$u16_bad)"
-        FAILED=1
-      fi
+    mkdir -p "$u16/real/sub/s" "$u16/real/split/s"
+    if ln -s "$u16/real/sub" "$u16/typed/$(printf 'l\351')" 2>/dev/null \
+      && ln -s "$u16/real/split" "$u16/typed/$(printf 's\351')"; then
+      for u16_opts in --no-recurse --split-size=1K; do
+        u16_link=$(printf 'l\351') u16_want=o.7z
+        [ "$u16_opts" = --no-recurse ] || u16_link=$(printf 's\351') u16_want="o.7z.001 o.7z.parts.txt"
+        U16_MISREAD=1 u16_typed "$u16/typed/$u16_link/s/../o.7z" "$u16_opts"
+        u16_bad=""
+        [ "$(cat "$u16/typed.status" 2>/dev/null)" = 0 ] || u16_bad+=" (status $(cat "$u16/typed.status" 2>/dev/null))"
+        [ "$(ls -A "$(cd "$u16/typed/$u16_link" && pwd -P)" | tr '\n' ' ')" = "$u16_want s " ] || u16_bad+=" (not just the archive was written)"
+        [ "$(ls -A "$u16/typed" | LC_ALL=C sort | tr '\n' ' ')" = "$(printf 'l\351 s\351 ')" ] || u16_bad+=" (something was left)"
+        if [ -n "$u16_bad" ]; then
+          echo "❌ p7zip Utf16=off test failed (typed password, $u16_opts, output path with ..:$u16_bad)"
+          FAILED=1
+        fi
+      done
     fi
   else
     echo "ℹ️  Skipped p7zip Utf16=off typed password test (needs perl and script)"
@@ -5529,18 +5534,21 @@ link/o.7z|outside/sub/o.7z|--7z
 ../o.7z|o.7z|--7z
 link/../o.zip|outside/o.zip|--zip
 EOF
-  # One whose directory cannot be found stops the run with exit 2, and nothing is left
+  # One whose directory cannot be found stops the run with exit 2, and nothing is left; the
+  # message says why (GNU realpath finds a path whose last name is missing)
   dt="$PWD/$TMP/dotdot-output-missing"
-  mkdir -p "$dt/work"
+  mkdir -p "$dt/work/child"
   echo hi > "$dt/f"
   dt_before=$(cd "$dt" && find . | LC_ALL=C sort)
-  dt_status=0
-  (cd "$dt/work" && "$script_path" "$dt/f" --7z -o nosuch/../o.7z </dev/null >"$dt.log" 2>&1) || dt_status=$?
-  if [ "$dt_status" -ne 2 ] || [ "$(cd "$dt" && find . | LC_ALL=C sort)" != "$dt_before" ] \
-    || ! grep -q "Cannot find the full path of 'nosuch/..'" "$dt.log" || ! grep -q 'cd: nosuch/\.\.: ' "$dt.log"; then
-    echo "❌ .. output path test failed (a directory that does not exist: status $dt_status)"
-    FAILED=1
-  fi
+  for dt_dir in nosuch/.. child/../nosuch; do
+    dt_status=0
+    (cd "$dt/work" && "$script_path" "$dt/f" --7z -o "$dt_dir/o.7z" </dev/null >"$dt.log" 2>&1) || dt_status=$?
+    if [ "$dt_status" -ne 2 ] || [ "$(cd "$dt" && find . | LC_ALL=C sort)" != "$dt_before" ] \
+      || ! grep -qF "Cannot find the full path of '$dt_dir'" "$dt.log" || ! grep -qF "cd: $dt_dir: " "$dt.log"; then
+      echo "❌ .. output path test failed (a directory that does not exist, $dt_dir: status $dt_status)"
+      FAILED=1
+    fi
+  done
   # A link in the output path that leads elsewhere once 7z has made the archive (a shim moves
   # it): the run fails, and the file of that name in either directory is left as it was
   dt="$PWD/$TMP/dotdot-output-moved"
@@ -5555,7 +5563,8 @@ EOF
   dt_status=0
   (cd "$dt/work" && PATH="$dt/bin:$PATH" "$script_path" "$dt/f" --7z --force -o link/../o.7z \
     </dev/null >"$dt.log" 2>&1) || dt_status=$?
-  if [ "$dt_status" -eq 0 ] || [ "$(cat "$dt/work/o.7z")" != old ] || [ "$(cat "$dt/other/o.7z")" != keep ]; then
+  if [ "$dt_status" -eq 0 ] || [ "$(cat "$dt/work/o.7z")" != old ] || [ "$(cat "$dt/other/o.7z")" != keep ] \
+    || ! grep -q "'link/\.\.' no longer leads to the directory" "$dt.log"; then
     echo "❌ .. output path test failed (a link moved during the run: status $dt_status)"
     FAILED=1
   fi
