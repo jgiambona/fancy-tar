@@ -289,6 +289,32 @@ if [ "$stdout_status" -ne 2 ] || ! echo "$stdout_out" | grep -q "Cannot write th
   FAILED=1
 fi
 
+# ...and so is stdin, under any of its names: the last command of the pipeline would open its
+# own stdin, the pipe it reads from, and never end
+ln -s /dev/stdin "$TMP/stdin-link"
+if command -v perl >/dev/null 2>&1; then
+  for stdin_name in /dev/fd/0 /dev/stdin /proc/self/fd/0 /dev//fd/0 "$TMP/stdin-link"; do
+    stdin_status=0
+    stdin_out=$(with_watchdog 10 $SCRIPT "$TMP/sample.txt" -n -o "$stdin_name" 2>&1) || stdin_status=$?
+    if [ "$stdin_status" -ne 2 ] \
+      || [[ "$stdin_out" != *"Cannot write the archive to '$stdin_name': it is fancy-tar's standard input."* ]]; then
+      echo "❌ Stdin output test failed ($stdin_name: status $stdin_status)"
+      FAILED=1
+    fi
+  done
+else
+  echo "ℹ️  Skipped stdin output tests (need perl)"
+fi
+# Another descriptor still gets the whole archive, also when stdin is the same pipe
+for stdin_fd in 3 7; do
+  stdin_names=$($SCRIPT "$TMP/sample.txt" -n -o "/dev/fd/$stdin_fd" 3>&1 7>&1 0>&1 >/dev/null 2>&1 \
+    | tar -tf - 2>/dev/null) || stdin_names="$stdin_names (not complete)"
+  if [[ "$stdin_names" != *sample.txt ]]; then
+    echo "❌ Stdin output test failed (-o /dev/fd/$stdin_fd: archived '$stdin_names')"
+    FAILED=1
+  fi
+done
+
 # 10. Test a dangling symlink at the output path: followed when the user owns it,
 #     never written through when someone else does (renamed around, or removed by --force).
 #     The second case needs root to give the link away, so it only runs as root.
