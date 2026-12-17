@@ -3151,7 +3151,7 @@ refuse_misread_names() {
         echo "Error: Could not check how 7z reads names that are not valid UTF-8."
         return 1
     fi
-    (cd "$probe" && $seven_zip_env 7z h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
+    (cd "$probe" || exit 2; $seven_zip_env 7z h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
     case $? in
         1) return 0 ;; # (not found)
         0) echo "Error: This 7z reads a name that is not valid UTF-8 as another name, so it could archive the wrong file:" ;;
