@@ -5371,7 +5371,8 @@ rm -rf "$mn"
 # An output path that is not valid UTF-8, with the directory p7zip reads it as beside it (c\xe9 and
 # cé): the archive is written there or, when 7z reads the path as the other, refused with exit 2,
 # the path shown, and nothing left anywhere (#137). Likewise for a relative output in such a
-# working directory, but not for one that leads out of it. Shims play p7zip, as
+# working directory, but not for one that leads out of it. A path with .. is checked as 7z gets
+# it, by its full path (#166): link/d/.. is c\xe9, and cé/../c\xe9/.. is not. Shims play p7zip, as
 # above, and a 7z whose check of a name fails.
 # (macOS can make no such directory, but the cases without one run there.)
 mo="$PWD/$TMP/misread-output"
@@ -5458,7 +5459,10 @@ installed|.|C/o.7z|C/o.7z|installed|--7z
 installed|.|C/o.zip|C/o.zip|installed|--zip --password=pw
 installed|C|o.7z|C/o.7z|installed|--7z
 installed|C|PWD/../o.7z|o.7z|written|--7z
-installed|cé/C|../o.7z|cé/o.7z|installed|--7z
+installed|cé/C|../o.7z|cé/o.7z|written|--7z
+p7zip|.|cé/../C/o.7z||refused|--7z
+p7zip|.|link/d/../o.7z||refused|--7z
+p7zip|.|link/d/../o.zip||refused|--zip --password=pw
 EOF
 fi
 rm -rf "$mo"
