@@ -1418,11 +1418,12 @@ if command -v zip >/dev/null 2>&1; then
 fi
 # A count that is not a number, as bash 3.2 can make it on a full disk, fails the check of a zip
 count_status=0
-count_out=$(eval "$(sed -n '/^zip_is_complete() {/,/^}/p' "$SCRIPT")"; FILTERED_FILES=(a.txt b.txt)
+count_out=$(eval "$(sed -n -e '/^sort_zip_files() {/,/^}/p' -e '/^report_zip_skipped() {/,/^}/p' \
+    -e '/^zip_is_complete() {/,/^}/p' "$SCRIPT")"; FILTERED_FILES=(a.txt b.txt)
   zip() { echo "Total 1 entries (1 bytes)"; }
   wc() { cat >/dev/null; echo "some text 2"; }
   zip_is_complete a.zip 2>&1) || count_status=$?
-if [ "$count_status" -ne 1 ] || [[ "$count_out" != *"Could not count the files"* ]]; then
+if [ "$count_status" -ne 1 ] || [ "$count_out" != "Error: Could not count the files in the zip archive." ]; then
   echo "❌ Zip count that is not a number test failed (status $count_status: $count_out)"
   FAILED=1
 fi
@@ -1500,6 +1501,74 @@ if command -v zip >/dev/null 2>&1; then
     rm -rf "$TMP/left-out"; mkdir -p "$TMP/left-out"
   done
   rm -rf "$TMP/left-bin" "$TMP/left-bin-sf" "$TMP/left-in" "$TMP/left-out" "$TMP/left.lst"
+fi
+# A zip with a password leaves out the same files as one without, with the same warning: a FIFO
+# made 7z wait for a writer (#139). The link is to a FIFO, "locked" is one that cannot be read,
+# and nothing here opens them. q*.txt takes the other way seven_zip_names counts the files.
+if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1 \
+  || ! command -v 7z >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
+  echo "ℹ️  Skipped FIFO test for a zip with a password (needs zip, unzip, 7z and perl)"
+else
+  ff="$PWD/$TMP/fifo-zip"
+  ff_script="$PWD/$SCRIPT"
+  mkdir -p "$ff/in" "$ff/bin" "$ff/out"
+  echo a > "$ff/in/a.txt"
+  echo q > "$ff/in/q*.txt"
+  mkfifo "$ff/in/-p ipe" "$ff/in/locked"
+  chmod 000 "$ff/in/locked"
+  ln -s "./-p ipe" "$ff/in/link"
+  printf '#!/bin/bash\ncase "$1" in a) echo started >> %q ;; esac\nexec %q "$@"\n' \
+    "$ff/started" "$(command -v 7z)" > "$ff/bin/7z"
+  chmod +x "$ff/bin/7z"
+  # Run in $ff/in, with the options given, and keep the lines of the warning in ff_warning
+  ff_run() {
+    rm -rf "$ff/out" "$ff/started"
+    mkdir "$ff/out"
+    case_status=0
+    case_out=$(cd "$ff/in" && PATH="$ff/bin:$PATH" with_watchdog 60 "$ff_script" "$@" --zip -o ../out/o.zip 2>&1) || case_status=$?
+    ff_warning=$(printf '%s\n' "$case_out" | grep -a "^   '\|Left out") || true
+  }
+  ff_fail() {
+    echo "❌ FIFO given to a zip with a password test failed ($1: status $case_status)"
+    echo "$case_out" | tail -8 | cut -c1-300
+    FAILED=1
+  }
+  printf '%s\n' a.txt 'q*.txt' > "$ff/files"
+  ff_want="⚠️  zip cannot store a FIFO or a device. Left out of the archive:
+   './-p ipe'
+   'locked'
+   'link'
+   '/dev/null'"
+  ff_run a.txt './-p ipe' locked link /dev/null 'q*.txt'
+  [ "$case_status" -eq 0 ] && [ "$ff_warning" = "$ff_want" ] || ff_fail "no password"
+  ff_run a.txt './-p ipe' locked link /dev/null 'q*.txt' --password Sekret77 --manifest csvhash --hash --verify
+  unzip -Z1 "$ff/out/o.zip" 2>/dev/null | LC_ALL=C sort > "$ff/stored" || true
+  if [ "$case_status" -ne 0 ] || [ "$ff_warning" != "$ff_want" ] || [ ! -e "$ff/started" ] \
+    || ! cmp -s "$ff/files" "$ff/stored" || [ "$(grep -c '\.txt' "$ff/out/o.zip.csv")" != 2 ] \
+    || grep -q 'ipe\|locked\|link\|null' "$ff/out/o.zip.csv" \
+    || ! (cd "$ff/out" && sha_check o.zip.sha256) >/dev/null 2>&1; then
+    ff_fail "password"
+    cat "$ff/stored" "$ff/out/o.zip.csv" 2>/dev/null || true
+  fi
+  # p7zip 16.02 in a UTF-8 locale reads a name that is not UTF-8 as another, which stops the run,
+  # but not for a FIFO
+  # (macOS's APFS has no such names)
+  if mkfifo "$ff/in/"$'bad\xe9' 2>/dev/null; then
+    LC_ALL=C.UTF-8 ff_run a.txt $'bad\xe9' --password Sekret77
+    [ "$case_status" -eq 0 ] && [ -s "$ff/out/o.zip" ] && [[ "$ff_warning" == *"Left out of the archive:"*bad* ]] \
+      || ff_fail "name not UTF-8"
+  else
+    echo "ℹ️  Skipped FIFO test for a name that is not UTF-8 (the filesystem has no such names)"
+  fi
+  # With nothing else to archive, both runs fail and write nothing
+  for ff_password in "" --password=Sekret77; do
+    ff_run './-p ipe' /dev/null ${ff_password:+"$ff_password"}
+    if [ "$case_status" -ne 2 ] || [ -n "$(ls -A "$ff/out")" ] || [ -e "$ff/started" ] \
+      || [[ "$case_out" != *"-p ipe"*"nothing was written to"* ]]; then
+      ff_fail "only a FIFO and a device${ff_password:+, password}"
+    fi
+  done
+  rm -rf "$ff"
 fi
 # An unreadable input, with the real tar (root reads it anyway)
 if [ "$(id -u)" -ne 0 ]; then

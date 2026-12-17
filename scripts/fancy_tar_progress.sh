@@ -618,33 +618,46 @@ decrypt_command() {
     esac
 }
 
-# Check that zip archive $1, as zip made it, has an entry for every file to archive. zip looks
-# at a file again after -MM has matched it, and leaves one that went away in between out
-# without a word. It also leaves out a FIFO or a device, which is a warning. A file given
-# twice is stored once, also when given as - and ./- (other names given with and without ./
-# zip refuses).
-zip_is_complete() {
-    local f expected stored status=0 files=( ) skipped=( )
+# Put the files to archive that zip leaves out, with a warning, in zip_skipped: FIFOs and
+# devices, also given through a link. The others go in zip_files, also a socket, on which zip
+# fails.
+sort_zip_files() {
+    local f
+    zip_files=( ) zip_skipped=( )
     for f in "${FILTERED_FILES[@]}"; do
-        if [ -e "$f" ] && [ ! -f "$f" ] && [ ! -d "$f" ]; then
-            skipped+=("$f")
+        if [ -p "$f" ] || [ -c "$f" ] || [ -b "$f" ]; then
+            zip_skipped+=("$f")
         else
-            files+=("$f")
+            zip_files+=("$f")
         fi
     done
-    expected=$(set -o pipefail; printf '%s\n' "${files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
+}
+
+# Name the files in zip_skipped, if any
+report_zip_skipped() {
+    local f
+    [ ${#zip_skipped[@]} -gt 0 ] || return 0
+    echo "⚠️  zip cannot store a FIFO or a device. Left out of the archive:"
+    for f in "${zip_skipped[@]}"; do
+        printf '   %s\n' "$(paste_quote "$f")"
+    done
+}
+
+# Check that zip archive $1, as zip made it, has an entry for every file to archive. zip looks
+# at a file again after -MM has matched it, and leaves one that went away in between out
+# without a word. A file given twice is stored once, also when given as - and ./- (other names
+# given with and without ./ zip refuses).
+zip_is_complete() {
+    local expected stored status=0
+    sort_zip_files
+    expected=$(set -o pipefail; printf '%s\n' "${zip_files[@]}" | LC_ALL=C sed 's|^\./||' | LC_ALL=C sort -u | wc -l) || expected=""
     stored=$(set -o pipefail; zip -sf "$1" </dev/null 2>/dev/null | LC_ALL=C sed -n 's/^Total \([0-9][0-9]*\) entr.*/\1/p' | tail -1) || stored=""
     if [ -z "$stored" ]; then
         stored=$(split_zip_count "$1") || status=$?
     fi
     # (only now: bash 3.2 keeps what it could not write, on a full disk, and adds it to the output
     # of the next command substitution. So the counts must also be numbers.)
-    if [ ${#skipped[@]} -gt 0 ]; then
-        echo "⚠️  zip cannot store a FIFO or a device. Left out of the archive:"
-        for f in "${skipped[@]}"; do
-            printf '   %s\n' "$(paste_quote "$f")"
-        done
-    fi
+    report_zip_skipped
     if [ "$status" -eq 2 ]; then
         echo "Error: zip wrote a wrong part number in this split zip, so 7z could not open it."
         echo "   This depends on where the last part starts: try another --split-size."
@@ -2596,7 +2609,7 @@ listed_name() {
 # Say on one line how many symbolic links, sockets and the like the listing found in the input
 # directories, as they are not archived (#129). Those that --exclude or --include leaves out do
 # not count, nor those given as inputs too: they are archived, or there is a message for them
-# later on (from tar for a socket, from zip_is_complete for a FIFO or device in a zip).
+# later on (from tar for a socket, from report_zip_skipped for a FIFO or device in a zip).
 # $1: the NUL-separated list of them; $2: current_dir of filter_files
 report_left_out() {
     [ -s "$1" ] || return 0
@@ -3453,6 +3466,17 @@ choose_seven_zip_locale_untraced() {
         echo "⚠️  This 7z (p7zip 16.02 in an ASCII locale) reads a password that is not ASCII its own way, so other 7-Zip versions may not open the archive with it. Running fancy-tar under a UTF-8 locale, with a UTF-8 password, avoids it."
     fi
 }
+# When 7z makes a zip, leave out what zip does: 7z would wait for a writer to a FIFO, and read a
+# device (#139). Before the checks of the names 7z gets.
+if seven_zip_writes && ! makes_7z; then
+    sort_zip_files
+    if [ ${#zip_files[@]} -eq 0 ]; then
+        report_zip_skipped
+        echo "❌ There is nothing else to archive; nothing was written to $output."
+        exit 2
+    fi
+    FILTERED_FILES=("${zip_files[@]}")
+fi
 # A password still to be typed is asked for just before the archive is made, and the locale
 # is chosen then
 if have_password || ! needs_password_prompt; then
@@ -4738,6 +4762,10 @@ if [ -n "$seven_zip_output" ] && [ "${archive_status:-1}" -eq 0 ] \
     && ! seven_zip_is_complete "$seven_zip_output" "$run_dir/names.lst.count"; then
     seven_zip_incomplete=true
     archive_status=1
+fi
+# (a zip made by zip has had this warning from zip_is_complete)
+if [ "$zip_tool" = 7z ] && [ "${archive_status:-1}" -eq 0 ]; then
+    report_zip_skipped
 fi
 # A tar archive (split or not) is kept when tar only warned, but the run exits 1 at the end.
 # zip and 7z have their own exit codes, so this is for archives tar built: a split archive
