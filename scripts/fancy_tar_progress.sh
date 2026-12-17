@@ -1271,7 +1271,8 @@ write_manifest() {
             # (p7zip 16.02 in a UTF-8 locale gives caf\xe9.txt as café.txt, and 17.05 on macOS
             # splits an é in two). zip -sf gives the names as stored, in the same order, but may
             # show a control character as ^ and a letter (a tab as ^I), so those compare alike.
-            # Where it cannot read the set, no name that is not ASCII is sure.
+            # Where it cannot read the set, no name that is not ASCII is sure. zip stores no name
+            # twice, so names listed alike are not exact, and a lookup could read the other one.
             if [[ "$archive" == *.zip ]]; then
                 while read -r mark; do
                     m_mark+=("$mark")
@@ -1279,8 +1280,14 @@ write_manifest() {
                 done < <(LC_ALL=C awk '
                     function plain(s) { gsub(/\^[@-_]|[\001-\037]/, "^", s); return s }
                     FILENAME == ARGV[1] { if (sub(/^  /, "")) { sub(/\/$/, ""); stored[++n] = $0 }; next }
-                    { k++; print ((($0 stored[k]) ~ /[\200-\377]/ && plain($0) != plain(stored[k])) ? "~" : "=") }
-                    ' <(zip -sf "$read" </dev/null 2>/dev/null) <(printf '%s\n' "${m_path[@]}"))
+                    { name[++m] = $0; seen[$0]++ }
+                    END {
+                        for (k = 1; k <= m; k++) {
+                            if (seen[name[k]] > 1) print "?"
+                            else if ((name[k] stored[k]) ~ /[\200-\377]/ && plain(name[k]) != plain(stored[k])) print "~"
+                            else print "="
+                        }
+                    }' <(zip -sf "$read" </dev/null 2>/dev/null) <(printf '%s\n' "${m_path[@]}"))
                 [ "${#m_mark[@]}" -eq "${#m_path[@]}" ] || listed=false
             fi
         else
@@ -1664,7 +1671,7 @@ write_manifest() {
     fi
     if [ "$copied" = true ] && [ "$inexact" -gt 0 ]; then
         if [ "$kind" = 7z ]; then
-            echo "⚠️  $inexact name(s) in the manifest may not be exact: 7z can list a name that is not ASCII otherwise than zip stored it in a split zip."
+            echo "⚠️  $inexact name(s) in the manifest may not be exact: 7z can list a name in a split zip otherwise than zip stored it (one that is not ASCII, say)."
         else
             echo "⚠️  $inexact name(s) in the manifest may not be exact: unzip can show a name changed (a tab as ^I, DEL as ?), and no listing by 7z confirms them."
         fi

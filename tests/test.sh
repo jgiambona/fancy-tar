@@ -4580,7 +4580,8 @@ EOF
 chmod +x "$ne/bin/7z"
 # Print the counts in the notices of output $1
 ne_counts() {
-  echo "$1" | sed -n 's/.*  \([0-9]*\) name(s) in the manifest may not be exact: \([7a-z]*\) .*/\1 \2/p
+  echo "$1" | sed -n 's/.*  \([0-9]*\) name(s) in the manifest may not be exact: \(unzip\) can show .* no listing by 7z confirms them.*/\1 \2/p
+    s/.*  \([0-9]*\) name(s) in the manifest may not be exact: \(7z\) can list .*/\1 \2/p
     s/^   \([0-9]*\) file(s) have no SHA256 for that reason.*/\1 unnamed/p
     s/.*  \([0-9]*\) file(s) have no SHA256 in the manifest: they could not be read.*/\1 unread/p' | tr '\n' ' '
 }
@@ -4692,7 +4693,7 @@ cat > "$ne/bin/zip" <<EOF
 exec "$ne_zip" "\$@"
 EOF
 chmod +x "$ne/bin/7z" "$ne/bin/zip"
-for ne_case in exact changed ascii no-sf; do
+for ne_case in exact changed ascii alike no-sf; do
   if [ "$ne_made" = false ] || [ -z "$ne_7z" ] || [ -z "$ne_zip" ]; then
     echo "ℹ️  Skipped split zip name notice test ($ne_case: no zip or 7z, or a name cannot be made here)"
     continue
@@ -4702,18 +4703,22 @@ for ne_case in exact changed ascii no-sf; do
     exact) ne_want="" ;;
     changed) ne_lists=$'caf\xc3\x83\xc2\xa9' ;;
     ascii) ne_lists='caf?' ;;
+    alike) ne_lists=$ne_cup ne_want="2 7z" ;;
     no-sf) ne_no_sf=1 ne_want="2 7z" ;;
   esac
   rm -f "$ne"/o.z*
   ne_status=0
   ne_out=$(cd "$ne/in" && ne_lists="$ne_lists" ne_cup="$ne_cup" ne_no_sf=$ne_no_sf PATH="$PWD/../bin:$PATH" "$script_path" . \
     --zip --split-size=64K --manifest csvhash -o ../o.zip </dev/null 2>&1) || ne_status=$?
-  # (the member is not found by the changed name)
-  ne_row=""
-  case "$ne_case" in changed|ascii) ne_row="N/A (name not exactly readable)" ne_want+=" 1 unnamed" ;; esac
-  ne_got=$(ne_counts "$ne_out" | sed 's/^[0-9]* unread //; s/ $//')
+  # (the member is not found by the changed name, and not looked up by one listed twice)
+  ne_row=2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 ne_rows=1
+  case "$ne_case" in
+    changed|ascii) ne_row="N/A (name not exactly readable)" ne_want+=" 1 unnamed" ;;
+    alike) ne_row="N/A (name not exactly readable)" ne_rows=2 ne_want+=" 2 unnamed" ;;
+  esac
+  ne_got=$(ne_counts "$ne_out" | sed 's/ $//')
   if [ "$ne_status" -ne 0 ] || [ "$ne_got" != "$ne_want" ] \
-    || ! LC_ALL=C grep -F "$ne_lists," "$ne/o.zip.csv" | LC_ALL=C grep -qF ",$ne_row"; then
+    || [ "$(LC_ALL=C grep -F "$ne_lists," "$ne/o.zip.csv" | LC_ALL=C grep -cF ",$ne_row")" != "$ne_rows" ]; then
     echo "❌ Split zip name notice test failed ($ne_case: status $ne_status, got '$ne_got')"
     echo "$ne_out" | tail -3
     FAILED=1
