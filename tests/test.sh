@@ -1720,8 +1720,8 @@ echo r > "$lo/real/r.txt"
 ln -s r.txt "$lo/real/l"
 ln -s real/deep "$lo/jump"
 lo_check "link given, link/.." 2 "" real jump/../l
-lo_check "link to a directory given" 3 "2 symbolic links" in in/sub/to-dir
-lo_check "overlapping inputs" 3 "3 symbolic links" in in/sub
+lo_check "link to a directory given" 2 "2 symbolic links" in in/sub/to-dir
+lo_check "overlapping inputs" 2 "3 symbolic links" in in/sub
 # A link that the patterns would leave out is not missed
 lo_check "--exclude" 2 "2 symbolic links" in --exclude "*.so"
 lo_names no dangling.so
@@ -2120,8 +2120,8 @@ rm -rf "$TMP/check" "$TMP/hl-in"
 rm -rf "$TMP/check" "$TMP/dup-in" && mkdir -p "$TMP/check" "$TMP/dup-in"
 echo hello > "$TMP/dup-in/a"
 (cd "$TMP/dup-in" && "$script_path" a ./a --manifest csvhash -o ../check/d.tar </dev/null >/dev/null 2>&1) || true
-dup_rows=$(awk -F, 'NR > 1 { print $NF }' "$TMP/check/d.tar.csv" 2>/dev/null | sort -u | tr '\n' '|')
-if [ "$dup_rows" != "$hello_hash|" ]; then
+dup_rows=$(awk -F, 'NR > 1 { print $NF }' "$TMP/check/d.tar.csv" 2>/dev/null | tr '\n' '|')
+if [ "$dup_rows" != "$hello_hash|$hello_hash|" ]; then
   echo "❌ csvhash duplicate member test failed (hashes '$dup_rows')"
   FAILED=1
 fi
@@ -4020,8 +4020,8 @@ rm -rf "$ff"
 # A file given twice, by --files-from patterns that overlap or as a file and its directory, is
 # archived once by every format, where it comes first, and the file count, the total size, the
 # --verbose list and the manifest have it once (#131). Names that awk could take for one number
-# are three files, and so are two that are not valid UTF-8 (in a tar, where the file system
-# takes them).
+# are separate files, and so are two that are not valid UTF-8, or that differ in case (in a tar,
+# where the file system takes them).
 tw="$PWD/$TMP/twice"
 rm -rf "$tw" && mkdir -p "$tw/in" "$tw/num"
 printf 'pp' > "$tw/in/p.txt"
@@ -4064,6 +4064,8 @@ while IFS='|' read -r tw_out tw_opts; do
 done <<'EOF'
 o.tar|
 o.tar.gz|
+o.tar.gz|--exclude=nothing*
+o.tar.gz|--include=*.txt
 s.tar.gz|--split-size=1M
 o.zip|--zip
 s.zip|--zip --split-size=1M
@@ -4074,12 +4076,30 @@ tw_names=(1 01 1.0)
 if { : > "$tw/num/"$'b\xe9' && : > "$tw/num/"$'b\xe8'; } 2>/dev/null; then
   tw_names+=($'b\xe9' $'b\xe8')
 fi
+: > "$tw/num/r"
+tw_names+=(r)
+if [ ! -e "$tw/num/R" ]; then
+  : > "$tw/num/R"
+  tw_names+=(R)
+fi
 tw_status=0
 (cd "$tw/num" && : > 1 && : > 01 && : > 1.0 && "$script_path" "${tw_names[@]}" "${tw_names[@]}" -n -o ../num.tar </dev/null >/dev/null 2>&1) || tw_status=$?
 tw_rows=$(tar -tf "$tw/num.tar" 2>/dev/null || true)
 if [ "$tw_status" -ne 0 ] || [ "$(printf '%s\n' "$tw_rows" | LC_ALL=C sort -u | grep -c . || true)" -ne ${#tw_names[@]} ] \
   || [ "$(printf '%s\n' "$tw_rows" | grep -c . || true)" -ne ${#tw_names[@]} ]; then
   echo "❌ Names alike given twice test failed (status $tw_status, archived: ${tw_rows//$'\n'/|})"
+  FAILED=1
+fi
+# With GAWK_PERSIST_FILE gawk would remember the names of the last run, and leave the files out:
+# no awk gets it (a shim fails when it does)
+mkdir "$tw/bin"
+printf '#!/bin/bash\n[ -z "${GAWK_PERSIST_FILE+x}" ] || exit 1\nexec %q "$@"\n' "$(type -P awk)" > "$tw/bin/awk"
+chmod +x "$tw/bin/awk"
+tw_status=0
+(cd "$tw" && PATH="$tw/bin:$PATH" GAWK_PERSIST_FILE="$tw/heap" "$script_path" a.txt a.txt z.txt -n -o heap.tar </dev/null >/dev/null 2>&1) || tw_status=$?
+tw_rows=$(tar -tf "$tw/heap.tar" 2>/dev/null || true)
+if [ "$tw_status" -ne 0 ] || [ "$tw_rows" != $'a.txt\nz.txt' ]; then
+  echo "❌ GAWK_PERSIST_FILE test failed (status $tw_status, archived: ${tw_rows//$'\n'/|})"
   FAILED=1
 fi
 rm -rf "$tw"

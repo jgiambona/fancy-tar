@@ -5,6 +5,10 @@ VERSION="1.9.0"
 # delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
 unset ZIPOPT ZIP
 
+# gawk would keep its variables there from one run to the next, so the names of an earlier run
+# would count as given twice and be left out
+unset GAWK_PERSIST_FILE
+
 # SHELLOPTS in the environment can turn noclobber on: > could then not write a file again
 set +C
 
@@ -412,7 +416,7 @@ parts_total() {
 # gets one, too long to exist. (Not for a path with .., whose directories p7zip opens as they
 # are.) In a directory read that way, also for a file's name holding * or ?, any 7z leaves out
 # a file it does not find without a word: see seven_zip_is_complete, which takes the number of
-# names from $2.count. Elsewhere it refuses a file given twice. So with such a name in the
+# names from $2.count. Elsewhere it refuses a file given as a and ./a. So with such a name in the
 # run, the names are first made alike, and each is given once: one slash for several; no ./
 # before a name alone or in a path through such a directory (7z would look in the directory
 # again for it, and store ./a?/f as f); and on macOS in composed form (NFC), as p7zip compares
@@ -1482,8 +1486,8 @@ write_manifest() {
     fi
 
     # Write member $1 of the archive to stdout, its name taken literally (never as a
-    # pattern), and its first copy only (bsdtar takes ./a for a, and a file given twice is
-    # archived twice): GNU tar with --no-wildcards, --no-unquote and --occurrence=1, bsdtar
+    # pattern), and its first copy only (bsdtar takes ./a for a, and a file given
+    # as both is archived twice): GNU tar with --no-wildcards, --no-unquote and --occurrence=1, bsdtar
     # with -q and *, ?, [, \, ^ and $ escaped (a pattern's first ^ and last $ anchor it); unzip
     # with *, ? and [ in brackets (it cannot take a \, which 7z reads from a zip); 7z from a
     # list file with -spd, which also takes a name starting with - or @
