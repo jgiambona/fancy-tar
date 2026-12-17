@@ -1118,7 +1118,7 @@ else
     no_prompt=false
 fi
 
-# Store terminal settings for password prompts
+# The terminal's settings while a password prompt has echo off (see restore_terminal)
 stty_settings=""
 
 # Write the manifest of archive $1 in format $2 to file $3 (in a job, see start_job)
@@ -3112,18 +3112,21 @@ fi
 # Make a directory with mktemp -d and the arguments after $1, and set the variable named $1 to
 # its path. A signal that comes meanwhile ends the run only then, so that the EXIT trap knows
 # the directory. mktemp ignores it: Ctrl-C reaches mktemp too, and could end it with the
-# directory made but its name not printed. INT, TERM and HUP leave through exit from then on.
+# directory made but its name not printed. INT, TERM, HUP and QUIT (Ctrl-\, which does not run
+# the EXIT trap by itself) leave through exit from then on.
 make_run_directory() {
     local var="$1" made="" signalled="" status=0
     shift
     trap 'signalled=130' INT
     trap 'signalled=143' TERM
     trap 'signalled=129' HUP
-    made=$(trap '' INT TERM HUP; mktemp -d "$@") || status=1
+    trap 'signalled=131' QUIT
+    made=$(trap '' INT TERM HUP QUIT; mktemp -d "$@") || status=1
     printf -v "$var" '%s' "$made"
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    trap 'exit 131' QUIT
     [ -z "$signalled" ] || exit "$signalled"
     return "$status"
 }
@@ -3135,7 +3138,7 @@ make_run_directory() {
 # once run_dir is set: without them bash runs the EXIT trap at once, where with them it would
 # wait for find to finish.)
 run_dir=""
-trap 'trap "" INT TERM HUP; rm -rf -- "$run_dir"' EXIT
+trap 'trap "" INT TERM HUP QUIT; rm -rf -- "$run_dir"' EXIT
 # The absolute path, which never starts with a dash, as one under a relative TMPDIR could
 if ! make_run_directory run_dir || ! run_dir_absolute=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
     echo "Error: Could not create a temporary directory."
@@ -3208,6 +3211,17 @@ else
     echo "🔧 Compression: $(get_compression_display "$compression_tool")"
 fi
 
+# Turn echo on again when the run ends at a password prompt: bash 3.2 leaves it off when a signal
+# ends read -s. Only in front of the terminal (+): after Ctrl-Z and kill, the shell there has its
+# own settings. (Without a ps that says so, the terminal is left as it is. With SIGTTOU ignored,
+# stty cannot be stopped if that changes just then.)
+restore_terminal() {
+    [ -n "$stty_settings" ] || return 0
+    case "$(ps -o stat= -p "$$" 2>/dev/null)" in
+        *+*) (trap '' TTOU; stty "$stty_settings" 2>/dev/null) ;;
+    esac
+}
+
 # When prompting for a password interactively, always ask for confirmation
 prompt_password() {
     # Keep the password out of --debug's shell trace
@@ -3224,6 +3238,7 @@ prompt_password() {
         echo "       with --password or --key-file."
         exit 2
     else
+        stty_settings=$(stty -g 2>/dev/null)
         while true; do
             # End of input (Ctrl-D, or a closed terminal) stops the run, rather than asking
             # again for ever
@@ -3245,6 +3260,8 @@ prompt_password() {
                 break
             fi
         done
+        # (read has turned echo on again)
+        stty_settings=""
     fi
     if [ "$trace_was_on" = true ]; then
         set -x
@@ -3881,7 +3898,7 @@ starting=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
     # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
-    trap 'trap "" INT TERM HUP; rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
+    trap 'trap "" INT TERM HUP QUIT; rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
     if ! make_run_directory stage "$stage_parent/.fancy-tar.XXXXXX"; then
         echo "Error: Cannot create a working directory in '$stage_parent'."
         exit 2
@@ -4555,6 +4572,7 @@ cleanup_on_exit() {
     trap '' INT TERM HUP QUIT TSTP
     # (a signal may have come in show_new, and what runs below would get its setting)
     trap - TTOU
+    restore_terminal
     stop_job
     cleanup_progress
     rm -rf "$run_dir"
@@ -4576,8 +4594,6 @@ cleanup_on_exit() {
     fi
 }
 trap cleanup_on_exit EXIT
-# (Ctrl-\ does not reach a job either)
-trap 'exit 131' QUIT
 
 # In a job: run a command that reads the password from its stdin
 encrypt_with_password() {

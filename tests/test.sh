@@ -6079,14 +6079,14 @@ for tf_case in progress.log:tar.gz split.out:tar.gz zip.log:zip 7z.log:7z; do
   fi
   tf_check "unwritable ${tf_case%:*}" "$tf_status" 2
 done
-# Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM and SIGHUP
-# only fancy-tar. It does not wait for the tool, which is stalled for 20 seconds. In the mktemp
+# Interrupted while a tool works: Ctrl-C and Ctrl-\ reach the whole process group, SIGTERM and
+# SIGHUP only fancy-tar. It does not wait for the tool, which is stalled for 20 seconds. In the mktemp
 # and staging cases (#107: the temporary and the staging directory), mktemp has made the
 # directory but not printed its name yet, and the run ends once the test lets it go on
 # (-twice: with a second Ctrl-C during the cleanup). find is stalled while the files are
 # listed.
 if command -v perl >/dev/null 2>&1; then
-  for tf_case in mktemp:INT mktemp:TERM mktemp-twice:INT staging:INT staging:TERM staging:HUP staging-twice:INT find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
+  for tf_case in mktemp:INT mktemp:TERM mktemp-twice:INT staging:INT staging:TERM staging:HUP staging-twice:INT staging:QUIT find:INT find:TERM find:QUIT tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
     tf_tool=${tf_case%:*}
     if [[ "$tf_tool" != staging* ]] && ! command -v "${tf_tool%-twice}" >/dev/null 2>&1; then
       echo "ℹ️  Skipped interrupted $tf_tool temporary files test (needs $tf_tool)"
@@ -6099,7 +6099,7 @@ if command -v perl >/dev/null 2>&1; then
     esac
     rm -f "$tf/mark" "$tf/go"
     STALL="$tf_tool" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" \
-      perl -e '$SIG{INT} = $SIG{HUP} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" $tf_opts \
+      perl -e '$SIG{INT} = $SIG{HUP} = $SIG{QUIT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' $SCRIPT "$tf/in" $tf_opts \
       </dev/null >/dev/null 2>&1 &
     tf_pid=$!
     wait_for "$tf/mark" 10
@@ -6112,6 +6112,7 @@ if command -v perl >/dev/null 2>&1; then
     case "${tf_case#*:}" in
       INT) tf_want=130; kill -INT -"$tf_pid" 2>/dev/null || true ;;
       HUP) tf_want=129; kill -HUP "$tf_pid" 2>/dev/null || true ;;
+      QUIT) tf_want=131; kill -QUIT -"$tf_pid" 2>/dev/null || true ;;
       *) tf_want=143; kill -TERM "$tf_pid" 2>/dev/null || true ;;
     esac
     # (only a stalled mktemp looks at it)
@@ -6565,7 +6566,7 @@ for tf_opts in "--split-size=100K -o a.tar.gz" "--use=gzip -o a.tar.gz" "--zip -
   tf_check "stdin of a run, $tf_opts" "$tf_status" 0
 done
 # Run the shell command $1 on a terminal of its own, with what is shown there in tty.out, for at
-# most 2 minutes. It writes its result to tty-status.
+# most 2 minutes. It writes its result to tty-status. $2, if given, is a command that types there.
 tf_on_terminal() {
   local pty
   if script --version 2>/dev/null | grep -q util-linux; then
@@ -6574,7 +6575,11 @@ tf_on_terminal() {
     pty=(script -q /dev/null bash -c "$1")
   fi
   rm -f "$tf/tty-status"
-  TMPDIR="$tf/left" perl -e 'alarm 120; exec @ARGV' "${pty[@]}" </dev/null >"$tf/tty.out" 2>&1 || true
+  if [ -n "$2" ]; then
+    "$2" | TMPDIR="$tf/left" perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; alarm 120; exec @ARGV' "${pty[@]}" >"$tf/tty.out" 2>&1 || true
+  else
+    TMPDIR="$tf/left" perl -e 'alarm 120; exec @ARGV' "${pty[@]}" </dev/null >"$tf/tty.out" 2>&1 || true
+  fi
 }
 # On a terminal that stops background jobs which write to it (stty tostop), a run still ends:
 # --debug makes the job write there all along. What the job writes is shown there, and so is
@@ -6761,8 +6766,65 @@ EOF
     [ -n "$(ls "$tf/o")" ] || tf_status="$tf_status, no archive"
     tf_check "run with another $tf_case, $tf_tool" "${tf_status:-did not end}" 0
   done
+  # A run that ends at its password prompt, where read has turned echo off, leaves the settings of
+  # the terminal as they were (#148), and so does one that gets its password. The key, or the
+  # signal to fancy-tar alone, comes once echo is off. A run that is ended after Ctrl-Z leaves
+  # alone the settings of what is in front then: here, those of a shell's line editor.
+  if command -v openssl >/dev/null 2>&1; then
+    tf_type() {
+      wait_for "$tf/noecho" 60
+      sleep 0.5
+      printf "$tf_keys"
+      wait_for "$tf/tty-status" 60
+    }
+    cat > "$tf/prompt.sh" <<'EOF'
+# (traps that do nothing: the key goes to this shell too)
+trap : INT QUIT
+stty -g > before
+{
+  for ((i = 0; i < 600; i++)); do
+    case " $(stty -a </dev/tty | tr '\n' ' ') " in *" -echo "*) echo x > noecho; break ;; esac
+    sleep 0.1
+  done
+  case "$1" in TERM|HUP) sleep 0.5; kill -s "$1" "$(cat run-pid)" ;; esac
+} &
+run=(bash -c 'echo $$ > run-pid; exec "$@"' bash "$2" in --encrypt=openssl -o o/a.tar.gz)
+if [ "$1" = paused ]; then
+  # What a shell with job control does, which bash 3.2 does only when it is interactive
+  perl -MPOSIX -e '
+    my $pid = fork;
+    $SIG{TTOU} = "IGNORE";
+    if (!$pid) { setpgrp(0, 0); tcsetpgrp(0, $$); $SIG{TTOU} = "DEFAULT"; exec @ARGV }
+    waitpid($pid, WUNTRACED);
+    tcsetpgrp(0, getpgrp());
+    system("stty -echo -icanon; stty -g > before");
+    kill "TERM", $pid;
+    kill "CONT", $pid;
+    waitpid($pid, 0);
+    exit($? >> 8)' "${run[@]}"
 else
-  echo "ℹ️  Skipped runs with stty tostop tests (needs perl and script)"
+  "${run[@]}"
+fi
+status=$?
+stty -g > after
+echo "$status" > tty-status
+EOF
+    for tf_case in 'INT:130:\003' 'QUIT:131:\034' TERM:143: HUP:129: 'paused:143:\032' 'typed:0:secret\nsecret\n'; do
+      IFS=: read -r tf_case tf_want tf_keys <<< "$tf_case"
+      rm -f "$tf/noecho" "$tf/run-pid" "$tf/before" "$tf/after"
+      tf_on_terminal "cd $(printf '%q' "$tf"); PATH=$(printf '%q' "$tf/shim"):\$PATH exec bash prompt.sh $tf_case $(printf '%q' "$script_path")" tf_type
+      tf_status=$(cat "$tf/tty-status" 2>/dev/null || true)
+      # (a run that was stopped is still there)
+      [ -n "$tf_status" ] || kill -KILL "$(cat "$tf/run-pid" 2>/dev/null)" 2>/dev/null || true
+      [ -s "$tf/noecho" ] || tf_status="$tf_status, it did not come to the prompt"
+      { [ -s "$tf/before" ] && cmp -s "$tf/before" "$tf/after"; } || tf_status="$tf_status, the terminal's settings changed"
+      tf_check "password prompt, $tf_case" "${tf_status:-did not end}" "$tf_want"
+    done
+  else
+    echo "ℹ️  Skipped password prompt on a terminal tests (needs openssl)"
+  fi
+else
+  echo "ℹ️  Skipped runs with stty tostop and password prompt on a terminal tests (needs perl and script)"
 fi
 # A listing that goes on after SIGTERM ended the run does not look for the removed list
 rm -f "$tf/mark" "$tf/go"
