@@ -3153,10 +3153,11 @@ refuse_misread_names() {
         echo "Error: Could not check how 7z reads names that are not valid UTF-8."
         return 1
     fi
-    # (PATH may find 7z from this directory only; a function has no path)
+    # (PATH may find 7z from this directory only. A shell function named 7z, which has no path,
+    # cannot be checked: a run with a password does not use it, and one without does.)
     tool=$(command -v 7z)
     [[ "$tool" != [!/]*/* ]] || tool="$PWD/$tool"
-    (cd "$probe" || exit 2; $seven_zip_env "$tool" h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
+    (cd "$probe" && [[ "$tool" == /* ]] || exit 2; $seven_zip_env "$tool" h -spd $'caf\xe9.txt') </dev/null >/dev/null 2>&1
     case $? in
         1) return 0 ;; # (not found)
         0) echo "Error: This 7z reads a name that is not valid UTF-8 as another name, so it could archive the wrong file:" ;;
