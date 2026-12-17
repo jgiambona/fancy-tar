@@ -1146,7 +1146,7 @@ write_manifest() {
     # tar stops for want of a reader. tar -xO may stop once it has its member (status 100
     # here): it needed nothing of the rest, so how the others then ended does not matter.
     tar_read() {
-        local mode="$1" status
+        local mode="$1" status=0 IFS=' '
         shift
         if [ "$split_tar" = true ]; then
             {
@@ -1157,8 +1157,7 @@ write_manifest() {
                 done
             } | $decompress | (
                 # (a subshell, for exit: bash with lastpipe set runs a { } here in this shell)
-                tar "$mode" -f - "$@"
-                status=$?
+                tar "$mode" -f - "$@" || status=1
                 if [[ "$mode" == -t* ]]; then
                     cat >/dev/null
                 elif [ "$status" -eq 0 ] && [ "$(head -c 1 | wc -c)" -eq 1 ]; then
