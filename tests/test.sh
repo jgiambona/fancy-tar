@@ -5150,11 +5150,11 @@ EOF
   [ "$(LC_ALL=C ls "$mo/probe" | LC_ALL=C grep -ax $'x\xe9.7z')" != $'x\xe9.7z' ] || mo_installed=written
   while IFS='|' read -r mo_tool mo_cwd mo_out mo_file mo_want mo_opts; do
     [[ "$mo_opts" != *--zip* ]] || command -v zip >/dev/null 2>&1 || continue
-    # C stands for the directory, X for a file name
+    # C stands for the directory, X for a file name, PWD for the working directory
     mo_cwd=${mo_cwd/C/$mo_dir} mo_out=${mo_out/C/$mo_dir} mo_file=${mo_file/C/$mo_dir}
     mo_out=${mo_out/X/$'x\xe9'} mo_file=${mo_file/X/$'x\xe9'}
     if [ "$mo_has_dir" = true ]; then
-      rm -rf "$mo/work" && mkdir -p "$mo/work/$mo_dir" "$mo/work/cé"
+      rm -rf "$mo/work" && mkdir -p "$mo/work/$mo_dir" "$mo/work/cé/$mo_dir"
       ln -s "$mo_dir" "$mo/work/link"
     else
       [[ "$mo_cwd$mo_out" != *"$mo_dir"* && "$mo_cwd$mo_out" != *link* ]] || continue
@@ -5167,11 +5167,12 @@ EOF
     mo_before=$(cd "$mo/work" && find . | LC_ALL=C sort)
     (cd "$mo/work/$mo_cwd" && PATH="$mo_path" LC_ALL=$le_utf8 "$script_path" "$mo/f" $mo_opts \
       -o "${mo_out/PWD/$PWD}" </dev/null >"$mo/run.log" 2>&1) || mo_status=$?
-    mo_after=$(cd "$mo/work" && find . ! -name '*.parts.txt' | LC_ALL=C sort)
+    [ "$mo_want" = refused ] || rm -f "$mo/work"/*.parts.txt "$mo/work"/*/*.parts.txt
+    mo_after=$(cd "$mo/work" && find . | LC_ALL=C sort)
     if [ "$mo_want" = refused ]; then
       [ "$mo_status" -eq 2 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$mo_before" ] || mo_bad+=" (something was left)"
-      grep -q 'another place than the output path' "$mo/run.log" && LC_ALL=C grep -aqE $'(351|\xe9)' "$mo/run.log" || mo_bad+=" (message)"
+      grep -q 'another place than the output path' "$mo/run.log" && grep -qF '   $' "$mo/run.log" && grep -qF '\351' "$mo/run.log" || mo_bad+=" (message)"
     else
       [ "$mo_status" -eq 0 ] || mo_bad+=" (status $mo_status)"
       [ "$mo_after" = "$(printf '%s\n' "$mo_before" "./$mo_file" | LC_ALL=C sort)" ] || mo_bad+=" (not just the archive was written)"
@@ -5198,10 +5199,13 @@ p7zip|link|o.7z||refused|--7z
 p7zip|C|../o.7z|o.7z|written|--7z
 p7zip|C|././../o.7z|o.7z.001|written|--7z --split-size=1M
 p7zip|.|link/o.7z|C/o.7z|written|--7z
+p7zip|C|../cé/o.7z|cé/o.7z|written|--7z
+p7zip|.|cé/../C/../cé/o.7z||refused|--7z
 installed|.|C/o.7z|C/o.7z|installed|--7z
 installed|.|C/o.zip|C/o.zip|installed|--zip --password=pw
 installed|C|o.7z|C/o.7z|installed|--7z
 installed|C|PWD/../o.7z|o.7z|written|--7z
+installed|cé/C|../o.7z|cé/o.7z|installed|--7z
 EOF
 fi
 rm -rf "$mo"
