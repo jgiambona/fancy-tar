@@ -1561,6 +1561,13 @@ exclude_patterns=()
 include_patterns=()
 files_from=""
 
+# Set pattern to the value of option $1, given as --name=value. (By byte, as bash on Linux can
+# change one that is not valid in the locale: see name_matches.)
+pattern_value() {
+    local LC_ALL=C
+    pattern=${1#*=}
+}
+
 # Parse command line arguments
 recipients=()
 while [[ $# -gt 0 ]]; do
@@ -1718,7 +1725,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --exclude=*)
-            exclude_patterns+=("${1#*=}")
+            pattern_value "$1" 2>/dev/null
+            exclude_patterns+=("$pattern")
             shift
             ;;
         --include)
@@ -1730,7 +1738,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --include=*)
-            include_patterns+=("${1#*=}")
+            pattern_value "$1" 2>/dev/null
+            include_patterns+=("$pattern")
             shift
             ;;
         --files-from)
@@ -2299,17 +2308,79 @@ refuse_line_break() {
     printf 'Error: A name with a line break in it cannot be archived: %q\n' "$1" >&2
 }
 
+# --exclude and --include match names and patterns that are not valid in the locale by byte
+# (LC_ALL=C), as bash on Linux takes a character cut short before a backslash for a whole one: it
+# gets such a name wrong, and ? and [...] then count it wrong (#110). Valid ones are matched in the
+# caller's locale, where ? and [...] stand for a whole character. (2>/dev/null: see filter_files.)
+
+# Set name to the last part of path $1
+split_name() {
+    local LC_ALL=C
+    name=${1##*/}
+}
+
+# Set text to two bytes, an a, and $1 without the backslashes that mislead bash
+text_to_check() {
+    local LC_ALL=C
+    text=$'\303\251a'${1//\\/a}
+}
+
+# Whether $1 is valid in the locale: bash matches a string that is not by byte, and then ? takes
+# only the first of the two bytes put before it. (In a locale where those are not one
+# character, such as C, all is matched as it is.)
+valid_in_locale() {
+    local text
+    text_to_check "$1" 2>/dev/null
+    [[ $text == ?a* || $'\303\251' != ? ]]
+}
+
+matches_by_byte() {
+    local LC_ALL=C
+    [[ $1 == $2 ]]
+}
+
+# Set patterns_valid: whether all the patterns given are valid in the locale
+check_patterns() {
+    local pattern
+    patterns_valid=true
+    for pattern in "$@"; do
+        valid_in_locale "$pattern" || patterns_valid=false
+    done
+}
+
+# Set name and name_valid for the file $1, for name_matches
+check_name() {
+    name_valid=true
+    # Without a backslash, bash gets it right, also when it is not valid (and this is faster)
+    if [[ $1 != *\\* ]]; then
+        name=${1##*/}
+        return
+    fi
+    split_name "$1" 2>/dev/null
+    valid_in_locale "$name" || name_valid=false
+}
+
+# Whether the name check_name was given matches pattern $1
+name_matches() {
+    if [ "$name_valid" = true ] && { [ "$patterns_valid" = true ] || valid_in_locale "$1"; }; then
+        [[ $name == $1 ]]
+    else
+        matches_by_byte "$name" "$1" 2>/dev/null
+    fi
+}
+
 # Function to filter files based on --exclude, --include, and --files-from patterns
 # Names are handled by byte (LC_ALL=C), here and in write_manifest, as bash gets some names
 # wrong that are not valid in a UTF-8 locale: read in bash 5.0 to 5.2 one that ends in an
 # incomplete character, and ${name#...} and ${name%...} in any version on Linux others. Only
-# the patterns are matched in the caller's locale. (bash warns at each read when it cannot set
-# the caller's LC_ALL again, hence 2>/dev/null.) And "local names; names=(...)" in two steps:
-# in one, bash 5.1 drops a \001 before a \177.
+# the patterns are matched in the caller's locale, as above. (bash warns at each read when it
+# cannot set the caller's LC_ALL again, hence 2>/dev/null.) And "local names; names=(...)" in
+# two steps: in one, bash 5.1 drops a \001 before a \177.
 filter_files() {
     local input_files
     input_files=("$@")
     local filtered_files=()
+    local name name_valid patterns_valid # (see name_matches)
     
     # Create a temporary file to store all candidate files
     local all_files_list="$run_dir/all_files.txt"
@@ -2476,6 +2547,7 @@ filter_files() {
     
     # Apply --exclude patterns
     if [ ${#exclude_patterns[@]} -gt 0 ]; then
+        check_patterns "${exclude_patterns[@]}"
         local exclude_list="$run_dir/exclude_list.txt"
         printf '%s\n' "${exclude_patterns[@]}" > "$exclude_list" || list_failed || return 1
         
@@ -2485,9 +2557,10 @@ filter_files() {
         
         while { IFS= LC_ALL=C read -r file; } 2>/dev/null; do
             local excluded=false
+            check_name "$file"
             while { IFS= LC_ALL=C read -r pattern; } 2>/dev/null; do
                 # Use glob matching for exclude
-                if [[ ${file##*/} == $pattern ]]; then
+                if name_matches "$pattern"; then
                     excluded=true
                     break
                 fi
@@ -2502,6 +2575,7 @@ filter_files() {
     
     # Apply --include patterns (if specified, only include matching files)
     if [ ${#include_patterns[@]} -gt 0 ]; then
+        check_patterns "${include_patterns[@]}"
         local include_list="$run_dir/include_list.txt"
         printf '%s\n' "${include_patterns[@]}" > "$include_list" || list_failed || return 1
         
@@ -2511,9 +2585,10 @@ filter_files() {
         
         while { IFS= LC_ALL=C read -r file; } 2>/dev/null; do
             local included=false
+            check_name "$file"
             while { IFS= LC_ALL=C read -r pattern; } 2>/dev/null; do
                 # Use glob matching for include
-                if [[ ${file##*/} == $pattern ]]; then
+                if name_matches "$pattern"; then
                     included=true
                     break
                 fi
