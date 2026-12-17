@@ -635,23 +635,24 @@ zip_is_complete() {
     fi
 }
 
-# Print the number in $2 bytes, the lowest first, from index $1 of the caller's array end
-end_number() {
+# Print the number in the bytes given, the lowest first
+little_endian() {
     local i n=0
-    for ((i = $1 + $2 - 1; i >= $1; i--)); do
-        n=$((n * 256 + ${end[i]}))
+    for ((i = $#; i > 0; i--)); do
+        n=$((n * 256 + ${!i}))
     done
     echo "$n"
 }
 
-# Print how many entries split zip $1 has by its end record, the last 22 bytes (zip writes no
-# comment after it), or fail when the record does not agree with the parts. zip -sf fails on
-# some good sets: when the first header of the list of files (the central directory) does not
-# fit in a part, zip starts the next part with it, but records the end of the part before
-# (#142). With more than 65,535 files, or an offset of 4 GB, the numbers are in a zip64 record
-# (56 bytes), which zip writes before its locator (20 bytes) and the end record, all in one
-# part. Fails with 2 when the record has another part number than its own, as zip writes it
-# when only the end records fall in the last part: no 7z opens such a set.
+# Print how many entries split zip $1 has, from its end record: the last 22 bytes, as zip writes
+# no comment after it. Returns 2 when the record gives a wrong number for the part it is in,
+# which zip writes when only the end records fall in the last part (no 7z opens such a set),
+# and 1 when the record does not agree with the parts in another way.
+# This is for the good sets zip -sf fails on: when the first header of the list of files (the
+# central directory) does not fit in a part, zip starts the next part with it, but records the
+# end of the part before (#142).
+# With more than 65,535 files, or an offset of 4 GB, the numbers are in a zip64 record (56
+# bytes). zip writes it before its locator (20 bytes) and the end record, all in one part.
 split_zip_count() {
     local f size parts=( ) end e last first entries length offset after=22 left=0 i header
     while IFS= read -r -d '' f; do
@@ -663,18 +664,18 @@ split_zip_count() {
     end=( $(tail -c 98 2>/dev/null < "$1" | od -An -v -tu1) )
     e=$((${#end[@]} - 22))
     [ "$e" -ge 0 ] && [ "${end[*]:e:4}" = "80 75 5 6" ] || return 1
-    [ "$(end_number $((e + 4)) 2)" -eq "$last" ] || return 2
+    [ "$(little_endian "${end[@]:e + 4:2}")" -eq "$last" ] || return 2
     if [ "$e" -eq 76 ] && [ "${end[*]:56:4}" = "80 75 6 7" ]; then
         [ "${end[*]:0:4}" = "80 75 6 6" ] || return 1
-        [ "$(end_number 16 4)" -eq "$last" ] || return 2
-        first=$(end_number 20 4) entries=$(end_number 32 8)
-        length=$(end_number 40 8) offset=$(end_number 48 8) after=98
+        [ "$(little_endian "${end[@]:16:4}")" -eq "$last" ] || return 2
+        first=$(little_endian "${end[@]:20:4}") entries=$(little_endian "${end[@]:32:8}")
+        length=$(little_endian "${end[@]:40:8}") offset=$(little_endian "${end[@]:48:8}") after=98
     else
-        first=$(end_number $((e + 6)) 2) entries=$(end_number $((e + 10)) 2)
-        length=$(end_number $((e + 12)) 4) offset=$(end_number $((e + 16)) 4)
+        first=$(little_endian "${end[@]:e + 6:2}") entries=$(little_endian "${end[@]:e + 10:2}")
+        length=$(little_endian "${end[@]:e + 12:4}") offset=$(little_endian "${end[@]:e + 16:4}")
     fi
-    # The list must end where the end records start, and start where the record says: there, or
-    # at the start of the next part
+    # The list must end where the end records start. Its first header must be at the recorded
+    # offset or, when that is the end of a part, at the start of the next part.
     for ((i = first; i <= last; i++)); do
         size=$(file_size "${parts[i]}")
         [ "$size" != "?" ] || return 1

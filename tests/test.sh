@@ -996,10 +996,10 @@ else
 fi
 
 # zip -sf cannot read some good split zips, so their files are counted by the end record, without
-# 7z (#142). With one random file and 64K parts, at 130950 bytes the list of files starts a part
-# of its own, and at 130904 only the end record does: zip gives it a wrong part number there, no
-# 7z opens the set, and the run fails. A file that zip leaves out (the shim takes it off zip's
-# list) is still found missing.
+# 7z (#142). With one file of 130960 bytes and 64K parts, the list of files starts a part of its
+# own; with one of 130916 only the end record does: zip gives it a wrong part number there, no 7z
+# opens the set, and the run fails. A file that zip leaves out (the shim takes it off zip's list)
+# is still found missing. (zip stores a .zip as it is: deflated, the same size can vary.)
 if command -v zip >/dev/null 2>&1; then
   sc="$PWD/$TMP/split-count"
   rm -rf "$sc" && mkdir -p "$sc/shim" "$sc/x"
@@ -1010,7 +1010,7 @@ if command -v zip >/dev/null 2>&1; then
   sc_path=$(path_without 7z)
   while IFS='|' read -r sc_bytes sc_split sc_files sc_want sc_says; do
     mkdir "$sc/out"
-    head -c "$sc_bytes" /dev/urandom > "$sc/big"
+    head -c "$sc_bytes" /dev/urandom > "$sc/big.zip"
     sc_status=0
     sc_out=$(cd "$sc" && PATH="$sc/shim:$sc_path" "$script_path" $sc_files --zip --split-size=$sc_split -o out/s.zip 2>&1 </dev/null) || sc_status=$?
     sc_ok=true
@@ -1025,7 +1025,7 @@ if command -v zip >/dev/null 2>&1; then
       fi
       # (p7zip 16.02 cannot open it)
       if command -v 7z >/dev/null 2>&1 && ! 7z 2>/dev/null </dev/null | grep 'Version 16\.02' >/dev/null; then
-        7z x -y -o"$sc/x" "$sc/out/s.zip" </dev/null >/dev/null 2>&1 && cmp "$sc/big" "$sc/x/big" || sc_ok=false
+        7z x -y -o"$sc/x" "$sc/out/s.zip" </dev/null >/dev/null 2>&1 && cmp "$sc/big.zip" "$sc/x/big.zip" || sc_ok=false
       fi
     fi
     if [ "$sc_ok" != true ]; then
@@ -1035,10 +1035,10 @@ if command -v zip >/dev/null 2>&1; then
     fi
     rm -rf "$sc/out"
   done <<'EOF'
-130950|64K|big|0|created successfully
-130950|64K|big gone.txt|2|zip left 1 of 2 files out
-130904|64K|big|2|try another --split-size
-130904|65K|big|0|created successfully
+130960|64K|big.zip|0|created successfully
+130960|64K|big.zip gone.txt|2|zip left 1 of 2 files out
+130916|64K|big.zip|2|try another --split-size
+130916|65K|big.zip|0|created successfully
 EOF
   rm -rf "$sc"
 else
@@ -1049,15 +1049,15 @@ fi
 # number, the part where the list starts, the files listed in its part and in all, and the list's
 # length and offset. R is a zip64 record with 65537 files (@ is its part number), L its locator.
 (
-  eval "$(sed -n '/^numbered_parts() {/,/^}/p; /^file_size() {/,/^}/p; /^end_number() {/,/^}/p; /^split_zip_count() {/,/^}/p' "$SCRIPT")"
+  eval "$(sed -n '/^numbered_parts() {/,/^}/p; /^file_size() {/,/^}/p; /^little_endian() {/,/^}/p; /^split_zip_count() {/,/^}/p' "$SCRIPT")"
   H='PK\1\2'
   P='\0\0'
   L="PK\\6\\7\\2$P\\0\\4$P$P$P\\0\\3$P\\0"
   R="PK\\6\\6\\54$P$P$P\\0-\\0-\\0\\@$P\\0\\1$P\\0\\0$P$P$P\\0\\1\\0\\1$P$P\\0\\4$P$P$P\\0\\6$P$P$P\\0"
+  rm -rf "$TMP/szc" && mkdir "$TMP/szc"
+  printf 0123456789 > "$TMP/szc/s.z01"
   status=0
   while IFS='|' read -r name second last want; do
-    rm -rf "$TMP/szc" && mkdir "$TMP/szc"
-    printf 0123456789 > "$TMP/szc/s.z01"
     printf "$second" > "$TMP/szc/s.z02"
     printf "$last" > "$TMP/szc/s.zip"
     got_status=0
@@ -1067,7 +1067,7 @@ fi
       status=1
     fi
   done <<EOF
-list in the last part|abcdef|ab${H}PK\\5\\6\\2\\0\\2\\0\\3\\0\\3\\1\\4$P\\0\\2$P\\0$P|0:259
+list in the last part|abcdef|ab${H}%0300dPK\\5\\6\\2\\0\\2\\0\\3\\0\\3\\1\\60\\1$P\\2$P\\0$P|0:259
 list in an earlier part|ab${H}|${H}PK\\5\\6\\2\\0\\1\\0\\1\\0\\2\\0\\10$P\\0\\2$P\\0$P|0:2
 list recorded at the end of a part|abcdef|${H}PK\\5\\6\\2\\0\\1\\0\\1\\0\\1\\0\\4$P\\0\\6$P\\0$P|0:1
 65535 files, no zip64 record|abcdef|${H}PK\\5\\6\\2\\0\\2\\0\\1\\0\\377\\377\\4$P\\0\\0$P\\0$P|0:65535
@@ -1075,6 +1075,7 @@ zip64|abcdef|${H}${R/@/2}${L}PK\\5\\6\\2\\0\\1\\0\\377\\377\\377\\377\\4$P\\0\\6
 zip64 with another part number|abcdef|${H}${R/@/1}${L}PK\\5\\6\\2\\0\\1\\0\\377\\377\\377\\377\\4$P\\0\\6$P\\0$P|2:
 another part number|ab${H}|PK\\5\\6\\1\\0\\1\\0\\1\\0\\1\\0\\4$P\\0\\2$P\\0$P|2:
 wrong offset|abcdef|ab${H}PK\\5\\6\\2\\0\\2\\0\\1\\0\\1\\0\\4$P\\0\\1$P\\0$P|1:
+wrong length|abcdef|ab${H}PK\\5\\6\\2\\0\\2\\0\\1\\0\\1\\0\\5$P\\0\\2$P\\0$P|1:
 no header there|abcdef|abcdefPK\\5\\6\\2\\0\\2\\0\\1\\0\\1\\0\\4$P\\0\\2$P\\0$P|1:
 list in a part there is none of|abcdef|${H}PK\\5\\6\\2\\0\\3\\0\\1\\0\\1\\0\\4$P\\0\\0$P\\0$P|1:
 no end record|abcdef|0123456789012345678901234567|1:
