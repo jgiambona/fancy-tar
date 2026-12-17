@@ -289,10 +289,10 @@ split_open_command() {
 # looks for the zip's list of files (its central directory) in the last part only, and fails
 # when that starts in an earlier one. The end record, the last 22 bytes of the .zip part (zip
 # writes no comment after it), holds the number of its own part, then that of the part where
-# the list starts. Newer 7-Zips read every such set.
+# the list starts. p7zip 17.05 and 7-Zip 26 read such sets.
 old_7z_note() {
     local end
-    end=( $(tail -c 22 < "$1" 2>/dev/null | od -An -v -tu1) )
+    end=( $(tail -c 22 2>/dev/null < "$1" | od -An -v -tu1) )
     [ "${end[*]:0:4}" = "80 75 5 6" ] && [ "${end[*]:4:2}" != "${end[*]:6:2}" ] || return 1
     echo "p7zip 16.02 (Ubuntu 22.04) cannot open this set: use p7zip 17.05 or a current 7-Zip."
 }
@@ -851,7 +851,6 @@ create_split_archive() {
 
     # Print reassembly instructions
     echo ""
-    local old_note
     echo "To reassemble and verify your split archive:"
     echo "   $(split_open_command "$output" "$(join_target "$output")")"
     if [[ "$output" == *.7z ]]; then
@@ -859,6 +858,7 @@ create_split_archive() {
     elif [[ "$output" == *.zip ]]; then
         echo "   (Make sure all .z01, .z02, ... parts are present in the same directory;"
         echo "   unzip cannot read a split zip)"
+        local old_note
         old_note=$(old_7z_note "$output") && echo "   ⚠️  $old_note"
         if ! command -v 7z >/dev/null 2>&1; then
             echo "   7z is not installed here: install 7-Zip (p7zip) wherever you extract it."
@@ -1382,7 +1382,11 @@ write_manifest() {
     # A failed listing would give a manifest that lists nothing
     if [ "$listed" = false ]; then
         echo "❌ Could not list $(shown "$archive") for the manifest."
-        if [ "$kind" = 7z ] && [[ "$archive" == *.zip ]] && old_note=$(old_7z_note "$archive"); then
+        # Any 7z can fail here (too few open files, say): p7zip 16.02 says one of these two
+        # when it cannot open such a set
+        if [ "$kind" = 7z ] && [[ "$archive" == *.zip ]] && old_note=$(old_7z_note "$archive") \
+            && $seven_zip_env 7z l -spd "$read" </dev/null 2>&1 | LC_ALL=C grep -E \
+                '^(Unexpected end of archive|Open ERROR: Can not open the file as \[zip\] archive)$' >/dev/null; then
             echo "   $old_note"
             echo "   Or leave out --manifest, or use --7z instead of --zip."
         fi
