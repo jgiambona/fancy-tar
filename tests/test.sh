@@ -2185,6 +2185,108 @@ else
   fi
   rm -rf "$TMP/mid-in"
 fi
+# Nor is one whose decompressor fails (#127): when its output ends between two entries, tar takes
+# that as the end of the archive. The entries start at other places with each tar, so the output
+# is cut at each of the first blocks, and not at all (cut 999999: only the status says it failed).
+rm -rf "$TMP/dec" && mkdir -p "$TMP/dec/bin" "$TMP/dec/in"
+echo a > "$TMP/dec/in/a.txt"
+echo b > "$TMP/dec/in/b.txt"
+cat > "$TMP/dec/bin/gzip" <<EOF
+#!/bin/bash
+[ "\$1" = -dc ] || exec $(printf '%q' "$(type -P gzip)") "\$@"
+$(printf '%q' "$(type -P gzip)") -dc | { head -c "\$CUT"; cat >/dev/null; }
+exit 1
+EOF
+chmod +x "$TMP/dec/bin/gzip"
+for dec_case in txt:1024 txt:2048 txt:3072 txt:4096 txt:999999 csv:999999 tree:999999 csvhash:999999; do
+  rm -rf "$TMP/dec/o" && mkdir "$TMP/dec/o"
+  dec_status=0
+  dec_out=$(cd "$TMP/dec" && CUT=${dec_case#*:} PATH="$PWD/bin:$PATH" "$script_path" in/a.txt in/b.txt --use=gzip --split-size=1M \
+    --manifest "${dec_case%:*}" -o o/a.tar.gz 2>&1 </dev/null) || dec_status=$?
+  if [ "$dec_status" -ne 2 ] || ! echo "$dec_out" | grep -q "Could not list" || [ -n "$(ls -A "$TMP/dec/o")" ]; then
+    echo "❌ Split manifest failed decompressor test failed ($dec_case: status $dec_status)"
+    FAILED=1
+  fi
+done
+# Each command of the pipeline that fails once it has passed everything on (stubs, so also as
+# root), and what comes of it: no manifest, or the number of files without a hash when it fails
+# only as a file is read back. first, last: the cat of that part; list: tar, as it lists;
+# parts, globs: what looks for the parts; names: the printf of the names listed, which gives none;
+# member: tar, as it writes a file; hash: gzip, after the two listings. padded: no failure, but
+# more zeros after the archive than a pipe holds, which tar leaves unread.
+while IFS='|' read -r dec_name dec_case dec_want; do
+  dec_tool=${dec_name##*.}
+  case "$dec_tool" in gz) dec_tool=gzip ;; bz2) dec_tool=bzip2 ;; esac
+  if [ "$dec_tool" != tar ] && ! command -v "$dec_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped split manifest failed command test ($dec_tool not installed)"
+    continue
+  fi
+  rm -rf "$TMP/dec/o" && mkdir "$TMP/dec/o"
+  (cd "$TMP/dec" && "$script_path" in/a.txt in/b.txt --split-size=2K -o "o/$dec_name" </dev/null >/dev/null 2>&1) || true
+  dec_last=$(LC_ALL=C ls "$TMP/dec/o/$dec_name".[a-z][a-z] 2>/dev/null | tail -1)
+  [ "$dec_case" != padded ] || head -c 3000000 /dev/zero >> "$dec_last"
+  dec_status=0
+  (eval "$(sed -n '/^[a-z_0-9]*() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=2K; password=""
+    case "$dec_case" in
+      cat) dec_args="" ;;
+      first) dec_args="$TMP/dec/o/$dec_name" ;;
+      last) dec_args=$dec_last ;;
+    esac
+    case "$dec_case" in
+      gzip|bzip2|xz) eval "$dec_case() { command $dec_case \"\$@\"; return 1; }" ;;
+      hash) gzip() { command gzip "$@"; echo >> "$TMP/dec/o/reads"; [ "$(wc -l < "$TMP/dec/o/reads")" -le 2 ]; }
+        # (reads to the end, as the real one may stop before gzip fails)
+        tar() { if [[ "$1" == -xO* ]]; then command cat >/dev/null; echo x; else command tar "$@"; fi; } ;;
+      cat|first|last) cat() { command cat "$@" || return; [ "$*" != "$dec_args" ]; } ;;
+      list) tar() { command tar "$@" || return; [[ "$1" != -t* ]] || return 2; } ;;
+      parts) tar_split_parts() { printf '%s\0' "$1".[a-z][a-z]; return 1; } ;;
+      globs) tar_part_globs() { echo '[a-z][a-z]'; return 1; } ;;
+      names) printf() { [ "${2:-}" = "${listing:-}" ] || builtin printf "$@"; } ;;
+      member) tar() { if [[ "$1" == -xO* ]]; then dd bs=1 count=1 2>/dev/null; return 2; else command tar "$@"; fi; } ;;
+    esac
+    write_manifest "$TMP/dec/o/$dec_name" csvhash "$TMP/dec/o/m.csv") >/dev/null 2>&1 || dec_status=$?
+  dec_got="no manifest"
+  if [ "$dec_status" -eq 0 ]; then
+    dec_got=$(grep -c ',N/A (unreadable)$' "$TMP/dec/o/m.csv" 2>/dev/null) || true
+  elif [ -e "$TMP/dec/o/m.csv" ]; then
+    dec_got="a manifest and status $dec_status"
+  fi
+  if [ ! -e "$TMP/dec/o/$dec_name" ] || [ "$dec_got" != "$dec_want" ]; then
+    echo "❌ Split manifest failed command test failed ($dec_name, $dec_case: $dec_got, not $dec_want)"
+    FAILED=1
+  fi
+done <<'EOF'
+a.tar.gz|gzip|no manifest
+a.tar.bz2|bzip2|no manifest
+a.tar.xz|xz|no manifest
+a.tar|cat|no manifest
+a.tar|first|no manifest
+a.tar|last|no manifest
+a.tar.gz|list|no manifest
+a.tar|parts|no manifest
+a.tar|globs|no manifest
+a.tar|names|no manifest
+a.tar.gz|hash|2
+a.tar.gz|member|2
+a.tar|padded|0
+EOF
+# A tar that stops once it has its file is no failure, also where SIGPIPE is ignored and the
+# commands before it end with an error of their own: each file gets its hash. (lastpipe, which
+# bash 4.2 and later take from the environment, runs a pipeline's last command in the shell.)
+head -c 600000 /dev/urandom > "$TMP/dec/in/c.bin"
+for dec_name in a.tar a.tar.gz; do
+  rm -rf "$TMP/dec/o" && mkdir "$TMP/dec/o"
+  dec_status=0
+  (trap '' PIPE; cd "$TMP/dec" && env BASHOPTS=lastpipe "$script_path" in/a.txt in/b.txt in/c.bin --split-size=200K --manifest csvhash -o "o/$dec_name" \
+    </dev/null >/dev/null 2>&1) || dec_status=$?
+  dec_rows=$(awk -F, '$1 ~ /^in\// { print $1 "," $NF }' "$TMP/dec/o/$dec_name.csv" 2>/dev/null | tr '\n' '|')
+  if [ "$dec_status" -ne 0 ] \
+    || [ "$dec_rows" != "in/a.txt,$(sp_hash "$TMP/dec/in/a.txt")|in/b.txt,$(sp_hash "$TMP/dec/in/b.txt")|in/c.bin,$(sp_hash "$TMP/dec/in/c.bin")|" ]; then
+    echo "❌ Split manifest ignored SIGPIPE test failed ($dec_name: status $dec_status, rows '$dec_rows')"
+    FAILED=1
+  fi
+done
+rm -rf "$TMP/dec"
 rm -rf "$TMP/check" "$TMP/sp-in"
 # 7z and zip take names starting with - or @ as files, not a switch or a list file, when
 # they build an archive (split or not, and a password zip), and the manifest lists them and

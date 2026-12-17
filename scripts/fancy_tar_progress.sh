@@ -234,15 +234,20 @@ is_wide_tar_suffix() {
 }
 
 # Print the parts of tar split $1 after the first, NUL-separated, in the order split wrote
-# them (the C locale sorts each glob by byte)
+# them (the C locale sorts each glob by byte). Fails if they cannot be listed.
 tar_split_parts() {
-    local pat f LC_ALL=C
+    local pat f globs LC_ALL=C
+    globs=$(tar_part_globs "$1") || return 1
     shopt -s nullglob
-    while IFS= read -r pat; do
+    # (line by line, without a here-document, which may need a temporary file)
+    while [ -n "$globs" ]; do
+        pat=${globs%%$'\n'*}
+        globs=${globs#"$pat"}
+        globs=${globs#$'\n'}
         for f in "$1".$pat; do
             printf '%s\0' "$f"
         done
-    done < <(tar_part_globs "$1")
+    done
     shopt -u nullglob
 }
 
@@ -1133,32 +1138,37 @@ write_manifest() {
                 ;;
         esac
     fi
-    # Run tar in mode $1 (-t, -tv, -xO) on the archive, with the options and names that
+    # Run tar in mode $1 (-t, -tv, -xO...) on the archive, with the options and names that
     # follow: the file, or a split set's parts in turn on stdin ("-f -"), decompressed. It
-    # fails if tar does or a part cannot be read (the stream would just lack that part, which
-    # tar need not notice: the flag file says so, as the reads run in a subshell). A read cut
-    # off because tar stopped reading (status 141, SIGPIPE; bsdtar -q stops at its member)
-    # is no failure.
+    # fails if tar does, if the parts cannot be found or read or if the decompressor fails: the
+    # stream would just end early, which tar need not notice. (For an unsplit archive tar sees
+    # to the decompressor itself.) A listing reads the stream to its end, so that no command before
+    # tar stops for want of a reader. tar -xO may stop once it has its member (status 100
+    # here): it needed nothing of the rest, so how the others then ended does not matter.
     tar_read() {
-        local mode="$1" status
+        local mode="$1" status=0 IFS=' '
         shift
         if [ "$split_tar" = true ]; then
-            rm -f "$tempdir/part-failed"
             {
-                local part cat_status
-                cat "$archive"
-                cat_status=$?
-                while [ "$cat_status" -eq 0 ] && IFS= read -r -d '' part; do
-                    cat "$part"
-                    cat_status=$?
-                done < <(tar_split_parts "$archive")
-                if [ "$cat_status" -ne 0 ] && [ "$cat_status" -ne 141 ]; then
-                    : > "$tempdir/part-failed"
+                local part
+                set -o pipefail
+                cat "$archive" && tar_split_parts "$archive" | while IFS= read -r -d '' part; do
+                    cat "$part" || exit
+                done
+            } | $decompress | (
+                # (a subshell, for exit: bash with lastpipe set runs a { } here in this shell)
+                tar "$mode" -f - "$@" || status=1
+                if [[ "$mode" == -t* ]]; then
+                    cat >/dev/null
+                elif [ "$status" -eq 0 ] && [ "$(head -c 1 | wc -c)" -eq 1 ]; then
+                    status=100
                 fi
-            } | $decompress | tar "$mode" -f - "$@"
-            status=${PIPESTATUS[2]}
-            [ -e "$tempdir/part-failed" ] && return 1
-            return "$status"
+                exit "$status"
+            )
+            case "${PIPESTATUS[*]}" in
+                '0 0 0'|*' 100') return 0 ;;
+                *) return 1 ;;
+            esac
         fi
         tar "$mode" -f "$read" "$@"
     }
@@ -1426,7 +1436,8 @@ write_manifest() {
                 esac
                 i=$((i + 1))
             done < <(printf '%s\n' "$long")
-            [ "$i" -eq "$n" ] || listed=false
+            # (no names at all: the printf for them could not be started)
+            [ "$n" -gt 0 ] && [ "$i" -eq "$n" ] || listed=false
             # The -tv lines are matched above by the escaped names; the manifest gives the
             # names as stored
             if [ "$listed" = true ] && [ "$bsd_tar" = true ] && [[ "$listing$long" == *'\'* ]]; then
