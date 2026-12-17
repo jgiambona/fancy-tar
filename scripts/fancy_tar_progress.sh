@@ -3611,12 +3611,15 @@ resolve_stage_parent() {
     [[ "$resolved_parent" == /* && "$resolved_parent" -ef "$stage_parent" ]]
 }
 stage_parent=$(dirname -- "$output")
+# The directory as the output path gives it, when stage_parent is its full path
+given_parent=""
 if seven_zip_writes && [[ "/$stage_parent/" == */../* ]]; then
     # (cd says why it fails, such as a directory that does not exist)
     if ! resolve_stage_parent; then
         echo "Error: Cannot find the full path of '$stage_parent', which 7z gets for an output path with '..'."
         exit 2
     fi
+    given_parent=$stage_parent
     stage_parent=$resolved_parent
 fi
 refuse_misread_names "$stage_parent/$(basename -- "$output")" || exit 2
@@ -4190,6 +4193,11 @@ publish_staged() {
     # Someone able to rename entries in the target directory could have swapped it
     if ! own_stage; then
         echo "Error: The working directory '$stage' was replaced during the run."
+        return 1
+    fi
+    # The output path must still lead to the directory it was made in (by its full path, for 7z)
+    if [ -n "$given_parent" ] && ! [ "$given_parent" -ef "$stage_parent" ]; then
+        echo "Error: '$given_parent' no longer leads to the directory the archive was made in."
         return 1
     fi
     if [ -z "$split_size" ] && [ ! -s "$output" ]; then

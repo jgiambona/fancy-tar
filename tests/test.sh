@@ -5541,6 +5541,24 @@ EOF
     echo "❌ .. output path test failed (a directory that does not exist: status $dt_status)"
     FAILED=1
   fi
+  # A link in the output path that leads elsewhere once 7z has made the archive (a shim moves
+  # it): the run fails, and the file of that name in either directory is left as it was
+  dt="$PWD/$TMP/dotdot-output-moved"
+  mkdir -p "$dt/work/child" "$dt/other/sub" "$dt/bin"
+  ln -s child "$dt/work/link"
+  echo old > "$dt/work/o.7z"
+  echo keep > "$dt/other/o.7z"
+  echo hi > "$dt/f"
+  printf '#!/bin/bash\n%q "$@"\ns=$?\n[ "${1-}" != a ] || ln -sfn %q %q\nexit $s\n' \
+    "$(command -v 7z)" "$dt/other/sub" "$dt/work/link" > "$dt/bin/7z"
+  chmod +x "$dt/bin/7z"
+  dt_status=0
+  (cd "$dt/work" && PATH="$dt/bin:$PATH" "$script_path" "$dt/f" --7z --force -o link/../o.7z \
+    </dev/null >"$dt.log" 2>&1) || dt_status=$?
+  if [ "$dt_status" -eq 0 ] || [ "$(cat "$dt/work/o.7z")" != old ] || [ "$(cat "$dt/other/o.7z")" != keep ]; then
+    echo "❌ .. output path test failed (a link moved during the run: status $dt_status)"
+    FAILED=1
+  fi
 fi
 # A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
 # would match beside it, one left out with --exclude and a symlink (which a directory's
