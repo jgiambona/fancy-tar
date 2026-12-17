@@ -4672,8 +4672,9 @@ done
 # A split zip's names come from 7z, which may list one that is not ASCII otherwise than zip
 # stored it (as p7zip does): the notice counts those, and no name listed as stored, also one
 # with a tab, which zip may show as ^I. Where zip cannot list the set, every name that is not
-# ASCII counts. The 7z here lists caf<é> as ne_lists says, and cup<é><tab> as stored. (big:
-# zip_is_complete counts a set zip -sf fails on only with two parts)
+# ASCII counts. The 7z here lists caf<é> as ne_lists says, and cup<é><tab> as stored, and
+# finds both by their stored names only (p7zip may not). (big: zip_is_complete counts a set
+# zip -sf fails on only with two parts)
 rm -rf "$ne/in" && mkdir -p "$ne/in/sub"
 ne_cup=$'cup\xc3\xa9\tz'
 for ne_name in "$ne_cafe" "$ne_cup" $'t\tb' '^It' 'q?' 'b\sl' sub/plain; do
@@ -4682,7 +4683,15 @@ done
 head -c 100000 /dev/urandom > "$ne/in/big"
 cat > "$ne/bin/7z" <<EOF
 #!/bin/sh
+for name; do :; done
 case " \$* " in
+  " e "*)
+    case "\$name" in
+      "\$ne_cafe"|"\$ne_cup") printf x ;;
+      ca*|cu*) ;;
+      *) exec "$ne_7z" "\$@" ;;
+    esac
+    ;;
   *" -slt "*) "$ne_7z" "\$@" | LC_ALL=C sed "s/^Path = caf.*/Path = \$ne_lists/; s/^Path = cup.*/Path = \$ne_cup/" ;;
   *) exec "$ne_7z" "\$@" ;;
 esac
@@ -4708,7 +4717,7 @@ for ne_case in exact changed ascii alike no-sf; do
   esac
   rm -f "$ne"/o.z*
   ne_status=0
-  ne_out=$(cd "$ne/in" && ne_lists="$ne_lists" ne_cup="$ne_cup" ne_no_sf=$ne_no_sf PATH="$PWD/../bin:$PATH" "$script_path" . \
+  ne_out=$(cd "$ne/in" && ne_lists="$ne_lists" ne_cafe="$ne_cafe" ne_cup="$ne_cup" ne_no_sf=$ne_no_sf PATH="$PWD/../bin:$PATH" "$script_path" . \
     --zip --split-size=64K --manifest csvhash -o ../o.zip </dev/null 2>&1) || ne_status=$?
   # (the member is not found by the changed name, and not looked up by one listed twice)
   ne_row=2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 ne_rows=1
