@@ -5,6 +5,11 @@ VERSION="1.9.0"
 # delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
 unset ZIPOPT ZIP
 
+# So does tar: GNU tar from TAR_OPTIONS (--exclude leaves files out, --remove-files deletes them),
+# bsdtar from the other two (an option it does not know fails the run, and some change the names
+# that are stored or listed)
+unset TAR_OPTIONS TAR_WRITER_OPTIONS TAR_READER_OPTIONS
+
 # gawk would keep its variables there from one run to the next, so the names of an earlier run
 # would count as given twice and be left out
 unset GAWK_PERSIST_FILE
@@ -1400,11 +1405,10 @@ write_manifest() {
         # with size 0 and "name link to target": it takes its target's size and contents.
         # bsdtar always escapes a backslash (\\) and unprintable bytes (\ooo), in names and in
         # the targets of links. GNU tar is asked to do the same: unescaped, a target with a
-        # line break would take more than one line. (--no-quote-chars: --quote-chars=n in
-        # TAR_OPTIONS would show an n as \n.) Both listings are made in the same locale, as it
-        # decides what is escaped, and in English ("link to", month names).
+        # line break would take more than one line. Both listings are made in the same locale, as
+        # it decides what is escaped, and in English ("link to", month names).
         local quoting=( )
-        [ "$gnu_tar" = true ] && quoting=(--quoting-style=escape --no-quote-chars=abfnrtv01234567)
+        [ "$gnu_tar" = true ] && quoting=(--quoting-style=escape)
         local ctype="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
         tar_list() {
             LC_ALL="" LC_CTYPE="$ctype" LC_MESSAGES=C LC_TIME=C tar_read "$1" "${quoting[@]}" 2>/dev/null
