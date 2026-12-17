@@ -1133,32 +1133,38 @@ write_manifest() {
                 ;;
         esac
     fi
-    # Run tar in mode $1 (-t, -tv, -xO) on the archive, with the options and names that
+    # Run tar in mode $1 (-t, -tv, -xO...) on the archive, with the options and names that
     # follow: the file, or a split set's parts in turn on stdin ("-f -"), decompressed. It
-    # fails if tar does or a part cannot be read (the stream would just lack that part, which
-    # tar need not notice: the flag file says so, as the reads run in a subshell). A read cut
-    # off because tar stopped reading (status 141, SIGPIPE; bsdtar -q stops at its member)
-    # is no failure.
+    # fails if tar does, if a part cannot be read or if the decompressor fails: the stream
+    # would just end early, which tar need not notice. (For an unsplit archive tar sees to the
+    # decompressor itself.) A listing reads the stream to its end, so that no command before
+    # tar stops for want of a reader. tar -xO may stop once it has its member (status 100
+    # here): it needed nothing of the rest, so how the others then ended does not matter.
     tar_read() {
         local mode="$1" status
         shift
         if [ "$split_tar" = true ]; then
-            rm -f "$tempdir/part-failed"
             {
-                local part cat_status
-                cat "$archive"
-                cat_status=$?
-                while [ "$cat_status" -eq 0 ] && IFS= read -r -d '' part; do
-                    cat "$part"
-                    cat_status=$?
+                local part
+                cat "$archive" || exit
+                while IFS= read -r -d '' part; do
+                    cat "$part" || exit
                 done < <(tar_split_parts "$archive")
-                if [ "$cat_status" -ne 0 ] && [ "$cat_status" -ne 141 ]; then
-                    : > "$tempdir/part-failed"
+                exit 0
+            } | $decompress | {
+                tar "$mode" -f - "$@"
+                status=$?
+                if [[ "$mode" == -t* ]]; then
+                    cat >/dev/null
+                elif [ "$status" -eq 0 ] && [ "$(head -c 1 | wc -c)" -eq 1 ]; then
+                    status=100
                 fi
-            } | $decompress | tar "$mode" -f - "$@"
-            status=${PIPESTATUS[2]}
-            [ -e "$tempdir/part-failed" ] && return 1
-            return "$status"
+                exit "$status"
+            }
+            case "${PIPESTATUS[*]}" in
+                '0 0 0'|*' 100') return 0 ;;
+                *) return 1 ;;
+            esac
         fi
         tar "$mode" -f "$read" "$@"
     }
