@@ -1692,11 +1692,11 @@ exclude_patterns=()
 include_patterns=()
 files_from=""
 
-# Set pattern to the value of option $1, given as --name=value. (By byte, as bash on Linux can
-# change one that is not valid in the locale: see name_matches.)
-pattern_value() {
+# Set variable $1 to the value of option $2, given as --name=value. (By byte, as bash on Linux
+# can change one that is not valid in the locale: see name_matches.)
+option_value() {
     local LC_ALL=C
-    pattern=${1#*=}
+    printf -v "$1" %s "${2#*=}"
 }
 
 # Parse command line arguments
@@ -1704,7 +1704,7 @@ recipients=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
         --compression=*)
-            compression_level="${1#*=}"
+            option_value compression_level "$1" 2>/dev/null
             if ! [[ "$compression_level" =~ ^[0-9]+$ ]] || [ "$compression_level" -gt 9 ]; then
                 echo "Error: Invalid compression level. Must be a number between 0 and 9."
                 exit 2
@@ -1742,7 +1742,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --encrypt=*)
-            encrypt_method="${1#*=}"
+            option_value encrypt_method "$1" 2>/dev/null
             if [[ "$encrypt_method" != "gpg" && "$encrypt_method" != "openssl" ]]; then
                 echo "Error: Invalid encryption method. Must be 'gpg' or 'openssl'."
                 exit 2
@@ -1754,7 +1754,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --password=*)
-            password="${1#*=}"
+            option_value password "$1" 2>/dev/null
             if [ -z "$password" ]; then
                 echo "Error: --password requires a value"
                 exit 2
@@ -1778,7 +1778,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --key-file=*)
-            key_file="${1#*=}"
+            option_value key_file "$1" 2>/dev/null
             if [ -z "$key_file" ]; then
                 echo "Error: --key-file requires a file path"
                 exit 2
@@ -1798,7 +1798,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --split-size=*)
-            split_size="${1#*=}"
+            option_value split_size "$1" 2>/dev/null
             shift
             ;;
         -n)
@@ -1814,7 +1814,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --use=*)
-            force_compression_tool="${1#*=}"
+            option_value force_compression_tool "$1" 2>/dev/null
             if [[ "$force_compression_tool" != "gzip" && "$force_compression_tool" != "pigz" && \
                   "$force_compression_tool" != "bzip2" && "$force_compression_tool" != "pbzip2" && \
                   "$force_compression_tool" != "lbzip2" && "$force_compression_tool" != "xz" && \
@@ -1856,7 +1856,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --exclude=*)
-            pattern_value "$1" 2>/dev/null
+            option_value pattern "$1" 2>/dev/null
             exclude_patterns+=("$pattern")
             shift
             ;;
@@ -1869,7 +1869,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --include=*)
-            pattern_value "$1" 2>/dev/null
+            option_value pattern "$1" 2>/dev/null
             include_patterns+=("$pattern")
             shift
             ;;
@@ -1882,7 +1882,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --files-from=*)
-            files_from="${1#*=}"
+            option_value files_from "$1" 2>/dev/null
             shift
             ;;
         -*)

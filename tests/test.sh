@@ -4417,6 +4417,50 @@ fi
 [ -n "$bp_utf8" ] || echo "ℹ️  Skipped the UTF-8 part of the pattern test (no UTF-8 locale)"
 [ "$bp_odd" = true ] || echo "ℹ️  Skipped the names that are not UTF-8 in the pattern test (this file system refuses them)"
 rm -rf "$bp"
+
+# The value of an option given as --name=value is used as given, also one that is not valid in the
+# locale and has a backslash after a character cut short (#132): an archive opens with the
+# password given, and a file of that name is found.
+ov="$TMP/ov"
+rm -rf "$ov" && mkdir -p "$ov"
+echo "option value" > "$ov/in.txt"
+ov_bad=$(printf 'x\177')$bp_cut
+# ov_check <locale> <password the archive opens with, or - for a plain tar> <arguments...>
+ov_check() {
+  local locale="$1" pw="$2" status=0 got
+  shift 2
+  rm -f "$ov/o.tar"
+  (cd "$ov" && LC_ALL=$locale "$script_path" "$@" -n -o o.tar </dev/null >/dev/null 2>&1) || status=$?
+  if [ "$pw" = - ]; then
+    got=$(tar -xOf "$ov/o.tar" in.txt 2>/dev/null || true)
+  else
+    got=$(PW="$pw" openssl enc -d -aes-256-cbc -pbkdf2 -in "$ov/o.tar" -pass env:PW 2>/dev/null \
+      | tar -xOf - in.txt 2>/dev/null || true)
+  fi
+  if [ "$status" -ne 0 ] || [ "$got" != "option value" ]; then
+    printf '❌ Option value test failed (%s, %q: status %s)\n' "$locale" "$*" "$status"
+    FAILED=1
+  fi
+}
+for bp_locale in C $bp_utf8; do
+  if command -v openssl >/dev/null 2>&1; then
+    for ov_pw in "p$ov_bad" "a=b %s\\n \$x" "caf$bp_e\\"; do
+      ov_check $bp_locale "$ov_pw" in.txt --encrypt=openssl "--password=$ov_pw"
+      ov_check $bp_locale "$ov_pw" in.txt --encrypt=openssl --password "$ov_pw"
+    done
+  fi
+  [ "$bp_odd" = true ] || continue
+  echo in.txt > "$ov/l$ov_bad"
+  ov_check $bp_locale - "--files-from=l$ov_bad"
+  if command -v openssl >/dev/null 2>&1; then
+    echo key-secret > "$ov/k$ov_bad"
+    ov_check $bp_locale key-secret in.txt --encrypt=openssl "--key-file=k$ov_bad"
+  fi
+done
+command -v openssl >/dev/null 2>&1 || echo "ℹ️  Skipped the password part of the option value test (openssl not installed)"
+[ -n "$bp_utf8" ] || echo "ℹ️  Skipped the UTF-8 part of the option value test (no UTF-8 locale)"
+[ "$bp_odd" = true ] || echo "ℹ️  Skipped the file names of the option value test (this file system refuses them)"
+rm -rf "$ov"
 fi
 
 if section many-files; then
