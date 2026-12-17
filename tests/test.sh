@@ -4370,7 +4370,7 @@ case "\$*" in
   ""|-d)
     left=$(printf '%q' "$tf/left")
     made=\$($(printf '%q' "$tf_mktemp") "\$@" -- "\${LEFT:-\$left}/tmp.XXXXXX") || exit 1
-    [ "\$STALL" = mktemp ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
+    [[ "\$STALL" = mktemp* ]] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
     # A log that cannot be opened: there is a directory at its name
     # or one on a full disk
     case "\$FAIL" in
@@ -4416,7 +4416,7 @@ done
 # A second Ctrl-C, as the run removes its directories
 cat > "$tf/shim/rm" <<EOF
 #!/bin/bash
-[ "\$STALL" = staging-twice ] && { kill -INT 0; sleep 0.2; }
+[[ "\$STALL" = *-twice ]] && { kill -INT 0; sleep 0.2; }
 exec $(printf '%q' "$(type -P rm)") "\$@"
 EOF
 chmod +x "$tf/shim"/*
@@ -4502,12 +4502,12 @@ done
 # only fancy-tar. It does not wait for the tool, which is stalled for 20 seconds. In the mktemp
 # and staging cases (#107: the temporary and the staging directory), mktemp has made the
 # directory but not printed its name yet, and the run ends once the test lets it go on
-# (staging-twice: with a second Ctrl-C during the cleanup). find is stalled while the files are
+# (-twice: with a second Ctrl-C during the cleanup). find is stalled while the files are
 # listed.
 if command -v perl >/dev/null 2>&1; then
-  for tf_case in mktemp:INT mktemp:TERM staging:INT staging:TERM staging:HUP staging-twice:INT find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
+  for tf_case in mktemp:INT mktemp:TERM mktemp-twice:INT staging:INT staging:TERM staging:HUP staging-twice:INT find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
     tf_tool=${tf_case%:*}
-    if [[ "$tf_tool" != staging* ]] && ! command -v "$tf_tool" >/dev/null 2>&1; then
+    if [[ "$tf_tool" != staging* ]] && ! command -v "${tf_tool%-twice}" >/dev/null 2>&1; then
       echo "ℹ️  Skipped interrupted $tf_tool temporary files test (needs $tf_tool)"
       continue
     fi
