@@ -37,6 +37,7 @@
 - **Input directories given by absolute path** are archived when the path of the working directory cannot be found (it was removed or, on macOS, is below a directory that you may not read). They were looked for inside the working directory, so the run failed, or archived files of the same path there. ([#111](https://github.com/jgiambona/fancy-tar/issues/111))
 - **`--exclude` and `--include`** match names that are not valid UTF-8 by byte, and all names by a pattern that is not valid UTF-8. In a UTF-8 locale on Linux, such a name with a backslash in it could be missed, so that `--exclude` left the file in the archive. In valid names `?` and `[...]` still match a whole character. ([#110](https://github.com/jgiambona/fancy-tar/issues/110))
 - **Exit 1** is no longer described, in the message at the end of such a run, `--help`, the README and the man page, as covering files that went away or are missing from the archive. A file that is gone when tar comes to it fails the run with exit 2, as before. ([#106](https://github.com/jgiambona/fancy-tar/issues/106))
+- **Interrupting a run as it starts** (Ctrl-C, SIGTERM or SIGHUP) could leave an empty `.fancy-tar.*` directory beside the output or, with Ctrl-C, an empty directory in the system temporary directory. Both are now removed. ([#107](https://github.com/jgiambona/fancy-tar/issues/107))
 
 ## [1.9.0] - 2026-12-14
 

@@ -2793,18 +2793,35 @@ for file in "${input_files[@]}"; do
     fi
 done
 
+# Make a directory with mktemp -d and the arguments after $1, and set the variable named $1 to
+# its path. A signal that comes meanwhile ends the run only then, so that the EXIT trap knows
+# the directory. mktemp ignores it: Ctrl-C reaches mktemp too, and could end it with the
+# directory made but its name not printed. INT, TERM and HUP leave through exit from then on.
+make_run_directory() {
+    local var="$1" made="" signalled="" status=0
+    shift
+    trap 'signalled=130' INT
+    trap 'signalled=143' TERM
+    trap 'signalled=129' HUP
+    made=$(trap '' INT TERM HUP; mktemp -d "$@") || status=1
+    printf -v "$var" '%s' "$made"
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    [ -z "$signalled" ] || exit "$signalled"
+    return "$status"
+}
+
 # A private directory for the temporary files of this run (file lists, logs), removed however
-# the run ends. The traps are extended once there is a staging directory, and cleanup_on_exit
-# takes over below. (bash 3.2 can skip the EXIT trap on Ctrl-C without the INT trap. TERM and
-# HUP run it at once without one, where a trap would wait for find to finish, so theirs only
-# hold a signal back until run_dir is set.)
+# the run ends. The EXIT trap is extended for the staging directory, and cleanup_on_exit
+# takes over below. Each ignores a second signal, which could end the cleanup early. (The INT
+# trap stays: without it, bash 3.2 can skip the EXIT trap on Ctrl-C. The TERM and HUP traps go
+# once run_dir is set: without them bash runs the EXIT trap at once, where with them it would
+# wait for find to finish.)
 run_dir=""
-trap 'rm -rf -- "$run_dir"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'trap "" INT TERM HUP; rm -rf -- "$run_dir"' EXIT
 # The absolute path, which never starts with a dash, as one under a relative TMPDIR could
-if ! run_dir=$(mktemp -d) || ! run_dir_absolute=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
+if ! make_run_directory run_dir || ! run_dir_absolute=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
     echo "Error: Could not create a temporary directory."
     exit 2
 fi
@@ -3401,16 +3418,12 @@ job_running=false
 starting=""
 if [ "$output_is_stream" != true ]; then
     stage_parent=$(dirname -- "$output")
-    if ! stage=$(mktemp -d "$stage_parent/.fancy-tar.XXXXXX"); then
+    # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
+    trap 'trap "" INT TERM HUP; rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
+    if ! make_run_directory stage "$stage_parent/.fancy-tar.XXXXXX"; then
         echo "Error: Cannot create a working directory in '$stage_parent'."
         exit 2
     fi
-    # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
-    trap 'rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
-    # Leave through exit on a signal, so that the EXIT trap always runs
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
     output="$stage/$(basename -- "$output")"
     if [ -z "$split_size" ] && { [ "$encrypt_method" = gpg ] || [ "$encrypt_method" = openssl ]; }; then
         to_encrypt="$output"
