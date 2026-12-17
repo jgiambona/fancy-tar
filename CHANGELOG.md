@@ -67,6 +67,7 @@
 - **Ctrl-\ early in a run**, such as while the files are being listed, no longer leaves an empty directory in the system temporary directory, or beside the output. ([#148](https://github.com/jgiambona/fancy-tar/issues/148))
 - **CSV manifests of a tar** give the right size and date when a file's owner or group name holds a space (`domain users`), with GNU tar and bsdtar. They gave the next column instead, and the run exited 0. ([#156](https://github.com/jgiambona/fancy-tar/issues/156))
 - **csvhash manifests of a tar** give a hard link to a symbolic link `N/A (symlink)`, as the link it names gets. It got the SHA256 of empty input. A hard link that names another hard link has the contents of the first member, with its size and hash. ([#157](https://github.com/jgiambona/fancy-tar/issues/157))
+- **README examples of encryption** run as written. Seven of them gave `--password` with no value after it, so they stopped with an error or took the folder name as the password. They now leave the password out where fancy-tar asks for it (`--encrypt=openssl`, `--7z --encrypt`) and use `--key-file` for a zip, for which it does not ask. ([#159](https://github.com/jgiambona/fancy-tar/issues/159))
 
 ## [1.9.0] - 2026-12-14
 
