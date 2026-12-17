@@ -5538,7 +5538,8 @@ will not be echoed
 Sekret77"
   done
   # p7zip never returns from making a zip with such a file (#99), so fancy-tar does not start 7z
-  # then, with any version of it. A FIFO is not opened, which would block.
+  # then, with any version of it. The check does not open a FIFO, which would block, and
+  # names a file that looks readable but does not open: a socket, or (Linux) /proc/1/maps.
   if ! command -v 7z >/dev/null 2>&1 || ! command -v perl >/dev/null 2>&1; then
     echo "ℹ️  Skipped unreadable input test for a zip with a password (needs 7z and perl)"
   else
@@ -5549,18 +5550,28 @@ Sekret77"
     echo locked > "$ae/in/-locked 2.txt"
     chmod 000 "$ae/in/-locked 2.txt"
     mkfifo "$ae/pw-fifo"
-    for extra in "" "$ae/pw-fifo"; do
+    # (from there, as a socket's path must be short)
+    (cd "$ae" && perl -MSocket -e 'socket(S, PF_UNIX, SOCK_STREAM, 0) && bind(S, sockaddr_un("pw-socket")) or die "socket: $!\n"') || true
+    for extra in "" "$ae/pw-fifo" "$ae/pw-socket" /proc/1/maps; do
+      case "$extra" in
+        */pw-socket)
+          [ -S "$extra" ] || { echo "ℹ️  Skipped unreadable socket test (could not make one)"; continue; } ;;
+        /proc/*) [ -r "$extra" ] && ! { true < "$extra"; } 2>/dev/null || continue ;;
+      esac
+      extra_want=""
+      case "$extra" in ""|*/pw-fifo) ;; *) extra_want="$extra'" ;; esac
       case_status=0
       case_out=$(PATH="$ae/pw-bin:$PATH" with_watchdog 30 $SCRIPT "$ae/in" ${extra:+"$extra"} --zip --password Sekret77 \
         -o "$ae/pw-out/a.zip" 2>&1) || case_status=$?
-      ae_check "unreadable, --zip with a password${extra:+, and a FIFO}" "Error: Some files to archive cannot be found .* or read:
+      ae_check "unreadable, --zip with a password${extra:+, and $extra}" "Error: Some files to archive cannot be found .* or read:
 /in/locked\.txt'
 /in/-locked 2\.txt'
+$extra_want
 nothing was written to" "Compressing with
 pw-fifo'
 Sekret77"
       if [ -e "$ae/pw-started" ] || [ -n "$(ls -A "$ae/pw-out")" ]; then
-        echo "❌ Unreadable file test failed for a zip with a password${extra:+ and a FIFO} (7z was started, or a file was left)"
+        echo "❌ Unreadable file test failed for a zip with a password${extra:+ and $extra} (7z was started, or a file was left)"
         FAILED=1
       fi
     done

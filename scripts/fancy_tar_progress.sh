@@ -4133,18 +4133,25 @@ gpg_never_asks() {
     printf 'x' | "${check[@]}" 2>&1
 }
 
+# Stop before anything is published: the staging directory is removed on exit,
+# so nothing is written to the output names
+fail_before_publish() {
+    echo "❌ $1; nothing was written to $(shown "$output")."
+    exit 2
+}
+
 # Name the files to archive that cannot be found any more, or read, and fail if there are any:
 # zip -MM stops at the first, 7z can leave one out without a word, and p7zip never returns from
-# making a zip with one (else 7z and tar name each one). Each file is opened, as a file on a
-# network volume can look readable and not open (not a FIFO, which would block).
+# making a zip with one (else 7z and tar name each one). Each file is opened, as one can look
+# readable and not open: on a network volume, or a socket (not a FIFO, which would block).
 report_unusable_files() {
     local f max=20 unusable=( )
     for f in "${FILTERED_FILES[@]}"; do
-        if [ -f "$f" ]; then
-            { true < "$f"; } 2>/dev/null || unusable+=("$f")
+        if [ -f "$f" ] || [ -S "$f" ]; then
+            { true < "$f"; } 2>/dev/null
         else
-            [ -r "$f" ] || unusable+=("$f")
-        fi
+            [ -r "$f" ]
+        fi || unusable+=("$f")
     done
     [ ${#unusable[@]} -gt 0 ] || return 0
     echo "Error: Some files to archive cannot be found (deleted since this run listed them?) or read:"
@@ -4237,10 +4244,7 @@ elif [ "$use_zip" = true ]; then
     fi
     if [ "$zip_tool" = 7z ]; then
         # p7zip would hang (#99)
-        if ! report_unusable_files; then
-            echo "❌ Archive creation failed; nothing was written to $(shown "$output")."
-            exit 2
-        fi
+        report_unusable_files || fail_before_publish "Archive creation failed"
         # zip only takes a password on its command line. 7z writes the same ZipCrypto
         # format and reads the password, then its confirmation, from stdin. -spf2 stores
         # paths as zip does (absolute ones without the leading /), and seven_zip_names keeps
@@ -4319,13 +4323,6 @@ fi
 
 # Clean up progress monitoring
 cleanup_progress
-
-# Stop after a check of the staged archive fails: the staging directory is removed on exit,
-# so nothing is written to the output names
-fail_before_publish() {
-    echo "❌ $1; nothing was written to $(shown "$output")."
-    exit 2
-}
 
 # Put encrypted file $1 in the place of the archive it was made from, under the name $2
 finish_encryption() {
