@@ -5478,9 +5478,10 @@ cat > "$ae/full/7z" <<'EOF'
 for a; do case "$a" in *.zip) echo cut > "$a" ;; esac; done
 printf 'Scanning the drive:\n1 file, 5 bytes (1 KiB)\n\nEverything is Ok\n'
 EOF
+# (df answers only for the directory the zip is in)
 cat > "$ae/full/df" <<'EOF'
 #!/bin/bash
-[ -n "$DF_LINE" ] || exit 1
+[ -n "$DF_LINE" ] && [ -f "${!#}/full.zip" ] || exit 1
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n%s\n' "$DF_LINE"
 EOF
 chmod +x "$ae/full/7z" "$ae/full/df"
@@ -5498,7 +5499,7 @@ done <<'EOF'
 none left|/dev/disk4 5080 5080 0 100% /x|^       The disk may be full: it has no space left\.$|
 reserved blocks|/dev/disk4 5080 5080 -20 101% /x|^       The disk may be full: it has no space left\.$|
 a little left|/dev/disk4 5080 4244 836 84% /x|^       The disk may be full: it has only 836 KB left\.$|
-names with spaces|my 9 disk 5080 985 4095 20% /a 7 50% b|^       The disk may be full: it has only 4095 KB left\.$|
+names with spaces|my 4096 50% disk 5080 985 4095 20% /a 7 50% b|^       The disk may be full: it has only 4095 KB left\.$|
 space left|/dev/disk4 9000 4904 4096 55% /x||may be full
 much left|/dev/disk4 976490576 10 976490566 1% /x||may be full
 not known|/dev/disk4 0 0 0 - /x||may be full

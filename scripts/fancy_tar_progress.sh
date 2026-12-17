@@ -3257,10 +3257,12 @@ refuse_if_empty_password() {
         echo "Error: 7z could not list '$(shown "$1")', so it cannot be checked."
         # p7zip 17.05 exits 0 when the disk has no room for the end of the zip, which it writes
         # in blocks of up to 4 MB: less than that is then still free. (-P: the free space is
-        # the number before the first percentage; the device before it may have spaces)
+        # the last of three numbers before a percentage; the device before them may have spaces)
         LC_ALL=C df -Pk -- "$(dirname -- "$1")" 2>/dev/null | LC_ALL=C awk '
-            NR == 2 && sub(/ +[0-9]+% .*/, "") && $NF + 0 < 4096 {
-                print "       The disk may be full: it has " ($NF > 0 ? "only " $NF " KB" : "no space") " left."
+            NR == 2 && match($0, / [0-9]+ +[0-9]+ +-?[0-9]+ +[0-9]+% /) {
+                split(substr($0, RSTART, RLENGTH), size)
+                if (size[3] + 0 < 4096)
+                    print "       The disk may be full: it has " (size[3] > 0 ? "only " size[3] " KB" : "no space") " left."
             }'
         return 1
     fi
