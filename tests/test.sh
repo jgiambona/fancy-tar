@@ -4382,8 +4382,9 @@ case "\$*" in
     ;;
   *.fancy-tar.XXXXXX)
     # The staging directory, beside the output
+    [ "\$FAIL" = staging ] && exit 1
     made=\$($(printf '%q' "$tf_mktemp") "\$@") || exit 1
-    [ "\$STALL" = staging ] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
+    [[ "\$STALL" = staging* ]] && { echo x > $(printf '%q' "$tf/mark"); $(printf '%q' "$tf/wait-go"); }
     echo "\$made"
     exit 0
     ;;
@@ -4412,6 +4413,12 @@ esac
 exec $(printf '%q' "$(type -P "$tf_tool")") "\$@"
 EOF
 done
+# A second Ctrl-C, as the run removes its directories
+cat > "$tf/shim/rm" <<EOF
+#!/bin/bash
+[ "\$STALL" = staging-twice ] && { kill -INT 0; sleep 0.2; }
+exec $(printf '%q' "$(type -P rm)") "\$@"
+EOF
 chmod +x "$tf/shim"/*
 # Check that run $1 ended with status $2, as $3, and left nothing in the temporary directory
 tf_check() {
@@ -4461,6 +4468,14 @@ if [ "$tf_out" != "Error: Could not create a temporary directory." ]; then
   FAILED=1
 fi
 tf_check "failed mktemp" "$tf_status" 2
+# Nor is anything written without a staging directory
+tf_status=0
+tf_out=$(FAIL=staging PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" </dev/null 2>&1) || tf_status=$?
+if [ -n "$(ls -A "$tf/o")" ] || ! printf '%s\n' "$tf_out" | grep -q 'Error: Cannot create a working directory in'; then
+  echo "❌ Temporary files test failed (failed mktemp for the staging directory: $(printf '%s\n' "$tf_out" | tail -n 1))"
+  FAILED=1
+fi
+tf_check "failed mktemp for the staging directory" "$tf_status" 2
 # A log that cannot be opened stops the run, and what --force would replace stays
 for tf_case in progress.log:tar.gz split.out:tar.gz zip.log:zip 7z.log:7z; do
   tf_ext=${tf_case#*:}
@@ -4484,13 +4499,15 @@ for tf_case in progress.log:tar.gz split.out:tar.gz zip.log:zip 7z.log:7z; do
   tf_check "unwritable ${tf_case%:*}" "$tf_status" 2
 done
 # Interrupted while a tool works: Ctrl-C reaches the whole process group, SIGTERM and SIGHUP
-# only fancy-tar. It stops at once, though the tool is stalled for 20 seconds. (mktemp is
-# stalled with the directory made but its name not printed yet, for the staging directory in
-# the staging cases (#107), find while the files are listed.)
+# only fancy-tar. It does not wait for the tool, which is stalled for 20 seconds. In the mktemp
+# and staging cases (#107: the temporary and the staging directory), mktemp has made the
+# directory but not printed its name yet, and the run ends once the test lets it go on
+# (staging-twice: with a second Ctrl-C during the cleanup). find is stalled while the files are
+# listed.
 if command -v perl >/dev/null 2>&1; then
-  for tf_case in mktemp:INT mktemp:TERM staging:INT staging:TERM staging:HUP find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
+  for tf_case in mktemp:INT mktemp:TERM staging:INT staging:TERM staging:HUP staging-twice:INT find:INT find:TERM tar:INT tar:TERM zip:INT zip:TERM split:INT split:TERM; do
     tf_tool=${tf_case%:*}
-    if [ "$tf_tool" != staging ] && ! command -v "$tf_tool" >/dev/null 2>&1; then
+    if [[ "$tf_tool" != staging* ]] && ! command -v "$tf_tool" >/dev/null 2>&1; then
       echo "ℹ️  Skipped interrupted $tf_tool temporary files test (needs $tf_tool)"
       continue
     fi
@@ -4516,16 +4533,15 @@ if command -v perl >/dev/null 2>&1; then
       HUP) tf_want=129; kill -HUP "$tf_pid" 2>/dev/null || true ;;
       *) tf_want=143; kill -TERM "$tf_pid" 2>/dev/null || true ;;
     esac
-    case "$tf_tool" in
-      mktemp|staging) : > "$tf/go" ;;
-    esac
+    # (only a stalled mktemp looks at it)
+    : > "$tf/go"
     tf_status=0
     wait "$tf_pid" 2>/dev/null || tf_status=$?
     if [ $((SECONDS - tf_start)) -ge 10 ]; then
       echo "❌ Temporary files test failed (interrupted $tf_case: took $((SECONDS - tf_start))s to stop)"
       FAILED=1
     fi
-    # The stalled tool, which SIGTERM to fancy-tar alone leaves running
+    # The stalled tool, which a signal to fancy-tar alone leaves running
     kill -KILL -"$tf_pid" 2>/dev/null || true
     if [ -n "$(ls -A "$tf/o")" ]; then
       echo "❌ Temporary files test failed (interrupted $tf_case: left $(ls -A "$tf/o" | tr '\n' ' ')beside the output)"
