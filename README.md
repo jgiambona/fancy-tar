@@ -475,6 +475,8 @@ fancy-tar project/ --debug --exclude="*.log" -o debug_filtered.tar.gz
 fancy-tar project/src project/docs project/README.md -o project.tar.gz
 ```
 
+**Files given twice:** a file that you give more than once, such as by a directory and again by its own path, or by two `--files-from` patterns, is archived once (in a tar, where it comes first). This goes by the path, as text: `a.txt` and `./a.txt` are two paths. The files of a directory are listed by their path from the current directory (`in/c.txt`, also when you give `./in`), or by their full path when they are outside it or the current directory is `/`. A tar stores a file given by two paths twice; `--zip` and `--7z` usually refuse it with exit 2.
+
 **Symbolic links in directories:** fancy-tar archives the regular files in the directories you give. Symbolic links in them are not archived, in any format, and neither are sockets, FIFOs, devices and empty directories. When there are links, sockets, FIFOs or devices, a line on stderr says how many were left out and names up to three; the exit status stays 0. Those that `--exclude` or `--include` leaves out are not counted.
 
 To archive a link to a file, give the link as an input as well. A tar stores it as a link, `--zip` stores the file it points to, and 7z (`--7z`, or `--zip` with a password) does one or the other, depending on its version:
@@ -488,6 +490,7 @@ For a link to a directory given as an input, the files of that directory are arc
 **Format for --files-from:**
 - Each line should contain a file path or glob pattern (e.g., `src/*.c`)
 - Blank lines and lines starting with `#` are ignored
+- A file that several lines give is archived once (see "Files given twice" above)
 - Example:
   ```
   src/*.c

@@ -52,6 +52,7 @@
 - **Symbolic links in an input directory** are no longer left out without a word. As before, they are not archived, and neither are sockets, FIFOs and devices; now one line on stderr says how many there are and names up to three, and the README and man page say what to do instead. The exit status does not change. ([#129](https://github.com/jgiambona/fancy-tar/issues/129))
 - **`--manifest` with a tar made by GNU tar** lists every entry with its own size, date and attributes when the target of a symbolic link holds a line break. The run normally stopped with exit 2 and nothing written. ([#154](https://github.com/jgiambona/fancy-tar/issues/154))
 - **Options given as `--name=VALUE`** take the value as given. In a UTF-8 locale on Linux, a value that is not valid UTF-8 and has a backslash after a character cut short was changed, so fancy-tar used another value than the one given: `--files-from=NAME`, for one, said that the file does not exist. `--name VALUE` was right. ([#132](https://github.com/jgiambona/fancy-tar/issues/132))
+- **A file given twice**, by `--files-from` patterns that overlap or as a file and its directory, is archived once (in a tar, where it comes first), when its path is the same each time (`a.txt` and `./a.txt` are two). A tar stored it twice, `--7z` failed with "Duplicate filename on disk", and the file count and total size counted it twice in every format. ([#131](https://github.com/jgiambona/fancy-tar/issues/131))
 
 ## [1.9.0] - 2026-12-14
 

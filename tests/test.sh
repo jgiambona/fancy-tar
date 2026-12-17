@@ -1720,8 +1720,8 @@ echo r > "$lo/real/r.txt"
 ln -s r.txt "$lo/real/l"
 ln -s real/deep "$lo/jump"
 lo_check "link given, link/.." 2 "" real jump/../l
-lo_check "link to a directory given" 3 "2 symbolic links" in in/sub/to-dir
-lo_check "overlapping inputs" 3 "3 symbolic links" in in/sub
+lo_check "link to a directory given" 2 "2 symbolic links" in in/sub/to-dir
+lo_check "overlapping inputs" 2 "3 symbolic links" in in/sub
 # A link that the patterns would leave out is not missed
 lo_check "--exclude" 2 "2 symbolic links" in --exclude "*.so"
 lo_names no dangling.so
@@ -2120,8 +2120,8 @@ rm -rf "$TMP/check" "$TMP/hl-in"
 rm -rf "$TMP/check" "$TMP/dup-in" && mkdir -p "$TMP/check" "$TMP/dup-in"
 echo hello > "$TMP/dup-in/a"
 (cd "$TMP/dup-in" && "$script_path" a ./a --manifest csvhash -o ../check/d.tar </dev/null >/dev/null 2>&1) || true
-dup_rows=$(awk -F, 'NR > 1 { print $NF }' "$TMP/check/d.tar.csv" 2>/dev/null | sort -u | tr '\n' '|')
-if [ "$dup_rows" != "$hello_hash|" ]; then
+dup_rows=$(awk -F, 'NR > 1 { print $NF }' "$TMP/check/d.tar.csv" 2>/dev/null | tr '\n' '|')
+if [ "$dup_rows" != "$hello_hash|$hello_hash|" ]; then
   echo "❌ csvhash duplicate member test failed (hashes '$dup_rows')"
   FAILED=1
 fi
@@ -4016,6 +4016,93 @@ if [ "$ff_status" -ne 0 ] || [ "$ff_list" != " sp |k.txt|" ]; then
   FAILED=1
 fi
 rm -rf "$ff"
+
+# A file given twice, by --files-from patterns that overlap or as a file and its directory, is
+# archived once by every format, where it comes first, and the file count, the total size, the
+# --verbose list and the manifest have it once (#131). Names that awk could take for one number
+# are separate files, and so are two that are not valid UTF-8, or that differ in case (in a tar,
+# where the file system takes them).
+tw="$PWD/$TMP/twice"
+rm -rf "$tw" && mkdir -p "$tw/in" "$tw/num"
+printf 'pp' > "$tw/in/p.txt"
+printf 'qqq' > "$tw/in/q r.txt"
+printf 'zzzz' > "$tw/z.txt"
+printf 'a' > "$tw/a.txt"
+printf '%s\n' z.txt 'in/*' 'in/p.*' z.txt a.txt 'in/q r.txt' > "$tw/list"
+while IFS='|' read -r tw_out tw_opts; do
+  tw_tool=${tw_out##*.}
+  [[ "$tw_tool" == zip || "$tw_tool" == 7z ]] || tw_tool=tar
+  if ! command -v "$tw_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped file given twice test ($tw_opts: $tw_tool not installed)"
+    continue
+  fi
+  for tw_case in list inputs; do
+    if [ "$tw_case" = list ]; then
+      tw_args=(--files-from list)
+    else
+      tw_args=(z.txt in/p.txt in z.txt a.txt ./in)
+    fi
+    rm -rf "$tw/out" && mkdir "$tw/out"
+    tw_status=0
+    tw_text=$(cd "$tw" && "$script_path" "${tw_args[@]}" $tw_opts --verbose --manifest csvhash -o "out/$tw_out" </dev/null 2>&1) || tw_status=$?
+    tw_rows=$(awk -F, '$0 == "" { exit } NR > 1 { print $1 "," $3 "," ($NF ~ /^[0-9a-f]+$/ && length($NF) == 64 ? "hash" : $NF) }' "$tw/out/$tw_out.csv" 2>/dev/null || true)
+    # (after an empty line a split set's manifest says how to open it; zip and 7z may store the
+    # files in another order)
+    tw_want=$'z.txt,4,hash\nin/p.txt,2,hash\nin/q r.txt,3,hash\na.txt,1,hash'
+    if [ "$tw_tool" != tar ]; then
+      tw_rows=$(printf '%s\n' "$tw_rows" | LC_ALL=C sort)
+      tw_want=$(printf '%s\n' "$tw_want" | LC_ALL=C sort)
+    fi
+    if [ "$tw_status" -ne 0 ] || [ "$tw_rows" != "$tw_want" ] \
+      || [[ "$tw_text" != *"Total files: 4"* || "$tw_text" != *"Total size: 10B"* ]] \
+      || { [[ "$tw_out" == o.tar* ]] && [[ "$tw_text" != *"[004/004]"* ]]; }; then
+      echo "❌ File given twice test failed ($tw_out $tw_opts, $tw_case: status $tw_status, rows: ${tw_rows//$'\n'/|})"
+      printf '%s\n' "$tw_text" | tail -5
+      FAILED=1
+    fi
+  done
+done <<'EOF'
+o.tar|
+o.tar.gz|
+o.tar.gz|--exclude=nothing*
+o.tar.gz|--include=*.txt
+s.tar.gz|--split-size=1M
+o.zip|--zip
+s.zip|--zip --split-size=1M
+o.7z|--7z
+s.7z|--7z --split-size=1M
+EOF
+tw_names=(1 01 1.0)
+if { : > "$tw/num/"$'b\xe9' && : > "$tw/num/"$'b\xe8'; } 2>/dev/null; then
+  tw_names+=($'b\xe9' $'b\xe8')
+fi
+: > "$tw/num/r"
+tw_names+=(r)
+if [ ! -e "$tw/num/R" ]; then
+  : > "$tw/num/R"
+  tw_names+=(R)
+fi
+tw_status=0
+(cd "$tw/num" && : > 1 && : > 01 && : > 1.0 && "$script_path" "${tw_names[@]}" "${tw_names[@]}" -n -o ../num.tar </dev/null >/dev/null 2>&1) || tw_status=$?
+tw_rows=$(tar -tf "$tw/num.tar" 2>/dev/null || true)
+if [ "$tw_status" -ne 0 ] || [ "$(printf '%s\n' "$tw_rows" | LC_ALL=C sort -u | grep -c . || true)" -ne ${#tw_names[@]} ] \
+  || [ "$(printf '%s\n' "$tw_rows" | grep -c . || true)" -ne ${#tw_names[@]} ]; then
+  echo "❌ Names alike given twice test failed (status $tw_status, archived: ${tw_rows//$'\n'/|})"
+  FAILED=1
+fi
+# With GAWK_PERSIST_FILE gawk would remember the names of the last run, and leave the files out:
+# no awk gets it (a shim fails when it does)
+mkdir "$tw/bin"
+printf '#!/bin/bash\n[ -z "${GAWK_PERSIST_FILE+x}" ] || exit 1\nexec %q "$@"\n' "$(type -P awk)" > "$tw/bin/awk"
+chmod +x "$tw/bin/awk"
+tw_status=0
+(cd "$tw" && PATH="$tw/bin:$PATH" GAWK_PERSIST_FILE="$tw/heap" "$script_path" a.txt a.txt z.txt -n -o heap.tar </dev/null >/dev/null 2>&1) || tw_status=$?
+tw_rows=$(tar -tf "$tw/heap.tar" 2>/dev/null || true)
+if [ "$tw_status" -ne 0 ] || [ "$tw_rows" != $'a.txt\nz.txt' ]; then
+  echo "❌ GAWK_PERSIST_FILE test failed (status $tw_status, archived: ${tw_rows//$'\n'/|})"
+  FAILED=1
+fi
+rm -rf "$tw"
 
 # File names holding backslashes: a\e.txt and a\\e.txt are two files, each archived under
 # its own name with its own content (GNU tar read a backslash in a name as an escape, and
@@ -6348,6 +6435,7 @@ FAIL=log-left_out.txt tf_unwritable "left_out.txt" few -o o/a.tar.gz
 FAIL=log-exclude_list.txt tf_unwritable "exclude_list.txt" --exclude b.txt few -o o/a.tar.gz
 FAIL=log-temp_list.txt tf_unwritable "temp_list.txt, exclude" --exclude b.txt few -o o/a.tar.gz
 FAIL=log-temp_list.txt tf_unwritable "temp_list.txt, include" --include a.txt few -o o/a.tar.gz
+FAIL=log-once_list.txt tf_unwritable "once_list.txt" few -o o/a.tar.gz
 for tf_tool in zip 7z; do
   if ! command -v "$tf_tool" >/dev/null 2>&1; then
     echo "ℹ️  Skipped unwritable list test (--$tf_tool: needs $tf_tool)"
@@ -6360,8 +6448,9 @@ if [ -e /dev/full ] && command -v timeout >/dev/null 2>&1; then
   tf_run=(timeout 20)
   FAIL=full-temp_list.txt tf_unwritable "full temp_list.txt, exclude" --exclude b.txt few/a.txt few/b.txt -o o/a.tar.gz
   FAIL=full-temp_list.txt tf_unwritable "full temp_list.txt, include" --include a.txt few/a.txt few/b.txt -o o/a.tar.gz
+  FAIL=full-once_list.txt tf_unwritable "full once_list.txt" few/a.txt few/b.txt -o o/a.tar.gz
 else
-  echo "ℹ️  Skipped unwritable list tests for temp_list.txt on a full disk (needs /dev/full and timeout)"
+  echo "ℹ️  Skipped unwritable list tests for temp_list.txt and once_list.txt on a full disk (needs /dev/full and timeout)"
 fi
 # --debug keeps its logs, in its own directory, and nothing else stays
 for tf_tool in zip 7z; do
