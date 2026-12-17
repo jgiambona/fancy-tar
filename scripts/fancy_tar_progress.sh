@@ -2082,6 +2082,26 @@ classify_output() {
     fi
 }
 
+# True when the output is a terminal, which takes opening it
+output_is_terminal() {
+    [ -c "$output" ] || return 1
+    # Not a tape drive (major 9 on Linux): closing one can rewind it, and the archive would
+    # then be written over what is at the start of the tape
+    if [ "$(uname)" = Linux ] && [ "$(stat -L -c %t -- "$output" 2>/dev/null)" = 9 ]; then
+        return 1
+    fi
+    # For reading if possible: macOS looks for volumes on a disk that was open for writing.
+    # But it opens /dev/fd/N only the way descriptor N is open. (In a subshell, so that the
+    # terminal cannot become this shell's controlling one.)
+    (
+        if true < "$output"; then
+            [ -t 0 ] < "$output"
+        else
+            [ -t 1 ] >> "$output"
+        fi
+    ) 2>/dev/null
+}
+
 # --hash needs a tool to hash with: say so before any work
 if [ "$hash_output" = true ] && [ -z "$(sha256_command)" ]; then
     echo "Error: --hash needs sha256sum, shasum or openssl, and none is installed."
@@ -2150,6 +2170,13 @@ if [ "$output_is_stream" = true ]; then
     if [ ${#stream_conflicts[@]} -gt 0 ]; then
         echo "Error: Output '$output' is a device or pipe, not a regular file."
         echo "       It cannot be used with: ${stream_conflicts[*]}"
+        exit 2
+    fi
+    # Most compressors refuse to write to a terminal, but pigz exits 0 when it does, and tar's
+    # own compression (without pv) writes there
+    if [ -n "$compression_tool" ] && output_is_terminal; then
+        echo "Error: Output '$output' is a terminal, and a compressed archive is not written to one."
+        echo "       Name a file with -o, or use -n for an archive that is not compressed."
         exit 2
     fi
 fi
