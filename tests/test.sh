@@ -43,7 +43,14 @@ gnupg_dec=""
 gnupg_own=""
 gnupg_other=""
 exfat_mount=""
+# (where a test keeps copies of /etc/passwd and /etc/group, to put back however the run ends)
+user_db=""
 cleanup() {
+    if [ -n "$user_db" ]; then
+        cat "$user_db/passwd" > /etc/passwd || true
+        cat "$user_db/group" > /etc/group || true
+        user_db=""
+    fi
     # A volume may be mounted in $TMP (on macOS), also when a Ctrl-C ended the command that
     # mounts it. Where it cannot be detached $TMP is left, as rm -rf would empty the volume.
     # (/usr/bin/stat, as GNU's may come first on PATH; another Ctrl-C would end the detach)
@@ -2261,6 +2268,12 @@ case " \$* " in
 esac
 EOF
 chmod +x "$TMP/hs/bin/tar"
+# (the wrapper cases mean nothing unless it lists the links so)
+hs_listed=$(cd "$TMP/hs/in" && tar -cf ../w.tar sl sh sh2 f fh fh2 && PATH="$PWD/../bin:$PATH" LC_ALL=C tar -tv -f ../w.tar 2>&1 || true)
+if [[ "$hs_listed" != *" sh2 link to sh"* ]] || [[ "$hs_listed" != *" fh2 link to fh"* ]]; then
+  echo "❌ csvhash hard link to a symbolic link test failed (the tar wrapper lists '$hs_listed')"
+  FAILED=1
+fi
 while IFS='|' read -r hs_case hs_wrap hs_opts hs_file; do
   hs_status=0
   # shellcheck disable=SC2086
@@ -2300,13 +2313,14 @@ case " \$* " in
 esac
 EOF
 chmod +x "$TMP/os/bin/tar"
-os_listed=$(cd "$TMP/os/in" && PATH="$PWD/../bin:$PATH" LC_ALL=C tar -cf - f | LC_ALL=C tar -tvf - 2>&1 || true)
 while IFS='|' read -r os_case os_opts os_file; do
   os_status=0
   # shellcheck disable=SC2086
   os_out=$(cd "$TMP/os/in" && PATH="$PWD/../bin:$PATH" "$script_path" f $os_opts --manifest csv -o "../$os_file" </dev/null 2>&1) \
     || os_status=$?
-  os_row=$(awk -F, 'NR == 2 { print $1 " " $3 " " $8 }' "$TMP/os/$os_file.csv" 2>/dev/null | tr -s ' ')
+  os_row=$(awk -F, 'NR == 2 { print $1 " " $3 " " $8 }' "$TMP/os/$os_file.csv" 2>/dev/null)
+  # (the test means nothing unless the archive made holds the names; the split set has one part)
+  os_listed=$(LC_ALL=C tar -tvf "$TMP/os/$os_file" 2>&1 || true)
   if [ "$os_status" -ne 0 ] || [ "$os_row" != "f 6 $os_date" ] || [[ "$os_listed" != *"fancy tar user"*"fancy tar group"* ]]; then
     echo "❌ Owner name with spaces manifest test failed ($os_case: status $os_status, row '$os_row', listed as '$os_listed')"
     echo "$os_out" | tail -3
@@ -2324,11 +2338,14 @@ if [ "$(id -u)" -ne 0 ] || [ "$(uname)" != Linux ] || { [ ! -f /.dockerenv ] && 
   echo "ℹ️  Skipped owner name in /etc/group with spaces manifest test (needs root in a Linux container)"
 else
   rm -rf "$TMP/on" && mkdir -p "$TMP/on/in"
-  cp /etc/passwd "$TMP/on/passwd" && cp /etc/group "$TMP/on/group"
-  echo "fancy tar user:x:54321:54321::/:/sbin/nologin" >> /etc/passwd
-  echo "fancy tar group:x:54321:" >> /etc/group
-  (cd "$TMP/on/in" && echo hello > named && echo hello > unnamed && chown 54321:54321 named \
-    && chown 54322:54322 unnamed && touch -t 200203040506 named unnamed)
+  cp /etc/passwd "$TMP/on/passwd" && cp /etc/group "$TMP/on/group" && user_db="$TMP/on"
+  # (ids no user or group has: one for the names, the next for a file whose owner has none)
+  on_id=54321
+  while grep -q -e ":$on_id:" -e ":$((on_id + 1)):" /etc/passwd /etc/group; do on_id=$((on_id + 2)); done
+  echo "fancy tar user:x:$on_id:$on_id::/:/sbin/nologin" >> /etc/passwd
+  echo "fancy tar group:x:$on_id:" >> /etc/group
+  (cd "$TMP/on/in" && echo hello > named && echo hello > unnamed && chown "$on_id:$on_id" named \
+    && chown "$((on_id + 1)):$((on_id + 1))" unnamed && touch -t 200203040506 named unnamed) || true
   # (the test means nothing unless tar lists the names with their spaces)
   on_names=$(cd "$TMP/on/in" && LC_ALL=C tar -cf - named | LC_ALL=C tar -tvf - 2>&1 || true)
   while IFS='|' read -r on_case on_opts on_file; do
@@ -2347,7 +2364,7 @@ else
 plain|-n|a.tar
 split|--split-size=1K|b.tar.gz
 EOF
-  cat "$TMP/on/passwd" > /etc/passwd && cat "$TMP/on/group" > /etc/group
+  cat "$TMP/on/passwd" > /etc/passwd && cat "$TMP/on/group" > /etc/group && user_db=""
   rm -rf "$TMP/on"
 fi
 # A file given twice, as a and ./a, is archived twice; each row has its hash, not the hash
