@@ -234,15 +234,17 @@ is_wide_tar_suffix() {
 }
 
 # Print the parts of tar split $1 after the first, NUL-separated, in the order split wrote
-# them (the C locale sorts each glob by byte)
+# them (the C locale sorts each glob by byte). Fails if they cannot be listed.
 tar_split_parts() {
-    local pat f LC_ALL=C
+    local pat f globs LC_ALL=C
+    globs=$(tar_part_globs "$1") || return 1
+    [ -n "$globs" ] || return 0
     shopt -s nullglob
     while IFS= read -r pat; do
         for f in "$1".$pat; do
             printf '%s\0' "$f"
         done
-    done < <(tar_part_globs "$1")
+    done <<< "$globs" || return 1
     shopt -u nullglob
 }
 
@@ -1135,9 +1137,9 @@ write_manifest() {
     fi
     # Run tar in mode $1 (-t, -tv, -xO...) on the archive, with the options and names that
     # follow: the file, or a split set's parts in turn on stdin ("-f -"), decompressed. It
-    # fails if tar does, if a part cannot be read or if the decompressor fails: the stream
-    # would just end early, which tar need not notice. (For an unsplit archive tar sees to the
-    # decompressor itself.) A listing reads the stream to its end, so that no command before
+    # fails if tar does, if the parts cannot be found or read or if the decompressor fails: the
+    # stream would just end early, which tar need not notice. (For an unsplit archive tar sees
+    # to the decompressor itself.) A listing reads the stream to its end, so that no command before
     # tar stops for want of a reader. tar -xO may stop once it has its member (status 100
     # here): it needed nothing of the rest, so how the others then ended does not matter.
     tar_read() {
@@ -1146,12 +1148,12 @@ write_manifest() {
         if [ "$split_tar" = true ]; then
             {
                 local part
-                cat "$archive" || exit
-                while IFS= read -r -d '' part; do
+                set -o pipefail
+                cat "$archive" && tar_split_parts "$archive" | while IFS= read -r -d '' part; do
                     cat "$part" || exit
-                done < <(tar_split_parts "$archive")
-                exit 0
-            } | $decompress | {
+                done
+            } | $decompress | (
+                # (a subshell, for exit: bash with lastpipe set runs a { } here in this shell)
                 tar "$mode" -f - "$@"
                 status=$?
                 if [[ "$mode" == -t* ]]; then
@@ -1160,7 +1162,7 @@ write_manifest() {
                     status=100
                 fi
                 exit "$status"
-            }
+            )
             case "${PIPESTATUS[*]}" in
                 '0 0 0'|*' 100') return 0 ;;
                 *) return 1 ;;
@@ -1399,7 +1401,7 @@ write_manifest() {
             i=0
             local target j
             while { IFS= LC_ALL=C read -r line; } 2>/dev/null; do
-                [ "$i" -lt "$n" ] || break
+                [ "$i" -lt "$n" ] || { listed=false; break; }
                 [[ "$line" == *" ${m_path[$i]}"* ]] || { listed=false; break; }
                 set -f
                 set -- $line

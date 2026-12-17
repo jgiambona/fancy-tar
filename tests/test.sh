@@ -2208,45 +2208,76 @@ for dec_case in txt:1024 txt:2048 txt:3072 txt:4096 txt:999999 csv:999999 tree:9
     FAILED=1
   fi
 done
-# The same for each decompressor, and for the cat in its place. In the last case it fails only
-# once the archive has been listed (two reads), as a file is read back: that file gets no hash.
-for dec_case in gz:gzip bz2:bzip2 xz:xz tar:cat hash:gzip; do
-  dec_tool=${dec_case#*:}
-  if ! command -v "$dec_tool" >/dev/null 2>&1; then
-    echo "ℹ️  Skipped split manifest failed decompressor test ($dec_tool not installed)"
+# Each command of the pipeline that fails once it has passed everything on (stubs, so also as
+# root), and what comes of it: no manifest, or the number of files without a hash when it fails
+# only as a file is read back. first, last: the cat of that part; list: tar, as it lists;
+# parts, globs: what looks for the parts; names: the printf of the names listed, which gives none;
+# member: tar, as it writes a file; hash: gzip, after the two listings. padded: no failure, but
+# more zeros after the archive than a pipe holds, which tar leaves unread.
+while IFS='|' read -r dec_name dec_case dec_want; do
+  dec_tool=${dec_name##*.}
+  case "$dec_tool" in gz) dec_tool=gzip ;; bz2) dec_tool=bzip2 ;; esac
+  if [ "$dec_tool" != tar ] && ! command -v "$dec_tool" >/dev/null 2>&1; then
+    echo "ℹ️  Skipped split manifest failed command test ($dec_tool not installed)"
     continue
   fi
-  dec_name=a.tar.${dec_case%:*}
-  case "$dec_case" in tar:*) dec_name=a.tar ;; hash:*) dec_name=a.tar.gz ;; esac
-  rm -rf "$TMP/dec/o" "$TMP/dec/reads" && mkdir "$TMP/dec/o"
-  (cd "$TMP/dec" && "$script_path" in/a.txt in/b.txt --split-size=1M -o "o/$dec_name" </dev/null >/dev/null 2>&1) || true
+  rm -rf "$TMP/dec/o" && mkdir "$TMP/dec/o"
+  (cd "$TMP/dec" && "$script_path" in/a.txt in/b.txt --split-size=2K -o "o/$dec_name" </dev/null >/dev/null 2>&1) || true
+  dec_last=$(LC_ALL=C ls "$TMP/dec/o/$dec_name".[a-z][a-z] 2>/dev/null | tail -1)
+  [ "$dec_case" != padded ] || head -c 3000000 /dev/zero >> "$dec_last"
   dec_status=0
-  (eval "$(sed -n '/^[a-z_0-9]*() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=1M; password=""
-    # (as the decompressor, it reads a pipe and writes to one)
-    eval "$dec_tool() {
-      command $dec_tool \"\$@\" || return
-      [ -p /dev/fd/0 ] && [ -p /dev/fd/1 ] && [[ \"\$*\" == \"$([ "$dec_tool" = cat ] || echo -dc)\" ]] || return 0
-      echo read >> '$TMP/dec/reads'
-      [ $dec_case = hash:gzip ] && [ \$(wc -l < '$TMP/dec/reads') -le 2 ]
-    }"
-    # (reads to the end, as the real one may stop before the decompressor fails)
-    tar() { if [[ "$1" == -xO* ]]; then command cat >/dev/null; echo x; else command tar "$@"; fi; }
+  (eval "$(sed -n '/^[a-z_0-9]*() {/,/^}/p' "$SCRIPT")"; use_zip=false; use_7z=false; split_size=2K; password=""
+    case "$dec_case" in
+      cat) dec_args="" ;;
+      first) dec_args="$TMP/dec/o/$dec_name" ;;
+      last) dec_args=$dec_last ;;
+    esac
+    case "$dec_case" in
+      gzip|bzip2|xz) eval "$dec_case() { command $dec_case \"\$@\"; return 1; }" ;;
+      hash) gzip() { command gzip "$@"; echo >> "$TMP/dec/o/reads"; [ "$(wc -l < "$TMP/dec/o/reads")" -le 2 ]; }
+        # (reads to the end, as the real one may stop before gzip fails)
+        tar() { if [[ "$1" == -xO* ]]; then command cat >/dev/null; echo x; else command tar "$@"; fi; } ;;
+      cat|first|last) cat() { command cat "$@" || return; [ "$*" != "$dec_args" ]; } ;;
+      list) tar() { command tar "$@" || return; [[ "$1" != -t* ]] || return 2; } ;;
+      parts) tar_split_parts() { printf '%s\0' "$1".[a-z][a-z]; return 1; } ;;
+      globs) tar_part_globs() { echo '[a-z][a-z]'; return 1; } ;;
+      names) printf() { [ "${2:-}" = "${listing:-}" ] || builtin printf "$@"; } ;;
+      member) tar() { if [[ "$1" == -xO* ]]; then dd bs=1 count=1 2>/dev/null; return 2; else command tar "$@"; fi; } ;;
+    esac
     write_manifest "$TMP/dec/o/$dec_name" csvhash "$TMP/dec/o/m.csv") >/dev/null 2>&1 || dec_status=$?
-  dec_rows=$(grep -c ',N/A (unreadable)$' "$TMP/dec/o/m.csv" 2>/dev/null) || true
-  if [ ! -s "$TMP/dec/reads" ] \
-    || { [ "$dec_case" = hash:gzip ] && [ "$dec_status $dec_rows" != "0 2" ]; } \
-    || { [ "$dec_case" != hash:gzip ] && { [ "$dec_status" -eq 0 ] || [ -e "$TMP/dec/o/m.csv" ]; }; }; then
-    echo "❌ Split manifest failed decompressor test failed ($dec_case: status $dec_status, $dec_rows unreadable)"
+  dec_got="no manifest"
+  if [ "$dec_status" -eq 0 ]; then
+    dec_got=$(grep -c ',N/A (unreadable)$' "$TMP/dec/o/m.csv" 2>/dev/null) || true
+  elif [ -e "$TMP/dec/o/m.csv" ]; then
+    dec_got="a manifest and status $dec_status"
+  fi
+  if [ ! -e "$TMP/dec/o/$dec_name" ] || [ "$dec_got" != "$dec_want" ]; then
+    echo "❌ Split manifest failed command test failed ($dec_name, $dec_case: $dec_got, not $dec_want)"
     FAILED=1
   fi
-done
+done <<'EOF'
+a.tar.gz|gzip|no manifest
+a.tar.bz2|bzip2|no manifest
+a.tar.xz|xz|no manifest
+a.tar|cat|no manifest
+a.tar|first|no manifest
+a.tar|last|no manifest
+a.tar.gz|list|no manifest
+a.tar|parts|no manifest
+a.tar|globs|no manifest
+a.tar|names|no manifest
+a.tar.gz|hash|2
+a.tar.gz|member|2
+a.tar|padded|0
+EOF
 # A tar that stops once it has its file is no failure, also where SIGPIPE is ignored and the
-# commands before it end with an error of their own: each file gets its hash
+# commands before it end with an error of their own: each file gets its hash. (lastpipe, which
+# bash 4.2 and later take from the environment, runs a pipeline's last command in the shell.)
 head -c 600000 /dev/urandom > "$TMP/dec/in/c.bin"
 for dec_name in a.tar a.tar.gz; do
   rm -rf "$TMP/dec/o" && mkdir "$TMP/dec/o"
   dec_status=0
-  (trap '' PIPE; cd "$TMP/dec" && "$script_path" in/a.txt in/b.txt in/c.bin --split-size=200K --manifest csvhash -o "o/$dec_name" \
+  (trap '' PIPE; cd "$TMP/dec" && env BASHOPTS=lastpipe "$script_path" in/a.txt in/b.txt in/c.bin --split-size=200K --manifest csvhash -o "o/$dec_name" \
     </dev/null >/dev/null 2>&1) || dec_status=$?
   dec_rows=$(awk -F, '$1 ~ /^in\// { print $1 "," $NF }' "$TMP/dec/o/$dec_name.csv" 2>/dev/null | tr '\n' '|')
   if [ "$dec_status" -ne 0 ] \
