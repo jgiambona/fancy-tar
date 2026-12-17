@@ -5469,6 +5469,42 @@ Add new data
 will not be echoed
 Sekret77"
 done
+# p7zip 17.05 can exit 0 on a full disk (#100). When the zip then cannot be listed, and less than
+# the 4 MB that 7z writes at once is free, the run says that the disk may be full
+mkdir -p "$ae/full"
+cat > "$ae/full/7z" <<'EOF'
+#!/bin/bash
+[ "$1" = a ] || exit 2
+for a; do case "$a" in *.zip) echo cut > "$a" ;; esac; done
+printf 'Scanning the drive:\n1 file, 5 bytes (1 KiB)\n\nEverything is Ok\n'
+EOF
+# (df answers only for the directory the zip is in)
+cat > "$ae/full/df" <<'EOF'
+#!/bin/bash
+[ -n "$DF_LINE" ] && [ -f "${!#}/full.zip" ] || exit 1
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n%s\n' "$DF_LINE"
+EOF
+chmod +x "$ae/full/7z" "$ae/full/df"
+while IFS='|' read -r name df_line want unwanted; do
+  case_status=0
+  case_out=$(env PATH="$ae/full:$PATH" DF_LINE="$df_line" $SCRIPT "$ae/in" --zip --password Sekret77 -o "$ae/full.zip" 2>&1 </dev/null) || case_status=$?
+  ae_check "full disk, $name" "Error: 7z could not list '.*full\.zip', so it cannot be checked
+$want
+nothing was written to" "$unwanted"
+  if [ -e "$ae/full.zip" ]; then
+    echo "❌ Archiver error test failed (full disk, $name: a zip was left)"
+    FAILED=1
+  fi
+done <<'EOF'
+none left|/dev/disk4 5080 5080 0 100% /x|^       The disk may be full: it has no space left\.$|
+reserved blocks|/dev/disk4 5080 5080 -20 101% /x|^       The disk may be full: it has no space left\.$|
+a little left|/dev/disk4 5080 4244 836 84% /x|^       The disk may be full: it has only 836 KB left\.$|
+names with spaces|my 4096 50% disk 5080 985 4095 20% /a 7 50% b|^       The disk may be full: it has only 4095 KB left\.$|
+space left|/dev/disk4 9000 4904 4096 55% /x||may be full
+much left|/dev/disk4 976490576 10 976490566 1% /x||may be full
+not known|/dev/disk4 0 0 0 - /x||may be full
+df fails|||may be full
+EOF
 # At most 20 lines, the last ones
 for ((i = 1; i <= 50; i++)); do printf 'error line %d.\n\n----------------\n' "$i"; done > "$ae/7z.txt"
 case_status=0
