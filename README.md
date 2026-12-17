@@ -245,6 +245,8 @@ fancy-tar exits 0 on success and 2 on any failure; after a failure nothing is wr
 
 **Tip:** If you do not specify <kbd>--zip</kbd> or <kbd>--7z</kbd>, the default output is a tar archive (with gzip compression if available).
 
+fancy-tar ignores the default options tar reads from the environment: `TAR_OPTIONS` (GNU tar), `TAR_WRITER_OPTIONS` and `TAR_READER_OPTIONS` (bsdtar).
+
 ### Option Compatibility by Compression Method
 
 **Note:** If neither <kbd>--zip</kbd> nor <kbd>--7z</kbd> is specified, the default is tar/tar.gz (with parallel tools if available).

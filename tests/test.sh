@@ -27,6 +27,9 @@ section() {
   return 1
 }
 
+# The tests run tar themselves, without the caller's default options
+unset TAR_OPTIONS TAR_WRITER_OPTIONS TAR_READER_OPTIONS
+
 echo "🔧 Running fancy-tar test suite${only:+ (only: $only)}..."
 
 FAILED=0
@@ -1887,6 +1890,33 @@ for mode in pv plain split; do
   fi
 done
 rm -rf "$TMP/dash-in" "$dash_out"
+
+# tar's default options from the environment do not apply (#134). With TAR_OPTIONS GNU tar would
+# leave files out or delete them; with the other two bsdtar would fail on a bad value, making the
+# archive or reading it back. Each tar ignores the other's variables, so a case can only fail
+# with the tar it is for. (Without compression --verify reads the archive with tar.)
+to="$PWD/$TMP/tar-options"
+for to_opt in --verify --split-size=1M; do
+  for to_env in 'TAR_OPTIONS=--exclude=*.log' TAR_OPTIONS=--remove-files \
+    TAR_WRITER_OPTIONS=no-such-option=1 TAR_READER_OPTIONS=hdrcharset=no-such-charset; do
+    rm -rf "$to" && mkdir -p "$to/d" "$to/out"
+    echo a > "$to/d/a.txt"
+    echo b > "$to/d/b.log"
+    to_status=0
+    to_out=$(cd "$to" && env "$to_env" "$script_path" d -n "$to_opt" --manifest text \
+      -o out/o.tar </dev/null 2>&1) || to_status=$?
+    # (a split archive smaller than a part is one part, with the archive's own name)
+    to_rows=$(tar -tf "$to/out/o.tar" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' || true)
+    if [ "$to_status" -ne 0 ] || [ "$to_rows" != 'd/a.txt d/b.log ' ] \
+      || [ "$(cat "$to/d/a.txt" "$to/d/b.log" 2>/dev/null)" != $'a\nb' ] \
+      || ! grep -q 'd/a\.txt' "$to/out/o.tar.txt" || ! grep -q 'd/b\.log' "$to/out/o.tar.txt"; then
+      echo "❌ tar's own default options test failed ($to_opt, $to_env: status $to_status, archived: $to_rows, left: $(ls "$to/d" | tr '\n' ' '))"
+      echo "$to_out" | tail -8
+      FAILED=1
+    fi
+  done
+done
+rm -rf "$to"
 fi
 
 if section notify; then
@@ -5381,7 +5411,7 @@ split|csvhash|d.tar.gz|link b.txt hard big|--split-size=1K|link 0 symlink l,b.tx
 EOF
 # The names are right whatever tar escapes in its listings: with an LC_TIME that is not
 # installed, which makes tar itself fall back to the C locale (the two listings must agree on
-# how 日 is shown), in the C locale, and with quoting options for GNU tar in TAR_OPTIONS (#154)
+# how 日 is shown), in the C locale, and with TAR_OPTIONS set, which is ignored (#154, #134)
 le="$TMP/listing-escapes"
 rm -rf "$le" && mkdir -p "$le"
 # (no é, as macOS splits it in two)
