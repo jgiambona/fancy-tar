@@ -3923,11 +3923,11 @@ if section names; then
 # locale when there is one, in C, and in Latin-1, where 7z would encode a UTF-8 café from a
 # list as caf\xe9, the other file (which macOS cannot make, so that check bites on Linux).
 # p7zip 16.02 in a UTF-8 locale reads caf\xe9 as café, so the run must be refused and write
-# nothing, and then goes without caf\xe9 (#88, #102). The test after this one gives caf\xe9 alone.
+# nothing, and then goes without caf\xe9 (#88, #102). The next test has café not selected.
 # --include keeps the .txt files only. The run archives . from inside the directory, so
 # that the names are given bare (-, not ./-).
 le="$TMP/list-edge"
-le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' $'caf\xc3\xa9.txt' 'ok.txt')
+le_names=(- -C $'cr\rx.txt' $'bom\xef\xbb\xbfx.txt' $'nc\xef\xbf\xbex.txt' $'\xc3\xa9.txt' $'caf\xc3\xa9.txt' $'\xf0\x9f\x98\x80.txt' 'ok.txt')
 le_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)
 le_latin1=""
 for le_l in de_DE.ISO8859-1 de_DE.iso88591 de_DE en_US.ISO8859-1; do
@@ -3955,7 +3955,6 @@ while IFS='|' read -r le_fmt le_opts le_locale; do
   done
   le_bad=""
   if [ "$le_fmt" = 7z ] && [ -e "$le/in/"$'caf\xe9.txt' ] \
-    && 7z </dev/null 2>/dev/null | grep 'p7zip Version 16\.02' >/dev/null \
     && ! (mkdir "$le/probe" && cd "$le/probe" && : > $'caf\xe9.txt' \
       && LC_ALL=$le_locale 7z a -spf2 ../probe.7z $'caf\xe9.txt') </dev/null >/dev/null 2>&1; then
     echo "ℹ️  List edge name test leaves out caf\\xe9.txt ($le_opts in $le_locale: this 7z reads it as café.txt)"
@@ -4006,7 +4005,8 @@ rm -rf "$le"
 # A name that is not valid UTF-8, with the file p7zip reads it as beside it (caf\xe9.txt and
 # café.txt), is archived itself or, when 7z reads it as the other, refused with exit 2, named, and
 # nothing written (#102). Shims play a 7z that reads Latin-1 names as p7zip does, so that this
-# runs with any 7z, and one whose check of a name fails. A run of only café.txt is not refused.
+# runs with any 7z (also found by a relative PATH), and one whose check of a name fails. A run of
+# only café.txt is not refused.
 mn="$PWD/$TMP/misread"
 rm -rf "$mn" && mkdir -p "$mn/in/d" "$mn/p7zip" "$mn/broken"
 mn_name=$'caf\xe9.txt'
@@ -4037,21 +4037,23 @@ EOF
     fi
     mn_want=""
     case "$mn_tool" in
-      p7zip) mn_want="not valid UTF-8 as another name" ;;
+      p7zip|../p7zip) mn_want="not valid UTF-8 as another name" ;;
       broken) mn_want="Could not find out how" ;;
       installed) [ "$mn_real" = right ] || mn_want="not valid UTF-8 as another name" ;;
     esac
     [ "$mn_opts" = --zip ] && mn_want=""
+    mn_path="$mn/$mn_tool"
+    [[ "$mn_tool" == ../* ]] && mn_path=$mn_tool
     for mn_src in "$mn_name" d café.txt; do
       rm -rf "$mn/out" && mkdir "$mn/out"
       mn_args=("$mn_src") mn_bad="" mn_status=0
       [ "$mn_src" = d ] && mn_args+=(--exclude=café.txt)
-      (cd "$mn/in" && PATH="$mn/$mn_tool:$PATH" LC_ALL=$le_utf8 "$script_path" "${mn_args[@]}" $mn_opts \
+      (cd "$mn/in" && PATH="$mn_path:$PATH" LC_ALL=$le_utf8 "$script_path" "${mn_args[@]}" $mn_opts \
         --verify --manifest csv -o "../out/$mn_out" </dev/null >../run.log 2>&1) || mn_status=$?
       if [ -n "$mn_want" ] && [ "$mn_src" != café.txt ]; then
         [ "$mn_status" -eq 2 ] || mn_bad+=" (status $mn_status)"
         [ -z "$(ls -A "$mn/out")" ] || mn_bad+=" (wrote a file)"
-        grep -q "$mn_want" "$mn/run.log" && LC_ALL=C grep -aq '351\.txt' "$mn/run.log" || mn_bad+=" (message)"
+        grep -q "$mn_want" "$mn/run.log" && LC_ALL=C grep -aqE $'(351|\xe9)\\.txt' "$mn/run.log" || mn_bad+=" (message)"
       else
         mn_first="$mn/out/$mn_out"
         [ -e "$mn_first" ] || mn_first+=.001
@@ -4075,8 +4077,39 @@ p7zip|o.7z|--7z --split-size=1K --password=pw
 p7zip|o.7z|--split-size=1K
 p7zip|o.zip|--zip --password=pw
 p7zip|o.zip|--zip
+../p7zip|o.7z|--7z
 broken|o.7z|--7z
 EOF
+  # Which names count as not valid: each kind of bad sequence, in a file's or a directory's name,
+  # and none of the valid ones at the edges. 21 are refused, so the last is only counted.
+  mkdir -p "$mn/names/good" "$mn/names/bad-dir"$'\xe9'
+  : > "$mn/names/bad-dir"$'\xe9/ok.txt'
+  for mn_seq in $'\x80' $'\xbf' $'\xc1\xbf' $'\xc3' $'\xe0\x80\x80' $'\xe2\x82' $'\xed\xa0\x80' \
+    $'\xf0\x80\x80\x80' $'\xf0\x9f\x98' $'\xf4\x90\x80\x80' $'\xf5\x80\x80\x80' $'\xfe' $'\xff' \
+    $'\xc3\xa9\xe9' $'\xe9\xc3\xa9' $'\xc3\\\xa9'; do
+    : > "$mn/names/bad-$mn_seq.txt"
+  done
+  for mn_seq in $'bad-end\xc3' $'bad-end\xe2\x82' $'bad-end\xf0\x9f\x98' $'bad-\xe9 end '; do
+    : > "$mn/names/$mn_seq"
+  done
+  for mn_seq in $'\x01' $'\x7f' $'\xc2\x80' $'\xdf\xbf' $'\xe0\xa0\x80' $'\xe2\x82\xac' $'\xed\x9f\xbf' \
+    $'\xee\x80\x80' $'\xef\xbf\xbd' $'\xf0\x90\x80\x80' $'\xf3\xa0\x84\x80' $'\xf4\x8f\xbf\xbf'; do
+    : > "$mn/names/good/good-$mn_seq.txt"
+  done
+  mn_status=0 mn_good=0 mn_bad=""
+  (cd "$mn/names" && PATH="$mn/p7zip:$PATH" LC_ALL=$le_utf8 "$script_path" . --7z -o ../bad.7z \
+    </dev/null >../run.log 2>&1) || mn_status=$?
+  mn_shown=$(LC_ALL=C grep -ac '^   .*bad-' "$mn/run.log") || true
+  [ "$mn_status" -eq 2 ] && [ "$mn_shown" -eq 20 ] && grep -q '^   and 1 more$' "$mn/run.log" \
+    || mn_bad+=" (status $mn_status, $mn_shown names shown)"
+  LC_ALL=C grep -aq 'good-' "$mn/run.log" && mn_bad+=" (a valid name shown)"
+  (cd "$mn/names" && PATH="$mn/p7zip:$PATH" LC_ALL=$le_utf8 "$script_path" good --7z -o ../good.7z \
+    </dev/null >/dev/null 2>&1) || mn_good=$?
+  [ "$mn_good" -eq 0 ] || mn_bad+=" (valid names: status $mn_good)"
+  if [ -n "$mn_bad" ]; then
+    echo "❌ Misread name test failed (kinds of name:$mn_bad)"
+    FAILED=1
+  fi
 fi
 rm -rf "$mn"
 # A name holding * or ? goes into an archive made by 7z as a name, not as a pattern: files it
