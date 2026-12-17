@@ -3816,6 +3816,8 @@ printf b > "$bp/wB/a*b"
 printf c > "$bp/wA/[z]"
 printf f > "$bp/wA/f(1)"
 printf g > "$bp/wA/f"
+printf h > "$bp/wB/h["
+printf i > "$bp/wB/$(printf '\001i')"
 [ "$bp_odd" != true ] || { mkdir "$bp/w$bp_cut" && printf x > "$bp/w$bp_cut/f(1)" && printf y > "$bp/w$bp_cut/f"; }
 for bp_locale in C $bp_utf8; do
   while IFS='|' read -r bp_want bp_x; do
@@ -3827,7 +3829,11 @@ p|[z]
 cp|\[z]
 fp|f*(1)
 p|*/
+hp|h[\
 PATTERNS
+  # (bash 3.2 finds nothing by a quoted \001)
+  printf '%s\n' "$(printf 'w[\377AB]/\\\001*')" > "$bp/list"
+  [ "$bp_odd" != true ] || bp_check $bp_locale i --files-from list
   printf '%s\n' 'w*/f*(1)' > "$bp/list"
   bp_check $bp_locale fx --files-from list
   printf '%s\n' 'w[!_]*/a\*b' > "$bp/list"

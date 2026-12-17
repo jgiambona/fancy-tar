@@ -2385,7 +2385,8 @@ next_part() {
         quoted=${quoted:1}
     done
     part_is_name=false
-    [[ $unquoted$quoted != *[*?[]* ]] || return 0
+    unquoted+=$quoted
+    [[ $unquoted != *[*?]* && $unquoted != *\[*\]* ]] || return 0
     part_is_name=true
     part=$name$quoted
 }
@@ -2423,7 +2424,9 @@ expand_paths() {
             [[ -z $dir || $dir == / ]] || dir+=/
             if [ "$part_is_name" = true ]; then
                 found+=("$dir$part")
-            elif valid_in_locale "$dir"; then
+            elif [ ! -r "${dir:-.}" ]; then
+                continue # (nothing can be found there, also not a file named like the pattern)
+            elif [[ $part != *$'\001'* ]] && valid_in_locale "$dir"; then
                 # Valid names as bash finds them, and the others by byte. (bash gives a pattern
                 # that matches nothing as it is, which may be the name of something else.)
                 [ "$patterns_valid" = false ] || for path in "$dir"$part; do
@@ -2442,7 +2445,8 @@ expand_paths() {
                     [ "$path" = "$dir$part" ] && ! part_matches "$part" || found+=("$path")
                 done
             else
-                # bash 5.3 finds nothing in some of these directories, except by byte
+                # bash 5.3 finds nothing in some of these directories, except by byte, and 5.1
+                # nothing by a pattern with a quoted \001
                 odd=true
                 path='*'
                 [[ $part != .* && $part != \\.* ]] || path='.*'
