@@ -1048,6 +1048,8 @@ while IFS='|' read -r case_name case_env mode ext opt expect blame; do
     [ "$case_status" -eq 1 ] || ok=false
     echo "$case_out" | grep -q "tar reported a problem" || ok=false
     echo "$case_out" | grep -q "created successfully" && ok=false
+    # (a file that is gone fails the run instead: tar gets every file by name)
+    echo "$case_out" | grep -q "missing" && ok=false
     (set -o pipefail; archive_content "$out" "$mode" 2>/dev/null | cmp -s - "$TMP/random.bin") || ok=false
   else
     [ "$case_status" -eq 2 ] || ok=false

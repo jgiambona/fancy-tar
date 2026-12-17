@@ -91,7 +91,7 @@ show_help() {
   echo "  fancy-tar --manifest csvhash -o archive.tar.gz files/"  # Generate CSV with SHA256 hashes"
   echo ""
   echo "Exit status: 0 on success; 1 when the archive was written but tar reported a problem"
-  echo "      with the files (some may be incomplete or missing in it); 2 on any failure, when"
+  echo "      with the files (some may be incomplete in it); 2 on any failure, when"
   echo "      nothing is written to the output names (a device or pipe output may have received"
   echo "      part of the archive). An interrupted run exits 128 plus the signal number."
   echo ""
@@ -286,12 +286,13 @@ split_open_command() {
 }
 
 # Turn the exit statuses of a tar pipeline (as PIPESTATUS lists them, tar's first) into
-# one: 0 when every command succeeded; 3 when GNU tar warned (exit 1: a file changed,
-# shrank or went away while it was read) and the rest succeeded, so the archive was
-# written but may hold some files incomplete or not at all; otherwise 1, naming the
-# command that failed. $1 names the commands, separated by spaces. Any other tar's
-# non-zero exit, and any other command that failed, is a failure. When several failed, the
-# last one is named: those before it may have failed only as it stopped reading (SIGPIPE).
+# one: 0 when every command succeeded; 3 when GNU tar warned (exit 1: a file changed
+# or shrank while it was read) and the rest succeeded, so the archive was written but may
+# hold some files incomplete (one that is gone is an error, exit 2, as tar gets every file
+# by name); otherwise 1, naming the command that failed. $1 names the commands, separated
+# by spaces. Any other tar's non-zero exit, and any other command that failed, is a
+# failure. When several failed, the last one is named: those before it may have failed only
+# as it stopped reading (SIGPIPE).
 pipeline_status() {
     local names=($1) tar_status=$2 i=1 s failed=""
     shift 2
@@ -4484,7 +4485,7 @@ if [ "${archive_status:-1}" -eq 0 ]; then
     if [ "$tar_warned" = true ]; then
         echo "⚠️  Archive created, but tar reported a problem with the files (see above): $output"
         echo "   Files that changed while tar read them may be incomplete in it (a file that shrank"
-        echo "   is padded with zeros), or missing. Run again once they are stable."
+        echo "   is padded with zeros). Run again once they are stable."
     else
         echo "✅ Archive created successfully: $output"
     fi
