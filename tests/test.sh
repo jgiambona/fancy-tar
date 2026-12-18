@@ -7599,17 +7599,41 @@ mkdir -p "$cpl/kdir"
 : > "$cpl/g*"
 : > "$cpl/gh"
 : > "$cpl/cafe"
+# Names with a : or =, a quote or a backslash (#176)
+mkdir "$cpl/my dir"
+: > "$cpl/my dir/a:b.txt"
+: > "$cpl/my dir/e=m:c.txt"
+: > "$cpl/q\"uote"
+: > "$cpl/quo'te"
+: > "$cpl/back\\slash"
 cat > "$cpl/check.sh" <<'EOF'
 source "$1"
 bad=0
-# want EXPECTED WORD... : complete the last WORD after the others
+# want EXPECTED WORD... : complete the last WORD after the others. The line has no space beside
+# a WORD that is : or =, as bash 4 and later split it there, unless $line gives another one.
+# $2 of the function is what readline replaces: the end of the word after an unquoted : or =
+line=""
 want() {
-  local expected="$1" got
+  local expected="$1" got w end glue=1
   shift
   COMP_WORDS=(fancy-tar "$@")
   COMP_CWORD=$#
+  COMP_LINE="fancy-tar "
+  for w in "$@"; do
+    case "$w" in
+      :|=) glue=1 ;;
+      *) [ -n "$glue" ] || COMP_LINE="$COMP_LINE "; glue="" ;;
+    esac
+    COMP_LINE="$COMP_LINE$w"
+  done
+  [ -z "$line" ] || COMP_LINE="$line"
+  case "$w" in
+    [\'\"]*) end="${w:1}" ;;
+    *\\[:=]*) end="$w" ;;
+    *) end="${w##*[:=]}" ;;
+  esac
   COMPREPLY=()
-  _fancy_tar
+  _fancy_tar fancy-tar "$end"
   got=$(printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort | tr '\n' '|')
   if [ "$got" != "$expected" ]; then
     echo "after [$*]: got [$got], expected [$expected]"
@@ -7671,6 +7695,48 @@ want 'key file.txt|' -o 'key\ f'
 want 'key file.txt|' -o "'key f"
 want 'g*|' -o 'g\*'
 want 'g*|' -o 'g*'
+# A : or = in a value: the word after it is part of the same value, and readline replaces only
+# what comes after it. As one word (bash 3.2) and split (bash 4 and later)
+want '|' --password ab:c
+want '|' --password ab : c
+want '|' --password ab = c
+want '|' --password = ab : c
+want '|' k : c --sel
+want 'b.txt|' -o 'my\ dir/a:'
+want 'b.txt|' -o 'my\ dir/a' :
+want 'b.txt|' 'my\ dir/a' : b
+both 'b.txt|' --key-file 'my\ dir/a:'
+want 'b.txt|' --key-file = 'my\ dir/a' :
+want 'm:c.txt|' --key-file = 'my\ dir/e' = m
+want 'c.txt|' --key-file = 'my\ dir/e' = m : c
+want 'my dir/a:b.txt|' -o 'my\ dir/a\:'
+want 'my dir/a:b.txt|' -o "'my dir/a:"
+# With spaces, a : or = is a word of its own
+line="fancy-tar --password : k"
+want 'kdir|key file.txt|' --password : k
+line=""
+# Quotes and backslashes are read as bash reads them
+want 'q"uote|' -o 'q\"u'
+want 'q"uote|' -o "'q\"u"
+want 'q"uote|' -o '"q\"u'
+want "quo'te|" -o "quo\\'t"
+want "quo'te|" -o "\"quo't"
+want 'back\slash|' -o 'back\\s'
+want 'back\slash|' -o "'back\\s"
+want 'key file.txt|' -o 'key" f'
+# With bash-completion: its function gives the words, and _filedir the names
+_filedir() { COMPREPLY=("${cur}FILES"); }
+_get_comp_words_by_ref() {
+  [ "$*" = "-n =: cur prev cword" ] || echo "unexpected: $*"
+  cur="$ref_cur" prev="$ref_prev" cword=2
+}
+ref_cur='d/a:b' ref_prev=--key-file
+want 'bFILES|' --key-file d/a : b
+ref_cur='--key-file=d/e=m' ref_prev=k
+want 'mFILES|' k --key-file = d/e = m
+ref_cur='ab:c' ref_prev=--password
+want '|' --password ab : c
+unset -f _filedir _get_comp_words_by_ref
 # A byte that is not valid in a UTF-8 locale is kept: the whole word is still matched (cafe
 # would match one cut short)
 if [ -n "$2" ]; then
