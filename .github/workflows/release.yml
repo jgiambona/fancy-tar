@@ -151,14 +151,15 @@ jobs:
         run: |
           TAG="v$VERSION"
           ASSETS=(dist/fancy-tar-${VERSION}.tar.gz dist/sha256.txt dist/*.rpm dist/*.deb)
+          # Replacing the files of a release would leave the formula with another tarball's hash,
+          # and a draft left by a failed run would never be published
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Error: there is a release or a draft for $TAG already. Delete it (the tag can stay) and run this job again."
+            exit 1
+          fi
           # Publishing the release starts homebrew.yml, which takes the tarball's hash: gh uploads
           # the assets first, and publishes the release when all are there
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            echo "::warning::$TAG already existed and its files were replaced: run the Update Homebrew Tap workflow for it again."
-          else
-            gh release create "$TAG" --title "fancy-tar $TAG" --notes-file release_notes.md "${ASSETS[@]}"
-          fi
+          gh release create "$TAG" --title "fancy-tar $TAG" --notes-file release_notes.md "${ASSETS[@]}"
 
       - name: 🧹 Cleanup
         run: rm -rf build
