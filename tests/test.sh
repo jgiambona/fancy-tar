@@ -7670,8 +7670,14 @@ want 'key file.txt|' -o 'key\ f'
 want 'key file.txt|' -o "'key f"
 want 'g*|' -o 'g\*'
 want 'g*|' -o 'g*'
-# A byte that is not valid in the locale (sed would drop the whole word, and every name match)
-want '|' -o "$(printf 'caf\351')"
+# A byte that is not valid in a UTF-8 locale is kept: the whole word is still matched
+utf8=$(locale -a 2>/dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1)
+if [ -n "$utf8" ]; then
+  export LC_ALL="$utf8"
+  want '|' -o "$(printf 'caf\351')"
+else
+  echo "no UTF-8 locale for the byte case" >&2
+fi
 exit "$bad"
 EOF
 cpl_file="$PWD/completions/fancy-tar.bash"

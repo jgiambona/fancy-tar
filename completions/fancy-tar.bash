@@ -11,10 +11,21 @@ _fancy_tar_files() {
     # the function itself does it)
     compopt -o filenames 2>/dev/null || compgen -f /non-existing-dir/ >/dev/null
     # The word as typed: without an opening quote, and without backslashes outside one
-    local word="$cur" name
-    case "$word" in
-      \'*|\"*) word="${word:1}" ;;
-      *) word=$(printf '%s' "$word" | LC_ALL=C sed 's/\\\(.\)/\1/g') ;;
+    # (by character in the shell's own locale, where a byte of one can be a backslash)
+    local word="" name i=0 c
+    case "$cur" in
+      \'*|\"*) word="${cur:1}" ;;
+      *)
+        while [ "$i" -lt "${#cur}" ]; do
+          c="${cur:i:1}"
+          if [ "$c" = "\\" ]; then
+            i=$((i + 1))
+            c="${cur:i:1}"
+          fi
+          word="$word$c"
+          i=$((i + 1))
+        done
+        ;;
     esac
     # (one name a line, as read: no word splitting or globbing of the names)
     while IFS= read -r name; do
