@@ -216,7 +216,6 @@ ftar [options] <files/directories>
 
 - `-o, --output <file>`    Specify output file name (a file, not a directory)
 - `-n`                     Create uncompressed tar archive
-- `-s`                     Use slower but better compression
 - `-x`, `--open-after`         Open the output folder when done (now supported on macOS and Linux)
 - `-t, --tree`            Show hierarchical file structure before archiving
 - `--no-recurse`          Do not include directory contents (shallow archive)
@@ -238,6 +237,8 @@ ftar [options] <files/directories>
 - `--include <pattern>`      Include only files matching the given pattern (can be used multiple times)
 - `--files-from <file>`      Read list of files to include from a file (one per line; supports glob patterns; directories are skipped, not walked; replaces any input arguments)
 - `--verbose`                Show each file being processed with file count display [001/234]
+- `-h`, `--help`             Show the help message
+- `-v`, `--version`          Show version information (only as the first argument)
 
 While it runs, fancy-tar builds the archive and every file it writes beside it (`.sha256`, manifest, split parts and their lists, `.gpg`) in a hidden `.fancy-tar.XXXXXX` directory next to the output, then moves them into place together: if any of them cannot be put in place, none is, and with `--force` the old files are kept. An existing file at any of those names counts as a conflict (rename, prompt or `--force`, as for the archive), and nothing is ever written through a symlink at one of them.
 
@@ -257,7 +258,6 @@ Some options are only available with certain compression methods. The table belo
 |-------------------------------|:----------:|:----:|:----:|
 | <a name="opt-output"></a><kbd>-o</kbd>, <kbd>--output</kbd>                |    ✅      | ✅   | ✅   |
 | <a name="opt-n"></a><kbd>-n</kbd> (no compression)         |    ✅      | ❌   | ❌   |
-| <a name="opt-s"></a><kbd>-s</kbd> (slower/better compression) | ✅      | ❌   | ❌   |
 | <a name="opt-x"></a><kbd>-x</kbd>, <kbd>--open-after</kbd> (open after)             |    ✅      | ✅   | ✅   |
 | <a name="opt-tree"></a><kbd>-t</kbd>, <kbd>--tree</kbd>                  |    ✅      | ✅   | ✅   |
 | <a name="opt-no-recurse"></a><kbd>--no-recurse</kbd>                |    ✅      | ✅   | ✅   |

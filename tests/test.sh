@@ -7692,6 +7692,56 @@ fi
 rm -rf "$cpl"
 fi
 
+if section short-options; then
+# Every place that lists fancy-tar's short options lists those it takes, and no others (#175)
+so="$TMP/short-options"
+mkdir -p "$so/dir"
+echo a > "$so/dir/a.txt"
+# One letter per line on stdin, to one line of sorted letters
+so_line() { LC_ALL=C sort -u | tr -d '\n'; }
+so_taken=$(
+  cd "$so" >/dev/null
+  for c in {a..z} {A..Z} {0..9}; do
+    so_out=$(bash "$script_path" "-$c" 2>&1 </dev/null) || true
+    [[ "$so_out" == *"Unknown option -$c"* ]] || echo "$c"
+  done | so_line
+)
+# so_check PLACE LETTERS
+so_check() {
+  if [ "$2" != "$so_taken" ] || [ -z "$2" ]; then
+    echo "❌ Short options in $1: [$2], but fancy-tar takes [$so_taken]"
+    FAILED=1
+  fi
+}
+so_check --help "$(bash "$script_path" --help | sed -n 's/^  -\([A-Za-z0-9]\)[ ,].*/\1/p' | so_line)"
+so_check "the man page" "$(sed -n -e 's/\\-/-/g' -e 's/^\.B -\([A-Za-z0-9]\)\(,.*\)\{0,1\}$/\1/p' docs/fancy-tar.1 | so_line)"
+so_check "the README" "$(sed -n 's/^- `-\([A-Za-z0-9]\)[`,].*/\1/p' README.md | so_line)"
+so_check "the zsh completion" "$(sed -n "s/^  '-\([A-Za-z0-9]\)\[.*/\1/p" completions/fancy-tar.zsh | so_line)"
+for c in fancy-tar fancytar ftar; do
+  so_check "the fish completion of $c" "$(sed -n "s/^complete -c $c -s \([A-Za-z0-9]\) .*/\1/p" completions/fancy-tar.fish | so_line)"
+done
+so_check "the bash completion" "$(
+  source completions/fancy-tar.bash
+  COMP_WORDS=(fancy-tar -) COMP_CWORD=1
+  _fancy_tar
+  printf '%s\n' "${COMPREPLY[@]}" | sed -n 's/^-\([A-Za-z0-9]\)$/\1/p' | so_line
+)"
+# With -s, zsh offers to join short options (-nf), which fancy-tar does not take
+if grep -q '_arguments.* -s' completions/fancy-tar.zsh; then
+  echo "❌ The zsh completion joins short options"
+  FAILED=1
+fi
+# -t shows the tree, as --tree does, and makes the archive
+for c in -t --tree; do
+  so_status=0
+  (cd "$so" && bash "$script_path" "$c" dir -o "x$c.tar") > "$so/out$c" 2>&1 </dev/null || so_status=$?
+  if [ "$so_status" -ne 0 ] || [ ! -s "$so/x$c.tar" ] || ! grep -q '^  *a\.txt$' "$so/out$c"; then
+    echo "❌ $c did not show the tree and make the archive (exit $so_status)"
+    FAILED=1
+  fi
+done
+fi
+
 # Final cleanup
 cleanup
 echo
