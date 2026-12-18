@@ -7839,6 +7839,70 @@ for c in -t --tree; do
 done
 fi
 
+if section tree; then
+# --tree prints each directory once, with its files below it (#178)
+tv="$TMP/tree-view"
+mkdir -p "$tv/dir/left/deep" "$tv/dir/right"
+echo a > "$tv/dir/left/report.txt"
+echo b > "$tv/dir/right/report.txt"
+echo c > "$tv/dir/left/deep/c.txt"
+echo t > "$tv/top.txt"
+tv_odd=$(printf 'odd\033[31m\302\233 \303\251.txt')
+echo o > "$tv/dir/$tv_odd"
+# tv_tree ARG...: the tree fancy-tar prints for these arguments
+tv_tree() {
+  (cd "$tv" && bash "$script_path" --tree -n "$@" -o tree.tar --force 2>/dev/null </dev/null) \
+    | LC_ALL=C sed -n '/File structure:$/,/^$/p' | sed -e 1d -e '$d'
+}
+# tv_check WHAT EXPECTED ACTUAL
+tv_check() {
+  if [ "$2" != "$3" ]; then
+    echo "❌ --tree with $1 printed:"
+    printf '%s\n' "$3" | cat -v
+    FAILED=1
+  fi
+}
+# Files given as arguments, whose order is known
+tv_check "files" "  top.txt
+  dir/
+    left/
+      report.txt
+      deep/
+        c.txt
+    right/
+      report.txt
+  ./
+    top.txt" "$(tv_tree top.txt dir/left/report.txt dir/left/deep/c.txt dir//right/report.txt ./top.txt)"
+# The same part of a path in another directory is another directory
+mkdir -p "$tv/x/same" "$tv/y/same"
+echo 1 > "$tv/x/same/f"
+echo 2 > "$tv/y/same/f"
+tv_check "directories of the same name" "  x/
+    same/
+      f
+  y/
+    same/
+      f" "$(tv_tree x y)"
+# Control characters cannot reach the terminal; other bytes are as they are
+tv_check "an odd name" "  dir/
+    $(printf 'odd?[31m? \303\251.txt')" "$(tv_tree "dir/$tv_odd")"
+# (and two directories are not taken for one when they are then shown alike)
+tv_tab=$(printf 'a\tb')
+mkdir -p "$tv/$tv_tab" "$tv/a?b"
+echo 1 > "$tv/$tv_tab/1"
+echo 2 > "$tv/a?b/2"
+tv_check "directories shown alike" "  a?b/
+    1
+  a?b/
+    2" "$(tv_tree "$tv_tab/1" 'a?b/2')"
+# In a directory the order is find's: each directory is there once, and each file below its own
+tv_out=$(tv_tree dir)
+tv_check "a directory, sorted," "$(printf '%s\n' '  dir/' '    left/' '    right/' '      report.txt' \
+  '      report.txt' '      deep/' '        c.txt' "    $(printf 'odd?[31m? \303\251.txt')" | LC_ALL=C sort)" \
+  "$(printf '%s\n' "$tv_out" | LC_ALL=C sort)"
+tv_check "a directory, below right/," '      report.txt' "$(printf '%s\n' "$tv_out" | LC_ALL=C sed -n '/right\/$/{n;p;}')"
+fi
+
 # Final cleanup
 cleanup
 echo
