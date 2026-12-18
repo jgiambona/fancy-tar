@@ -7598,6 +7598,7 @@ mkdir -p "$cpl/kdir"
 : > "$cpl/key file.txt"
 : > "$cpl/g*"
 : > "$cpl/gh"
+: > "$cpl/cafe"
 cat > "$cpl/check.sh" <<'EOF'
 source "$1"
 bad=0
@@ -7670,19 +7671,19 @@ want 'key file.txt|' -o 'key\ f'
 want 'key file.txt|' -o "'key f"
 want 'g*|' -o 'g\*'
 want 'g*|' -o 'g*'
-# A byte that is not valid in a UTF-8 locale is kept: the whole word is still matched
-utf8=$(locale -a 2>/dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1)
-if [ -n "$utf8" ]; then
-  export LC_ALL="$utf8"
+# A byte that is not valid in a UTF-8 locale is kept: the whole word is still matched (cafe
+# would match one cut short)
+if [ -n "$2" ]; then
+  export LC_ALL="$2"
   want '|' -o "$(printf 'caf\351')"
-else
-  echo "no UTF-8 locale for the byte case" >&2
 fi
 exit "$bad"
 EOF
 cpl_file="$PWD/completions/fancy-tar.bash"
+cpl_utf8=$(locale -a 2>/dev/null | grep -iE '\.utf-?8$' | head -n 1 || true)
+[ -n "$cpl_utf8" ] || echo "ℹ️  Skipped the byte case of the bash completion test (no UTF-8 locale)"
 cpl_status=0
-cpl_out=$(cd "$cpl" && "$BASH" check.sh "$cpl_file" 2>&1 </dev/null) || cpl_status=$?
+cpl_out=$(cd "$cpl" && "$BASH" check.sh "$cpl_file" "$cpl_utf8" 2>&1 </dev/null) || cpl_status=$?
 if [ "$cpl_status" -ne 0 ]; then
   echo "❌ Bash completion test failed"
   printf '%s\n' "$cpl_out" | head -20
