@@ -7620,19 +7620,30 @@ both() {
   want "$1" "$2=$3"
   want "$1" "$2" = "$3"
 }
+if [ "$(complete -p fancy-tar fancytar ftar 2>&1)" != "$(printf 'complete -F _fancy_tar %s\n' fancy-tar fancytar ftar)" ]; then
+  echo "not registered: $(complete -p fancy-tar fancytar ftar 2>&1)"
+  bad=1
+fi
 _filedir() { COMPREPLY=("FILES:$cur"); }
-for opt in -o --output --key-file --files-from --exclude --include; do
+for opt in -o --output --key-file --files-from; do
   want 'FILES:k|' "$opt" k
   want 'FILES:|' "$opt" ""
 done
-for opt in --key-file --files-from --exclude --include; do
+for opt in --key-file --files-from; do
   both 'FILES:k|' "$opt" k
 done
-want '|' --password ""
-want '|' --password --he
-both '|' --password ""
+# Nothing for a password or a pattern
+for opt in --password --exclude --include; do
+  want '|' "$opt" ""
+  want '|' "$opt" --he
+  both '|' "$opt" ""
+done
 want 'csv|csvhash|' --manifest c
+# (gpg here lists one key)
+gpg() { printf 'tru::1:0:0:3:1:5\npub:u:255:22:ABCD0123ABCD0123:1:::u:::scESC:\n'; }
+want 'ABCD0123ABCD0123|' --recipient A
 want '|' --recipient --he
+unset -f gpg
 both '7|' --compression 7
 both 'pigz|' --use pi
 both '100M|1G|' --split-size 1
@@ -7642,6 +7653,10 @@ both '|' --manifest c
 want 'FILES:k|' --7z k
 want 'FILES:k|' k
 want '--help|' --he
+# --version, -v and --self-test only as the first word, where the script takes them
+want '--self-test|' --sel
+want '|' k --sel
+want '|' k --vers
 want '--encrypt|--encrypt=|' --enc
 # A lone --name= comes with its values, so that no space is put after the =
 want '--compression=0|--compression=1|--compression=2|--compression=3|--compression=4|--compression=5|--compression=6|--compression=7|--compression=8|--compression=9|' --com

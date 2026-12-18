@@ -59,10 +59,11 @@ _fancy_tar() {
       COMPREPLY=( $(compgen -W "$(_fancy_tar_values "$opt")" -- "$cur") )
       return 0
       ;;
-    --password=)
+    --password=|--exclude=|--include=)
+      # (a pattern: a path completed here would not be matched as given)
       return 0
       ;;
-    --key-file=|--files-from=|--exclude=|--include=)
+    --key-file=|--files-from=)
       _fancy_tar_files
       return 0
       ;;
@@ -74,11 +75,11 @@ _fancy_tar() {
 
   # An option that takes its value as the next word
   case "$prev" in
-    -o|--output|--key-file|--files-from|--exclude|--include)
+    -o|--output|--key-file|--files-from)
       _fancy_tar_files
       return 0
       ;;
-    --password)
+    --password|--exclude|--include)
       return 0
       ;;
     --recipient)
@@ -93,7 +94,7 @@ _fancy_tar() {
 
   case "$cur" in
     -*)
-      COMPREPLY=( $(compgen -W "-o --output -n -x --open-after --tree --no-recursion --no-recurse --no-prompt --hash --verify --encrypt --encrypt= --recipient --password --key-file --zip --7z --compression= --use= --split-size= --manifest --exclude --include --files-from --print-filename --verbose -f --force -h --help -v --version --self-test" -- "$cur") )
+      COMPREPLY=( $(compgen -W "-o --output -n -x --open-after --tree --no-recursion --no-recurse --no-prompt --hash --verify --encrypt --encrypt= --recipient --password --key-file --zip --7z --compression= --use= --split-size= --manifest --exclude --include --files-from --print-filename --verbose -f --force -h --help $([ "$COMP_CWORD" -eq 1 ] && echo "-v --version --self-test")" -- "$cur") )
       # A lone --name= is offered with each of its values, so that the line gets --name=
       # with no space after it (bash 3.2 has no compopt -o nospace)
       if [ "${#COMPREPLY[@]}" -eq 1 ] && [[ "${COMPREPLY[0]}" == *= ]]; then
