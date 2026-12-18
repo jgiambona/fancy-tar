@@ -7596,6 +7596,8 @@ if section completion; then
 cpl="$TMP/completion"
 mkdir -p "$cpl/kdir"
 : > "$cpl/key file.txt"
+: > "$cpl/g*"
+: > "$cpl/gh"
 cat > "$cpl/check.sh" <<'EOF'
 source "$1"
 bad=0
@@ -7607,7 +7609,7 @@ want() {
   COMP_CWORD=$#
   COMPREPLY=()
   _fancy_tar
-  got=$(printf '%s\n' "${COMPREPLY[@]}" | sort | tr '\n' '|')
+  got=$(printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort | tr '\n' '|')
   if [ "$got" != "$expected" ]; then
     echo "after [$*]: got [$got], expected [$expected]"
     bad=1
@@ -7641,11 +7643,18 @@ want 'FILES:k|' --7z k
 want 'FILES:k|' k
 want '--help|' --he
 want '--encrypt|--encrypt=|' --enc
+# A lone --name= comes with its values, so that no space is put after the =
+want '--compression=0|--compression=1|--compression=2|--compression=3|--compression=4|--compression=5|--compression=6|--compression=7|--compression=8|--compression=9|' --com
 # Without bash-completion
 unset -f _filedir
 want 'kdir|key file.txt|' -o k
 both 'kdir|key file.txt|' --key-file k
 want 'kdir|key file.txt|' k
+# The word as typed, with a backslash or a quote; a * in it is not a pattern
+want 'key file.txt|' -o 'key\ f'
+want 'key file.txt|' -o "'key f"
+want 'g*|' -o 'g\*'
+want 'g*|' -o 'g*'
 exit "$bad"
 EOF
 cpl_file="$PWD/completions/fancy-tar.bash"

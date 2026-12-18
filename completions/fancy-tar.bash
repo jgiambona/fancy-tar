@@ -10,9 +10,27 @@ _fancy_tar_files() {
     # Quote the names and mark directories (bash 3.2 has no compopt: there compgen -f in
     # the function itself does it)
     compopt -o filenames 2>/dev/null || compgen -f /non-existing-dir/ >/dev/null
-    local IFS=$'\n'
-    COMPREPLY=( $(compgen -f -- "$cur") )
+    # The word as typed: without an opening quote, and without backslashes outside one
+    local word="$cur" name
+    case "$word" in
+      \'*|\"*) word="${word:1}" ;;
+      *) word=$(printf '%s' "$word" | sed 's/\\\(.\)/\1/g') ;;
+    esac
+    # (one name a line, as read: no word splitting or globbing of the names)
+    while IFS= read -r name; do
+      COMPREPLY+=("$name")
+    done < <(compgen -f -- "$word")
   fi
+}
+
+# Print the values of option $1, given as --name=VALUE
+_fancy_tar_values() {
+  case "$1" in
+    --compression=) echo "0 1 2 3 4 5 6 7 8 9" ;;
+    --use=) echo "gzip pigz bzip2 pbzip2 lbzip2 xz pxz" ;;
+    --split-size=) echo "100M 500M 1G 2G 5G" ;;
+    --encrypt=) echo "gpg openssl" ;;
+  esac
 }
 
 _fancy_tar() {
@@ -37,20 +55,8 @@ _fancy_tar() {
   case "$opt" in
     "")
       ;;
-    --compression=)
-      COMPREPLY=( $(compgen -W "0 1 2 3 4 5 6 7 8 9" -- "$cur") )
-      return 0
-      ;;
-    --use=)
-      COMPREPLY=( $(compgen -W "gzip pigz bzip2 pbzip2 lbzip2 xz pxz" -- "$cur") )
-      return 0
-      ;;
-    --split-size=)
-      COMPREPLY=( $(compgen -W "100M 500M 1G 2G 5G" -- "$cur") )
-      return 0
-      ;;
-    --encrypt=)
-      COMPREPLY=( $(compgen -W "gpg openssl" -- "$cur") )
+    --compression=|--use=|--split-size=|--encrypt=)
+      COMPREPLY=( $(compgen -W "$(_fancy_tar_values "$opt")" -- "$cur") )
       return 0
       ;;
     --password=)
@@ -88,9 +94,11 @@ _fancy_tar() {
   case "$cur" in
     -*)
       COMPREPLY=( $(compgen -W "-o --output -n -x --open-after --tree --no-recursion --no-recurse --no-prompt --hash --verify --encrypt --encrypt= --recipient --password --key-file --zip --7z --compression= --use= --split-size= --manifest --exclude --include --files-from --print-filename --verbose -f --force -h --help -v --version --self-test" -- "$cur") )
-      # No space after --name=, where the value follows (bash 4 and later)
+      # A lone --name= is offered with each of its values, so that the line gets --name=
+      # with no space after it (bash 3.2 has no compopt -o nospace)
       if [ "${#COMPREPLY[@]}" -eq 1 ] && [[ "${COMPREPLY[0]}" == *= ]]; then
-        compopt -o nospace 2>/dev/null
+        opt="${COMPREPLY[0]}"
+        COMPREPLY=( $(compgen -P "$opt" -W "$(_fancy_tar_values "$opt")") )
       fi
       ;;
     *)
