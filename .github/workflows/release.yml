@@ -154,7 +154,8 @@ jobs:
           # Replacing the files of a release would leave the formula with another tarball's hash,
           # and a draft left by a failed run would never be published
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Error: there is a release or a draft for $TAG already. Delete it (the tag can stay) and run this job again."
+            echo "Error: there is a release for $TAG already; nothing was changed. If it is only a draft that a"
+            echo "       failed run left, delete the draft and run this job again."
             exit 1
           fi
           # Publishing the release starts homebrew.yml, which takes the tarball's hash: gh uploads
