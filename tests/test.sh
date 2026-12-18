@@ -7589,6 +7589,109 @@ EOF
 rm -rf "$vb"
 fi
 
+if section completion; then
+# Bash completion completes the value after an option that takes one (#172), in the word after
+# it and after --name=, with and without the bash-completion package's _filedir. Bash 3.2 keeps
+# --name=VALUE as one word and later versions split it at the =: both are given here.
+cpl="$TMP/completion"
+mkdir -p "$cpl/kdir"
+: > "$cpl/key file.txt"
+: > "$cpl/g*"
+: > "$cpl/gh"
+: > "$cpl/cafe"
+cat > "$cpl/check.sh" <<'EOF'
+source "$1"
+bad=0
+# want EXPECTED WORD... : complete the last WORD after the others
+want() {
+  local expected="$1" got
+  shift
+  COMP_WORDS=(fancy-tar "$@")
+  COMP_CWORD=$#
+  COMPREPLY=()
+  _fancy_tar
+  got=$(printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort | tr '\n' '|')
+  if [ "$got" != "$expected" ]; then
+    echo "after [$*]: got [$got], expected [$expected]"
+    bad=1
+  fi
+}
+# both EXPECTED --name VALUE: --name=VALUE as one word and split at the =
+both() {
+  want "$1" "$2=$3"
+  want "$1" "$2" = "$3"
+}
+if [ "$(complete -p fancy-tar fancytar ftar 2>&1)" != "$(printf 'complete -F _fancy_tar %s\n' fancy-tar fancytar ftar)" ]; then
+  echo "not registered: $(complete -p fancy-tar fancytar ftar 2>&1)"
+  bad=1
+fi
+_filedir() { COMPREPLY=("FILES:$cur"); }
+for opt in -o --output --key-file --files-from; do
+  want 'FILES:k|' "$opt" k
+  want 'FILES:|' "$opt" ""
+done
+for opt in --key-file --files-from; do
+  both 'FILES:k|' "$opt" k
+done
+# Nothing for a password or a pattern
+for opt in --password --exclude --include; do
+  want '|' "$opt" ""
+  want '|' "$opt" --he
+  both '|' "$opt" ""
+done
+want 'csv|csvhash|' --manifest c
+# (gpg here lists one key)
+gpg() { printf 'tru::1:0:0:3:1:5\npub:u:255:22:ABCD0123ABCD0123:1:::u:::scESC:\n'; }
+want 'ABCD0123ABCD0123|' --recipient A
+want '|' --recipient --he
+unset -f gpg
+both '7|' --compression 7
+both 'pigz|' --use pi
+both '100M|1G|' --split-size 1
+both 'openssl|' --encrypt o
+want 'gpg|openssl|' --encrypt =
+both '|' --manifest c
+want 'FILES:k|' --7z k
+want 'FILES:k|' k
+want '--help|' --he
+# --version, -v and --self-test only as the first word, where the script takes them
+want '--self-test|' --sel
+want '|' k --sel
+want '|' k --vers
+want '--encrypt|--encrypt=|' --enc
+# A lone --name= comes with its values, so that no space is put after the =
+want '--compression=0|--compression=1|--compression=2|--compression=3|--compression=4|--compression=5|--compression=6|--compression=7|--compression=8|--compression=9|' --com
+# Without bash-completion
+unset -f _filedir
+want 'kdir|key file.txt|' -o k
+both 'kdir|key file.txt|' --key-file k
+want 'kdir|key file.txt|' k
+# The word as typed, with a backslash or a quote; a * in it is not a pattern
+want 'key file.txt|' -o 'key\ f'
+want 'key file.txt|' -o "'key f"
+want 'g*|' -o 'g\*'
+want 'g*|' -o 'g*'
+# A byte that is not valid in a UTF-8 locale is kept: the whole word is still matched (cafe
+# would match one cut short)
+if [ -n "$2" ]; then
+  export LC_ALL="$2"
+  want '|' -o "$(printf 'caf\351')"
+fi
+exit "$bad"
+EOF
+cpl_file="$PWD/completions/fancy-tar.bash"
+cpl_utf8=$(locale -a 2>/dev/null | grep -iE '\.utf-?8$' | head -n 1 || true)
+[ -n "$cpl_utf8" ] || echo "ℹ️  Skipped the byte case of the bash completion test (no UTF-8 locale)"
+cpl_status=0
+cpl_out=$(cd "$cpl" && "$BASH" check.sh "$cpl_file" "$cpl_utf8" 2>&1 </dev/null) || cpl_status=$?
+if [ "$cpl_status" -ne 0 ]; then
+  echo "❌ Bash completion test failed"
+  printf '%s\n' "$cpl_out" | head -20
+  FAILED=1
+fi
+rm -rf "$cpl"
+fi
+
 # Final cleanup
 cleanup
 echo
