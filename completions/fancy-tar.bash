@@ -25,7 +25,7 @@ _fancy_tar_unquote() {
 
 # Complete file names for the word $cur, of which readline replaces only the end $1
 _fancy_tar_files() {
-  local word plain start name i
+  local word plain start name names=()
   if declare -F _filedir >/dev/null; then
     _filedir
   else
@@ -49,26 +49,32 @@ _fancy_tar_files() {
   # Readline takes the word to start after an unquoted : or =, so leave out what is before it
   if [[ "$cur" == *"$1" ]]; then
     _fancy_tar_unquote "${cur%"$1"}"
-    for ((i = 0; i < ${#COMPREPLY[@]}; i++)); do
-      COMPREPLY[i]="${COMPREPLY[i]#"$word"}"
+    for name in "${COMPREPLY[@]}"; do
+      # (nothing is left of a name already typed in full: readline would put a / after it)
+      [ "$name" = "$word" ] || names+=("${name#"$word"}")
     done
+    COMPREPLY=("${names[@]}")
   fi
 }
 
-# Set cur, prev and cword with the words that bash 4 and later split at : and = joined again
+# Set cur (up to the cursor), prev and cword with the words that bash 4 and later split at :
+# and = joined again
 _fancy_tar_words() {
   if declare -F _get_comp_words_by_ref >/dev/null; then
     _get_comp_words_by_ref -n =: cur prev cword
     return
   fi
-  local i w rest line="$COMP_LINE"
+  local i w rest line="${COMP_LINE:0:COMP_POINT}"
   cword=-1
   for ((i = 0; i <= COMP_CWORD; i++)); do
     w="${COMP_WORDS[i]}"
     rest="${line#"${line%%[![:space:]]*}"}"
-    # Joined: no space before it, and it or the word before is the : or = itself
+    # The word at the cursor can go on after it
+    [[ "$w" != "$rest"* ]] || w="$rest"
+    # Joined: no space before it, and it or the word before starts with the : or = (a quote
+    # right after one is in the same word)
     if [ "$i" -gt 0 ] && [ "$rest" = "$line" ] &&
-       { [[ "$w" != *[!:=]* ]] || [[ "${COMP_WORDS[i-1]}" != *[!:=]* ]]; }; then
+       { [[ "$w" == [:=]* ]] || [[ "${COMP_WORDS[i-1]}" == [:=]* ]]; }; then
       cur="$cur$w"
     else
       prev="$cur"

@@ -7602,6 +7602,7 @@ mkdir -p "$cpl/kdir"
 # Names with a : or =, a quote or a backslash (#176)
 mkdir "$cpl/my dir"
 : > "$cpl/my dir/a:b.txt"
+: > "$cpl/my dir/z="
 : > "$cpl/my dir/e=m:c.txt"
 : > "$cpl/q\"uote"
 : > "$cpl/quo'te"
@@ -7612,7 +7613,9 @@ bad=0
 # want EXPECTED WORD... : complete the last WORD after the others. The line has no space beside
 # a WORD that is : or =, as bash 4 and later split it there, unless $line gives another one.
 # $2 of the function is what readline replaces: the end of the word after an unquoted : or =
+# The cursor is $after characters before the end of the line.
 line=""
+after=0
 want() {
   local expected="$1" got w end glue=1
   shift
@@ -7627,6 +7630,8 @@ want() {
     COMP_LINE="$COMP_LINE$w"
   done
   [ -z "$line" ] || COMP_LINE="$line"
+  COMP_POINT=$((${#COMP_LINE} - after))
+  w="${w:0:${#w}-after}"
   case "$w" in
     [\'\"]*) end="${w:1}" ;;
     *\\[:=]*) end="$w" ;;
@@ -7711,6 +7716,16 @@ want 'm:c.txt|' --key-file = 'my\ dir/e' = m
 want 'c.txt|' --key-file = 'my\ dir/e' = m : c
 want 'my dir/a:b.txt|' -o 'my\ dir/a\:'
 want 'my dir/a:b.txt|' -o "'my dir/a:"
+# Nothing for a name typed in full (what is left to insert is empty)
+want '|' -o 'my\ dir/z' =
+# Only what is before the cursor counts
+after=2
+want 'b.txt|' -o 'my\ dir/a' : b.t
+want 'kdir|key file.txt|' -o kxx
+after=0
+# Bash splits ="ab: into =" and ab:
+line='fancy-tar --password="cafe'
+want '|' --password '="' cafe
 # With spaces, a : or = is a word of its own
 line="fancy-tar --password : k"
 want 'kdir|key file.txt|' --password : k
@@ -7727,7 +7742,7 @@ want 'key file.txt|' -o 'key" f'
 # With bash-completion: its function gives the words, and _filedir the names
 _filedir() { COMPREPLY=("${cur}FILES"); }
 _get_comp_words_by_ref() {
-  [ "$*" = "-n =: cur prev cword" ] || echo "unexpected: $*"
+  [ "$*" = "-n =: cur prev cword" ] || { echo "unexpected: $*"; bad=1; }
   cur="$ref_cur" prev="$ref_prev" cword=2
 }
 ref_cur='d/a:b' ref_prev=--key-file
