@@ -4246,20 +4246,30 @@ publish_staged() {
     return 0
 }
 
-# Show tree view if requested
+# Show tree view if requested: each directory once, with what is in it below it, in the order
+# the files are archived (FILTERED_FILES holds files only). Control characters in a name are
+# shown as ?, as in archiver_errors.
 if [ "$show_tree" = true ]; then
     echo "📂 File structure:"
-    for file in "${FILTERED_FILES[@]}"; do
-        if [ -d "$file" ]; then
-            if [ "$no_recurse" = true ]; then
-                find "$file" -maxdepth 1 -type f | sed 's/[^/]*\//  /'
-            else
-                find "$file" -type f | sed 's/[^/]*\//  /g'
-            fi
-        else
-            echo "  ${file##*/}"
-        fi
-    done
+    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C tr '\000-\011\013-\037\177' '?' | LC_ALL=C awk '
+        {
+            gsub(/\302[\200-\237]/, "?")
+            gsub(/\/\/+/, "/")
+            depth = split($0, part, "/")
+            indent = "  "
+            # A directory the file before is in too has been printed
+            shared = 1
+            for (i = 1; i < depth; i++) {
+                if (!shared || i >= last_depth || part[i] "" != last[i] "") {
+                    shared = 0
+                    print indent part[i] "/"
+                    last[i] = part[i]
+                }
+                indent = indent "  "
+            }
+            print indent part[depth]
+            last_depth = depth
+        }'
     echo
 fi
 
