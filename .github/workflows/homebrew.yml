@@ -14,7 +14,11 @@ jobs:
 
       - name: 📦 Download tarball
         run: |
-          curl -L -o fancy-tar-${VERSION}.tar.gz https://github.com/jgiambona/fancy-tar/releases/download/v${VERSION}/fancy-tar-${VERSION}.tar.gz
+          URL=https://github.com/jgiambona/fancy-tar/releases/download/v${VERSION}
+          curl -fL -o fancy-tar-${VERSION}.tar.gz $URL/fancy-tar-${VERSION}.tar.gz
+          # The release's own checksum file: stop if the tarball is not the one it names
+          curl -fL -o release-sha256.txt $URL/sha256.txt
+          shasum -a 256 -c release-sha256.txt
           shasum -a 256 fancy-tar-${VERSION}.tar.gz | awk '{print $1}' > sha256.txt
 
       - name: 🛠 Clone tap repository

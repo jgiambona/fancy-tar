@@ -52,9 +52,6 @@ jobs:
   package:
     needs: check-version
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
 
     steps:
       - name: 📦 Checkout repository
@@ -114,8 +111,8 @@ jobs:
           cd build/fancy-tar-${VERSION}
           dch -v ${VERSION}-1 "Release v${VERSION}"
           
-          # Build the package
-          dpkg-buildpackage -us -uc -a${{ matrix.arch }}
+          # Build the package (for all architectures, as the RPM is)
+          dpkg-buildpackage -us -uc
           
           # Copy the built package to dist directory
           cd ..
@@ -131,9 +128,13 @@ jobs:
         run: |
           echo "## fancy-tar ${VERSION}" > release_notes.md
           echo "" >> release_notes.md
-          echo "### Changes" >> release_notes.md
-          echo "" >> release_notes.md
-          git log --pretty=format:"- %s" $(git describe --tags --abbrev=0)..HEAD >> release_notes.md
+          # This version's section of the changelog, without its heading
+          awk -v v="[${VERSION}]" '/^## \[/ { p = ($2 == v); next } p' CHANGELOG.md > changes.md
+          if ! grep -q '^- ' changes.md; then
+            echo "Error: CHANGELOG.md has no entries for ${VERSION}"
+            exit 1
+          fi
+          cat changes.md >> release_notes.md
           echo "" >> release_notes.md
           echo "### Packages" >> release_notes.md
           echo "" >> release_notes.md
@@ -144,24 +145,22 @@ jobs:
       - name: 🛠 Install GitHub CLI
         run: sudo apt-get install -y gh
 
-      - name: 🛠 Ensure GitHub release exists
+      - name: 📤 Publish GitHub release with its assets
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           TAG="v$VERSION"
-          gh release view "$TAG" || gh release create "$TAG" --title "fancy-tar $TAG" --notes-file release_notes.md
-
-      - name: 📤 Upload release assets using GitHub CLI
-        env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
-        run: |
-          TAG="v$VERSION"
-          gh release upload "$TAG" \
-            dist/fancy-tar-${VERSION}.tar.gz \
-            dist/sha256.txt \
-            dist/*.rpm \
-            dist/*.deb \
-            --clobber
+          ASSETS=(dist/fancy-tar-${VERSION}.tar.gz dist/sha256.txt dist/*.rpm dist/*.deb)
+          # Replacing the files of a release would leave the formula with another tarball's hash,
+          # and a draft left by a failed run would never be published
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Error: there is a release for $TAG already; nothing was changed. If it is only a draft that a"
+            echo "       failed run left, delete the draft and run this job again."
+            exit 1
+          fi
+          # Publishing the release starts homebrew.yml, which takes the tarball's hash: gh uploads
+          # the assets first, and publishes the release when all are there
+          gh release create "$TAG" --title "fancy-tar $TAG" --notes-file release_notes.md "${ASSETS[@]}"
 
       - name: 🧹 Cleanup
         run: rm -rf build
