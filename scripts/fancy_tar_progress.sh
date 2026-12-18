@@ -3149,8 +3149,16 @@ make_run_directory() {
 # once run_dir is set: without them bash runs the EXIT trap at once, where with them it would
 # wait for find to finish. The QUIT trap stays, as without it bash runs no EXIT trap; Ctrl-\
 # ends find too.)
+#
+# Only this shell may do that. In bash 5.1, a background command that gets a signal right after
+# it is started can still run the traps of the shell that started it. (bash 3.2 has no BASHPID:
+# there the two are always the same, and its background commands were not seen to do this.)
+main_shell="$BASHPID"
+in_main_shell() {
+    [ "$BASHPID" = "$main_shell" ]
+}
 run_dir=""
-trap 'trap "" INT TERM HUP QUIT; rm -rf -- "$run_dir"' EXIT
+trap 'trap "" INT TERM HUP QUIT; ! in_main_shell || rm -rf -- "$run_dir"' EXIT
 # The absolute path, which never starts with a dash, as one under a relative TMPDIR could
 if ! make_run_directory run_dir || ! run_dir_absolute=$(CDPATH='' cd -- "$run_dir" && pwd -P); then
     echo "Error: Could not create a temporary directory."
@@ -3937,7 +3945,7 @@ job_running=false
 starting=""
 if [ "$output_is_stream" != true ]; then
     # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
-    trap 'trap "" INT TERM HUP QUIT; rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
+    trap 'trap "" INT TERM HUP QUIT; if in_main_shell; then rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"; fi' EXIT
     if ! make_run_directory stage "$stage_parent/.fancy-tar.XXXXXX"; then
         echo "Error: Cannot create a working directory in '$stage_parent'."
         exit 2
@@ -4620,9 +4628,11 @@ show_job() {
 # On exit, also remove the staging directory and anything left in it, and take back what an
 # interrupted publish put in place
 cleanup_on_exit() {
+    local status=$?
+    in_main_shell || return 0
     # bash ends the run when it cannot start a process. Its status for that differs by version and
     # can be that of Ctrl-C, but $! has not changed. (2: the job's output could not be opened.)
-    if [ "$?" -ne 2 ] && [ "$starting" = "before:$!" ]; then
+    if [ "$status" -ne 2 ] && [ "$starting" = "before:$!" ]; then
         echo "Error: Could not start a process: too many are running."
     fi
     # A second signal must not end the cleanup early, nor Ctrl-Z hold it up
