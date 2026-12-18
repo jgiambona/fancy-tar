@@ -7589,6 +7589,76 @@ EOF
 rm -rf "$vb"
 fi
 
+if section completion; then
+# Bash completion completes the value after an option that takes one (#172), in the word after
+# it and after --name=, with and without the bash-completion package's _filedir. Bash 3.2 keeps
+# --name=VALUE as one word and later versions split it at the =: both are given here.
+cpl="$TMP/completion"
+mkdir -p "$cpl/kdir"
+: > "$cpl/key file.txt"
+cat > "$cpl/check.sh" <<'EOF'
+source "$1"
+bad=0
+# want EXPECTED WORD... : complete the last WORD after the others
+want() {
+  local expected="$1" got
+  shift
+  COMP_WORDS=(fancy-tar "$@")
+  COMP_CWORD=$#
+  COMPREPLY=()
+  _fancy_tar
+  got=$(printf '%s\n' "${COMPREPLY[@]}" | sort | tr '\n' '|')
+  if [ "$got" != "$expected" ]; then
+    echo "after [$*]: got [$got], expected [$expected]"
+    bad=1
+  fi
+}
+# both EXPECTED --name VALUE: --name=VALUE as one word and split at the =
+both() {
+  want "$1" "$2=$3"
+  want "$1" "$2" = "$3"
+}
+_filedir() { COMPREPLY=("FILES:$cur"); }
+for opt in -o --output --key-file --files-from --exclude --include; do
+  want 'FILES:k|' "$opt" k
+  want 'FILES:|' "$opt" ""
+done
+for opt in --key-file --files-from --exclude --include; do
+  both 'FILES:k|' "$opt" k
+done
+want '|' --password ""
+want '|' --password --he
+both '|' --password ""
+want 'csv|csvhash|' --manifest c
+want '|' --recipient --he
+both '7|' --compression 7
+both 'pigz|' --use pi
+both '100M|1G|' --split-size 1
+both 'openssl|' --encrypt o
+want 'gpg|openssl|' --encrypt =
+both '|' --manifest c
+want 'FILES:k|' --7z k
+want 'FILES:k|' k
+want '--help|' --he
+want '--encrypt|--encrypt=|' --enc
+# Without bash-completion
+unset -f _filedir
+want 'kdir|key file.txt|' -o k
+both 'kdir|key file.txt|' --key-file k
+want 'kdir|key file.txt|' k
+exit "$bad"
+EOF
+cpl_file="$PWD/completions/fancy-tar.bash"
+cpl_status=0
+cpl_out=$(cd "$cpl" && "$BASH" check.sh "$cpl_file" 2>&1 </dev/null) || cpl_status=$?
+if [ "$cpl_status" -ne 0 ]; then
+  echo "❌ Bash completion test failed"
+  printf '%s\n' "$cpl_out" | head -20
+  FAILED=1
+fi
+rm -rf "$cpl"
+fi
+
 # Final cleanup
 cleanup
 echo
