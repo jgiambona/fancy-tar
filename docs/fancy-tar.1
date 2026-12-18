@@ -64,9 +64,6 @@ Specify output file name. A directory (an existing one, or a name ending in /) i
 .B \-n
 Create uncompressed tar archive
 .TP
-.B \-s
-Use slower but better compression
-.TP
 .B \-x, \-\-open-after
 Open the output folder when done (supported on macOS and Linux)
 .TP
@@ -147,6 +144,12 @@ Show each file being processed with file count display [001/234]. When not used,
 .TP
 .B \-\-debug
 Enable debug output and show all commands being executed (compression, encryption, splitting, verification, etc.)
+.TP
+.B \-h, \-\-help
+Show the help message
+.TP
+.B \-v, \-\-version
+Show version information (only as the first argument)
 .SH PROGRESS REPORTING
 The tool shows detailed progress information including:
 .IP \(bu 2

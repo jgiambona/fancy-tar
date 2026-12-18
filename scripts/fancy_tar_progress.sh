@@ -44,7 +44,6 @@ show_help() {
   echo "Options:"
   echo "  -o, --output <file>    Specify output file name (a file, not a directory)"
   echo "  -n                     Do not use gzip compression"
-  echo "  -s                     Use slower but better compression"
   echo "  -x                     Open the output folder when done"
   echo "  -t, --tree            Show hierarchical file structure before archiving"
   echo "  --no-recursion|--no-recurse Do not include directory contents (shallow archive)"
@@ -89,7 +88,7 @@ show_help() {
   echo "  --verbose             Show each file being processed with file count [001/234]"
   echo "  -f, --force           Automatically overwrite any existing output file or split parts without prompting"
   echo "  -h, --help            Show this help message"
-  echo "  --version             Show version information"
+  echo "  -v, --version         Show version information (only as the first argument)"
   echo ""
   echo "Examples:"
   echo "  fancy-tar file1.txt file2.txt -o archive.tar.gz"
@@ -1765,7 +1764,7 @@ while [[ $# -gt 0 ]]; do
             no_prompt=true
             shift
             ;;
-        --tree)
+        -t|--tree)
             show_tree=true
             shift
             ;;
