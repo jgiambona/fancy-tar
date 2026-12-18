@@ -25,7 +25,7 @@ _fancy_tar_unquote() {
 
 # Complete file names for the word $cur, of which readline replaces only the end $1
 _fancy_tar_files() {
-  local word plain start name names=()
+  local word plain start name i
   if declare -F _filedir >/dev/null; then
     _filedir
   else
@@ -49,11 +49,15 @@ _fancy_tar_files() {
   # Readline takes the word to start after an unquoted : or =, so leave out what is before it
   if [[ "$cur" == *"$1" ]]; then
     _fancy_tar_unquote "${cur%"$1"}"
-    for name in "${COMPREPLY[@]}"; do
-      # (nothing is left of a name already typed in full: readline would put a / after it)
-      [ "$name" = "$word" ] || names+=("${name#"$word"}")
+    for ((i = 0; i < ${#COMPREPLY[@]}; i++)); do
+      name="${COMPREPLY[i]}"
+      COMPREPLY[i]="${name#"$word"}"
     done
-    COMPREPLY=("${names[@]}")
+    # Nothing is left of a name typed in full, and readline puts a / after that: right only
+    # for a directory
+    if [ "${#COMPREPLY[@]}" -eq 1 ] && [ -z "${COMPREPLY[0]}" ] && [ ! -d "$name" ]; then
+      COMPREPLY=()
+    fi
   fi
 }
 
@@ -64,23 +68,24 @@ _fancy_tar_words() {
     _get_comp_words_by_ref -n =: cur prev cword
     return
   fi
-  local i w rest line="${COMP_LINE:0:COMP_POINT}"
+  local i w rest joined line="${COMP_LINE:0:COMP_POINT}"
   cword=-1
   for ((i = 0; i <= COMP_CWORD; i++)); do
     w="${COMP_WORDS[i]}"
     rest="${line#"${line%%[![:space:]]*}"}"
-    # The word at the cursor can go on after it
-    [[ "$w" != "$rest"* ]] || w="$rest"
     # Joined: no space before it, and it or the word before starts with the : or = (a quote
     # right after one is in the same word)
     if [ "$i" -gt 0 ] && [ "$rest" = "$line" ] &&
        { [[ "$w" == [:=]* ]] || [[ "${COMP_WORDS[i-1]}" == [:=]* ]]; }; then
-      cur="$cur$w"
+      joined="$cur"
     else
+      joined=""
       prev="$cur"
-      cur="$w"
       cword=$((cword + 1))
     fi
+    # The word at the cursor can go on after it
+    [[ "$w" != "$rest"* ]] || w="$rest"
+    cur="$joined$w"
     line="${rest#"$w"}"
   done
 }
