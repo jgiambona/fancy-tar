@@ -128,9 +128,13 @@ jobs:
         run: |
           echo "## fancy-tar ${VERSION}" > release_notes.md
           echo "" >> release_notes.md
-          echo "### Changes" >> release_notes.md
-          echo "" >> release_notes.md
-          git log --pretty=format:"- %s" $(git describe --tags --abbrev=0)..HEAD >> release_notes.md
+          # This version's section of the changelog, without its heading
+          awk -v v="[${VERSION}]" '/^## \[/ { p = ($2 == v); next } p' CHANGELOG.md > changes.md
+          if ! grep -q '^- ' changes.md; then
+            echo "Error: CHANGELOG.md has no entries for ${VERSION}"
+            exit 1
+          fi
+          cat changes.md >> release_notes.md
           echo "" >> release_notes.md
           echo "### Packages" >> release_notes.md
           echo "" >> release_notes.md
