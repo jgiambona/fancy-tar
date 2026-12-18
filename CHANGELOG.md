@@ -11,6 +11,7 @@
 - **`--password` or `--key-file` for a tar without `--encrypt`** stops the run with exit 2 and nothing written, and says to add `--encrypt=gpg` or `--encrypt=openssl`. The option was ignored and the archive was not encrypted, so scripts that do this now stop. `--zip` and `--7z` need no `--encrypt`, as before. ([#161](https://github.com/jgiambona/fancy-tar/issues/161))
 
 ### Fixed
+- **A run on bash 5.1** (as on Ubuntu 22.04) no longer fails, very rarely, with "Nothing was moved into place" because its own staging directory is gone. A background process of the run could remove it when the run stopped that process just after starting it. ([#115](https://github.com/jgiambona/fancy-tar/issues/115))
 - **Names that are not valid UTF-8** (such as one ending in a Latin-1 `é`) are archived by tar and zip under their own names, and listed in the manifest, in a UTF-8 locale on Linux too. ([#86](https://github.com/jgiambona/fancy-tar/pull/86))
 - **Large directories** no longer fail with "Argument list too long": tar, zip and 7z get the file names in a list file, and the size total takes one pass, so 40,000 files take about 35 s instead of failing after ten minutes. ([#62](https://github.com/jgiambona/fancy-tar/issues/62))
 - **Many files given as arguments** (`fancy-tar dir/* -o out.tar.gz`) take about as long as their directory does: `realpath` was run once for every file. With 5,000 files on macOS that was about 80% of the run's CPU time. ([#73](https://github.com/jgiambona/fancy-tar/issues/73))

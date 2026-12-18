@@ -6297,6 +6297,29 @@ if [ "$tf_out" != "Error: Could not create a temporary directory." ]; then
   FAILED=1
 fi
 tf_check "failed mktemp" "$tf_status" 2
+# A background shell of the run that ends with the run's own exit trap leaves the directories
+# alone (#115). In bash 5.1 one does, rarely, when a signal comes as it starts. Here the progress
+# display's does, in the ps it calls. (bash 3.2 cannot tell its background shells apart.)
+tf_status=0
+tf_out=$(
+  ps() {
+    if [ "$1" = -p ] && [ -n "$BASHPID" ]; then
+      eval "$(trap -p EXIT)"
+      [ -z "$(trap -p EXIT)" ] || echo x > "$TF_TRAP"
+      exit 143
+    fi
+    command ps "$@"
+  }
+  export -f ps
+  TF_TRAP="$tf/trap" TMPDIR="$tf/left" PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" --hash -o "$tf/o/a.tar.gz" </dev/null 2>&1
+) || tf_status=$?
+if [ ! -e "$tf/trap" ]; then
+  echo "ℹ️  Skipped the exit trap in a background shell test (needs a bash with BASHPID)"
+elif [ ! -s "$tf/o/a.tar.gz" ] || [ ! -s "$tf/o/a.tar.gz.sha256" ]; then
+  echo "❌ Temporary files test failed (exit trap in a background shell: $(printf '%s\n' "$tf_out" | tail -n 2))"
+  FAILED=1
+fi
+tf_check "exit trap in a background shell" "$tf_status" 0
 # Nor is anything written without a staging directory
 tf_status=0
 tf_out=$(FAIL=staging PATH="$tf/shim:$PATH" $SCRIPT "$tf/in" -o "$tf/o/a.tar.gz" </dev/null 2>&1) || tf_status=$?
