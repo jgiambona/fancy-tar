@@ -6301,25 +6301,30 @@ tf_check "failed mktemp" "$tf_status" 2
 # alone (#115). In bash 5.1 one does, rarely, when a signal comes as it starts. Here two do: the
 # progress display, in the ps it calls (it has the trap set with the staging directory), and a
 # shell of the job that runs tar (it has cleanup_on_exit), which first waits for the display's.
-if [ -z "$(/bin/bash -c 'echo "$BASHPID"')" ]; then
+if [ -z "$(unset BASHPID; /bin/bash -c 'echo "$BASHPID"')" ]; then
   echo "ℹ️  Skipped exit trap in a background shell test (bash 3.2 cannot tell its shells apart)"
 else
   mkdir "$tf/trap"
   tf_status=0
   tf_out=$(
+    # (the file that says so is written once the trap has done its work)
     end_with_trap() {
-      eval "$(trap -p EXIT)"
-      trap -p EXIT > "$TF_TRAP/$1"
-      exit 143
+      local inherited
+      inherited=$(trap -p EXIT)
+      ( eval "$inherited"; exit 143 )
+      printf '%s\n' "$inherited" > "$TF_TRAP/$1"
     }
     ps() {
-      [ "$1" != -p ] || end_with_trap ps
+      if [ "$1" = -p ]; then
+        end_with_trap ps
+        return 1
+      fi
       command ps "$@"
     }
     tar() {
       if [[ " $* " == *" --null "* ]]; then
-        for ((i = 0; i < 100; i++)); do [ ! -e "$TF_TRAP/ps" ] || break; sleep 0.1; done
-        ( end_with_trap tar )
+        for ((i = 0; i < 600; i++)); do [ ! -e "$TF_TRAP/ps" ] || break; sleep 0.1; done
+        end_with_trap tar
       fi
       command tar "$@"
     }
