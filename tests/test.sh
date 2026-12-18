@@ -7886,6 +7886,15 @@ tv_check "directories of the same name" "  x/
 # Control characters cannot reach the terminal; other bytes are as they are
 tv_check "an odd name" "  dir/
     $(printf 'odd?[31m? \303\251.txt')" "$(tv_tree "dir/$tv_odd")"
+# (and two directories are not taken for one when they are then shown alike)
+tv_tab=$(printf 'a\tb')
+mkdir -p "$tv/$tv_tab" "$tv/a?b"
+echo 1 > "$tv/$tv_tab/1"
+echo 2 > "$tv/a?b/2"
+tv_check "directories shown alike" "  a?b/
+    1
+  a?b/
+    2" "$(tv_tree "$tv_tab/1" 'a?b/2')"
 # In a directory the order is find's: each directory is there once, and each file below its own
 tv_out=$(tv_tree dir)
 tv_check "a directory, sorted," "$(printf '%s\n' '  dir/' '    left/' '    right/' '      report.txt' \

@@ -4251,9 +4251,12 @@ publish_staged() {
 # shown as ?, as in archiver_errors.
 if [ "$show_tree" = true ]; then
     echo "📂 File structure:"
-    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C tr '\000-\011\013-\037\177' '?' | LC_ALL=C awk '
+    printf '%s\n' "${FILTERED_FILES[@]}" | LC_ALL=C awk '
+        function shown(name) {
+            gsub(/[\001-\037\177]|\302[\200-\237]/, "?", name)
+            return name
+        }
         {
-            gsub(/\302[\200-\237]/, "?")
             gsub(/\/\/+/, "/")
             depth = split($0, part, "/")
             indent = "  "
@@ -4262,12 +4265,12 @@ if [ "$show_tree" = true ]; then
             for (i = 1; i < depth; i++) {
                 if (!shared || i >= last_depth || part[i] "" != last[i] "") {
                     shared = 0
-                    print indent part[i] "/"
+                    print indent shown(part[i]) "/"
                     last[i] = part[i]
                 }
                 indent = indent "  "
             }
-            print indent part[depth]
+            print indent shown(part[depth])
             last_depth = depth
         }'
     echo
