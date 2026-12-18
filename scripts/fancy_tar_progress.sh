@@ -3596,7 +3596,35 @@ refuse_misread_names() {
     echo "   --exclude leaves out a file by its own name, not by its directory's."
     return 1
 }
-refuse_misread_names "$output" || exit 2
+# The directory the working directory is made in, beside the output (see the staging below).
+# 7z takes each NAME/.. out of a path as text, where the system follows NAME when it is a
+# symbolic link, so where the output path has a .. 7z gets the full path of that directory
+# (#166): with realpath, or with cd and pwd -P where that fails or is not installed, as in
+# filter_files. (bash 3.2's pwd -P can print another path, also a relative one, when a directory
+# above cannot be read. In C, as an EUC locale can take the last byte of a name and the line
+# break after it for one character.)
+resolve_stage_parent() {
+    local LC_ALL=C
+    resolved_parent=$(realpath -- "$stage_parent" 2>/dev/null && echo x)
+    resolved_parent=${resolved_parent%$'\n'x}
+    [[ "$resolved_parent" == /* && "$resolved_parent" -ef "$stage_parent" ]] && return 0
+    resolved_parent=$(CDPATH='' cd -P -- "$stage_parent" && { pwd -P && echo x; } 2>/dev/null)
+    resolved_parent=${resolved_parent%$'\n'x}
+    [[ "$resolved_parent" == /* && "$resolved_parent" -ef "$stage_parent" ]]
+}
+stage_parent=$(dirname -- "$output")
+# The directory as the output path gives it, when stage_parent is its full path
+given_parent=""
+if seven_zip_writes && [[ "/$stage_parent/" == */../* ]]; then
+    # (cd says why it fails, such as a directory that does not exist)
+    if ! resolve_stage_parent; then
+        echo "Error: Cannot find the full path of '$stage_parent', which 7z gets for an output path with '..'."
+        exit 2
+    fi
+    given_parent=$stage_parent
+    stage_parent=$resolved_parent
+fi
+refuse_misread_names "$stage_parent/$(basename -- "$output")" || exit 2
 
 # p7zip reads a password from the terminal whenever there is one, ignoring the pipe, and
 # only reads stdin when there is none. Prefix a 7z command with "${no_terminal[@]}" to run it
@@ -3909,7 +3937,6 @@ archive_pid=""
 job_running=false
 starting=""
 if [ "$output_is_stream" != true ]; then
-    stage_parent=$(dirname -- "$output")
     # Replaced by cleanup_on_exit below; removes both directories if the run stops before then
     trap 'trap "" INT TERM HUP QUIT; rm -rf "$run_dir"; [ "$keep_stage" = true ] || rm -rf "$stage"' EXIT
     if ! make_run_directory stage "$stage_parent/.fancy-tar.XXXXXX"; then
@@ -4168,6 +4195,11 @@ publish_staged() {
     # Someone able to rename entries in the target directory could have swapped it
     if ! own_stage; then
         echo "Error: The working directory '$stage' was replaced during the run."
+        return 1
+    fi
+    # The output path must still lead to the directory it was made in (by its full path, for 7z)
+    if [ -n "$given_parent" ] && ! [ "$given_parent" -ef "$stage_parent" ]; then
+        echo "Error: '$given_parent' no longer leads to the directory the archive was made in."
         return 1
     fi
     if [ -z "$split_size" ] && [ ! -s "$output" ]; then
@@ -4663,7 +4695,7 @@ if [ -n "$split_size" ]; then
         prompt_password
         choose_seven_zip_locale
         # (7z may read the output path differently in that locale)
-        refuse_misread_names "$final_output" || exit 2
+        refuse_misread_names "$stage_parent/$(basename -- "$final_output")" || exit 2
     fi
     # gpg encrypts the parts in batch mode, with no terminal to ask whether to use a key that
     # is not trusted: try the recipients first, so that the run stops with gpg's reason
@@ -4694,7 +4726,7 @@ elif [ "$use_7z" = true ]; then
         prompt_password
         choose_seven_zip_locale
         # (7z may read the output path differently in that locale)
-        refuse_misread_names "$final_output" || exit 2
+        refuse_misread_names "$stage_parent/$(basename -- "$final_output")" || exit 2
     fi
     start_time=$(date +%s.%N)
     debug_log "Launching 7z with parent PID: $$"
