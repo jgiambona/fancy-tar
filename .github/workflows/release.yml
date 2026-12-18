@@ -52,9 +52,6 @@ jobs:
   package:
     needs: check-version
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
 
     steps:
       - name: 📦 Checkout repository
@@ -114,8 +111,8 @@ jobs:
           cd build/fancy-tar-${VERSION}
           dch -v ${VERSION}-1 "Release v${VERSION}"
           
-          # Build the package
-          dpkg-buildpackage -us -uc -a${{ matrix.arch }}
+          # Build the package (for all architectures, as the RPM is)
+          dpkg-buildpackage -us -uc
           
           # Copy the built package to dist directory
           cd ..
@@ -144,24 +141,20 @@ jobs:
       - name: 🛠 Install GitHub CLI
         run: sudo apt-get install -y gh
 
-      - name: 🛠 Ensure GitHub release exists
+      - name: 📤 Publish GitHub release with its assets
         env:
           GITHUB_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           TAG="v$VERSION"
-          gh release view "$TAG" || gh release create "$TAG" --title "fancy-tar $TAG" --notes-file release_notes.md
-
-      - name: 📤 Upload release assets using GitHub CLI
-        env:
-          GITHUB_TOKEN: ${{ secrets.GH_PAT }}
-        run: |
-          TAG="v$VERSION"
-          gh release upload "$TAG" \
-            dist/fancy-tar-${VERSION}.tar.gz \
-            dist/sha256.txt \
-            dist/*.rpm \
-            dist/*.deb \
-            --clobber
+          ASSETS=(dist/fancy-tar-${VERSION}.tar.gz dist/sha256.txt dist/*.rpm dist/*.deb)
+          # Publishing the release starts homebrew.yml, which takes the tarball's hash: gh uploads
+          # the assets first, and publishes the release when all are there
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            echo "::warning::$TAG already existed and its files were replaced: run the Update Homebrew Tap workflow for it again."
+          else
+            gh release create "$TAG" --title "fancy-tar $TAG" --notes-file release_notes.md "${ASSETS[@]}"
+          fi
 
       - name: 🧹 Cleanup
         run: rm -rf build
