@@ -14,7 +14,7 @@ _fancy_tar_files() {
     local word="$cur" name
     case "$word" in
       \'*|\"*) word="${word:1}" ;;
-      *) word=$(printf '%s' "$word" | sed 's/\\\(.\)/\1/g') ;;
+      *) word=$(printf '%s' "$word" | LC_ALL=C sed 's/\\\(.\)/\1/g') ;;
     esac
     # (one name a line, as read: no word splitting or globbing of the names)
     while IFS= read -r name; do

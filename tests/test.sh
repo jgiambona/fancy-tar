@@ -7670,6 +7670,8 @@ want 'key file.txt|' -o 'key\ f'
 want 'key file.txt|' -o "'key f"
 want 'g*|' -o 'g\*'
 want 'g*|' -o 'g*'
+# A byte that is not valid in the locale (sed would drop the whole word, and every name match)
+want '|' -o "$(printf 'caf\351')"
 exit "$bad"
 EOF
 cpl_file="$PWD/completions/fancy-tar.bash"
