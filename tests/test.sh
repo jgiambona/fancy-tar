@@ -7700,7 +7700,7 @@ echo a > "$so/dir/a.txt"
 # One letter per line on stdin, to one line of sorted letters
 so_line() { LC_ALL=C sort -u | tr -d '\n'; }
 so_taken=$(
-  cd "$so"
+  cd "$so" >/dev/null
   for c in {a..z} {A..Z} {0..9}; do
     so_out=$(bash "$script_path" "-$c" 2>&1 </dev/null) || true
     [[ "$so_out" == *"Unknown option -$c"* ]] || echo "$c"
@@ -7735,7 +7735,7 @@ fi
 for c in -t --tree; do
   so_status=0
   (cd "$so" && bash "$script_path" "$c" dir -o "x$c.tar") > "$so/out$c" 2>&1 </dev/null || so_status=$?
-  if [ "$so_status" -ne 0 ] || [ ! -s "$so/x$c.tar" ] || ! grep -q 'File structure' "$so/out$c"; then
+  if [ "$so_status" -ne 0 ] || [ ! -s "$so/x$c.tar" ] || ! grep -q '^  *a\.txt$' "$so/out$c"; then
     echo "❌ $c did not show the tree and make the archive (exit $so_status)"
     FAILED=1
   fi

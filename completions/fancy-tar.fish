@@ -10,7 +10,7 @@ complete -c fancy-tar -l password -d 'Password to use for encryption' -r
 complete -c fancy-tar -l key-file -d 'Read encryption password from file' -r -a "(ls)"
 complete -c fancy-tar -l zip -d 'Create a .zip archive'
 complete -c fancy-tar -l print-filename -d 'Output only the final archive filename'
-complete -c fancy-tar -s v -l version -d 'Show version information'
+complete -c fancy-tar -s v -l version -d 'Show version information' -n 'test (count (commandline -opc)) -eq 1'
 complete -c fancy-tar -s h -l help -d 'Show help message'
 complete -c fancy-tar -l use -d 'Force specific compression tool' -r -a "gzip pigz bzip2 pbzip2 lbzip2 xz pxz"
 complete -c fancy-tar -s f -l force -d 'Automatically overwrite any existing output file or split parts without prompting'
@@ -33,7 +33,7 @@ complete -c fancytar -l password -d 'Password to use for encryption' -r
 complete -c fancytar -l key-file -d 'Read encryption password from file' -r -a "(ls)"
 complete -c fancytar -l zip -d 'Create a .zip archive'
 complete -c fancytar -l print-filename -d 'Output only the final archive filename'
-complete -c fancytar -s v -l version -d 'Show version information'
+complete -c fancytar -s v -l version -d 'Show version information' -n 'test (count (commandline -opc)) -eq 1'
 complete -c fancytar -s h -l help -d 'Show help message'
 complete -c fancytar -s f -l force -d 'Automatically overwrite any existing output file or split parts without prompting'
 complete -c fancytar -l manifest -d 'Generate a manifest file listing the contents of the archive' -r -a "tree text csv csvhash"
@@ -54,7 +54,7 @@ complete -c ftar -l password -d 'Password to use for encryption' -r
 complete -c ftar -l key-file -d 'Read encryption password from file' -r -a "(ls)"
 complete -c ftar -l zip -d 'Create a .zip archive'
 complete -c ftar -l print-filename -d 'Output only the final archive filename'
-complete -c ftar -s v -l version -d 'Show version information'
+complete -c ftar -s v -l version -d 'Show version information' -n 'test (count (commandline -opc)) -eq 1'
 complete -c ftar -s h -l help -d 'Show help message'
 complete -c ftar -s f -l force -d 'Automatically overwrite any existing output file or split parts without prompting'
 complete -c ftar -l manifest -d 'Generate a manifest file listing the contents of the archive' -r -a "tree text csv csvhash"
