@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-1.9.0-blue.svg)](https://github.com/jgiambona/fancy-tar/releases)
+[![Version](https://img.shields.io/badge/version-1.10.0-blue.svg)](https://github.com/jgiambona/fancy-tar/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Shell](https://img.shields.io/badge/shell-bash-89E051.svg)](https://www.gnu.org/software/bash/)
 [![Linux](https://img.shields.io/badge/platform-linux-lightgrey.svg)](https://www.kernel.org/)
@@ -79,10 +79,10 @@ brew install jgiambona/fancy-tar/fancy-tar
 #### Via Debian Package (Debian/Ubuntu)
 ```bash
 # Download the Debian package from the latest release
-curl -LO https://github.com/jgiambona/fancy-tar/releases/download/v1.9.0/fancy-tar_1.9.0-1_all.deb
+curl -LO https://github.com/jgiambona/fancy-tar/releases/download/v1.10.0/fancy-tar_1.10.0-1_all.deb
 
 # Install using dpkg
-sudo dpkg -i fancy-tar_1.9.0-1_all.deb
+sudo dpkg -i fancy-tar_1.10.0-1_all.deb
 
 # Install dependencies if needed
 sudo apt-get install -f
@@ -91,20 +91,20 @@ sudo apt-get install -f
 #### Via RPM (Fedora/RHEL)
 ```bash
 # Download the RPM package from the latest release
-curl -LO https://github.com/jgiambona/fancy-tar/releases/download/v1.9.0/fancy-tar-1.9.0-1.noarch.rpm
+curl -LO https://github.com/jgiambona/fancy-tar/releases/download/v1.10.0/fancy-tar-1.10.0-1.noarch.rpm
 
 # Verify package signature (optional but recommended)
-curl -LO https://github.com/jgiambona/fancy-tar/releases/download/v1.9.0/fancy-tar-1.9.0-1.noarch.rpm.asc
-gpg --verify fancy-tar-1.9.0-1.noarch.rpm.asc fancy-tar-1.9.0-1.noarch.rpm
+curl -LO https://github.com/jgiambona/fancy-tar/releases/download/v1.10.0/fancy-tar-1.10.0-1.noarch.rpm.asc
+gpg --verify fancy-tar-1.10.0-1.noarch.rpm.asc fancy-tar-1.10.0-1.noarch.rpm
 
 # Install using rpm (Fedora/RHEL)
-sudo rpm -i fancy-tar-1.9.0-1.noarch.rpm
+sudo rpm -i fancy-tar-1.10.0-1.noarch.rpm
 
 # Or using dnf (Fedora)
-sudo dnf install ./fancy-tar-1.9.0-1.noarch.rpm
+sudo dnf install ./fancy-tar-1.10.0-1.noarch.rpm
 
 # Or using yum (RHEL)
-sudo yum install ./fancy-tar-1.9.0-1.noarch.rpm
+sudo yum install ./fancy-tar-1.10.0-1.noarch.rpm
 ```
 
 ### 🔧 Manual Installation
