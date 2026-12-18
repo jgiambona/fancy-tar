@@ -1,5 +1,5 @@
 #!/bin/bash
-VERSION="1.9.0"
+VERSION="1.10.0"
 
 # zip takes default options from these. Some would change what goes into the archive (-x) or
 # delete the files archived (-m), so they do not apply to the zip fancy-tar runs.
